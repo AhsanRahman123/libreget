@@ -20,6 +20,7 @@ const BLOCKED_PATH_PATTERNS = [
 ];
 
 import { formatBytes } from "./format-size.js";
+import { isAllowedHeader } from "./header-allowlist.js";
 import { isDashManifest, isHlsManifest } from "./sniffer-filters.js";
 import { isSnifferEnabled, loadSnifferState } from "./sniffer-toggle.js";
 import { applyRegexRules, evaluateCapture } from "./capture-rules.js";
@@ -71,11 +72,46 @@ if (typeof chrome !== "undefined" && chrome?.storage?.local) {
 const detectedMedia = new Map();
 const pendingRequests = new Map();
 const tabPageKeys = new Map();
+const persistTimers = new Map();
 
 // Entries are normally removed in onHeadersReceived / onErrorOccurred, but a
 // redirected or cancelled request can leave one behind forever. Cap the map and
 // drop the oldest half when it fills up — insertion order is chronological.
 export const MAX_PENDING_REQUESTS = 4096;
+// Infinite-scroll feeds share one query-stripped pageKey for 24h; bounding
+// entries and batching storage writes avoids multi-MB IDB churn while scrolling.
+export const MAX_MEDIA_PER_PAGE = 50;
+export const PERSIST_DEBOUNCE_MS = 1000;
+
+export const IGNORED_RESOURCE_TYPES = Object.freeze(
+  new Set([
+    "stylesheet",
+    "font",
+    "image",
+    "imageset",
+    "ping",
+    "beacon",
+    "csp_report",
+    "websocket",
+    "speculative",
+    "xslt",
+    "web_manifest",
+  ])
+);
+
+const SNIFFABLE_TYPES_COMMON = Object.freeze([
+  "main_frame",
+  "sub_frame",
+  "xmlhttprequest",
+  "media",
+  "object",
+  "other",
+]);
+
+const SNIFFABLE_TYPES_FIREFOX = Object.freeze([
+  ...SNIFFABLE_TYPES_COMMON,
+  "object_subrequest",
+]);
 
 export function trimPendingRequests(pending, max = MAX_PENDING_REQUESTS) {
   if (pending.size <= max) return 0;
@@ -87,6 +123,51 @@ export function trimPendingRequests(pending, max = MAX_PENDING_REQUESTS) {
     dropped++;
   }
   return dropped;
+}
+
+export function trimPageMedia(pageMap, max = MAX_MEDIA_PER_PAGE) {
+  if (!pageMap || pageMap.size <= max) return 0;
+  const dropCount = pageMap.size - max;
+  let dropped = 0;
+  for (const key of pageMap.keys()) {
+    if (dropped >= dropCount) break;
+    pageMap.delete(key);
+    dropped++;
+  }
+  return dropped;
+}
+
+export function filterRequestHeaders(headers) {
+  if (!Array.isArray(headers) || headers.length === 0) return [];
+  return headers.filter((h) => h && typeof h.name === "string" && isAllowedHeader(h.name));
+}
+
+export function isIgnoredResourceType(type) {
+  return typeof type === "string" && IGNORED_RESOURCE_TYPES.has(type);
+}
+
+export function compactMediaEntry(entry) {
+  if (!entry || typeof entry !== "object") return entry;
+  const hasResponseHeaders = Array.isArray(entry.responseHeaders) && entry.responseHeaders.length > 0;
+  const rawReq = entry.requestHeaders;
+  const hasRequestHeaders = Array.isArray(rawReq) && rawReq.length > 0;
+  const filteredReq = hasRequestHeaders ? filterRequestHeaders(rawReq) : null;
+  const reqChanged = hasRequestHeaders && filteredReq.length !== rawReq.length;
+  if (!hasResponseHeaders && !reqChanged) return entry;
+  return {
+    ...entry,
+    ...(hasRequestHeaders ? { requestHeaders: filteredReq } : {}),
+    ...(hasResponseHeaders ? { responseHeaders: [] } : {}),
+  };
+}
+
+export function needsStoredCompaction(storedEntries, max = MAX_MEDIA_PER_PAGE) {
+  if (!Array.isArray(storedEntries)) return false;
+  if (storedEntries.length > max) return true;
+  return storedEntries.some((pair) => {
+    const entry = Array.isArray(pair) ? pair[1] : null;
+    return Boolean(entry && compactMediaEntry(entry) !== entry);
+  });
 }
 
 export function getDetectedMedia(tabId) {
@@ -104,6 +185,11 @@ export function getDetectedMediaForUrl(url) {
 export function clearTabMedia(tabId) {
   const pageKey = tabPageKeys.get(tabId);
   if (!pageKey) return;
+  const timer = persistTimers.get(pageKey);
+  if (timer) {
+    clearTimeout(timer);
+    persistTimers.delete(pageKey);
+  }
   detectedMedia.delete(pageKey);
   chrome.storage.local.remove(storageKeyForPage(pageKey)).catch(() => {});
 }
@@ -192,12 +278,30 @@ function isPlatformCdnFragment(url, contentType, contentLength) {
   } catch { return false; }
 }
 
-function persistPage(pageKey) {
+function writePageToStorage(pageKey) {
   const media = detectedMedia.get(pageKey);
   if (!media || media.size === 0) return;
   const arr = Array.from(media.entries());
   const payload = { media: arr, savedAt: Date.now() };
   chrome.storage.local.set({ [storageKeyForPage(pageKey)]: payload }).catch(() => {});
+}
+
+function schedulePersistPage(pageKey) {
+  if (persistTimers.has(pageKey)) return;
+  const timer = setTimeout(() => {
+    persistTimers.delete(pageKey);
+    writePageToStorage(pageKey);
+  }, PERSIST_DEBOUNCE_MS);
+  if (typeof timer?.unref === "function") timer.unref();
+  persistTimers.set(pageKey, timer);
+}
+
+function flushPendingPersists() {
+  for (const [pageKey, timer] of persistTimers.entries()) {
+    clearTimeout(timer);
+    persistTimers.delete(pageKey);
+    writePageToStorage(pageKey);
+  }
 }
 
 async function resolveTabPageKey(tabId) {
@@ -217,19 +321,41 @@ async function resolveTabPageKey(tabId) {
 // registered synchronously and start recording the moment a request wakes the
 // service worker, while this reads every storage key and lands much later. A
 // live entry is also the fresher one, so it wins on conflict.
-export function mergeStoredMedia(target, pageKey, storedEntries) {
+export function mergeStoredMedia(target, pageKey, storedEntries, max = MAX_MEDIA_PER_PAGE) {
   let existing = target.get(pageKey);
   if (!existing) {
     existing = new Map();
     target.set(pageKey, existing);
   }
-  let added = 0;
-  for (const [url, entry] of storedEntries) {
-    if (existing.has(url)) continue;
-    existing.set(url, entry);
-    added++;
+  if (!Array.isArray(storedEntries) || storedEntries.length === 0) return 0;
+
+  const liveEntries = Array.from(existing.entries());
+  const liveUrls = new Set(liveEntries.map(([url]) => url));
+  const room = Math.max(0, max - liveEntries.length);
+  if (room === 0) return 0;
+
+  // Stored entries sit oldest-first; scan backwards so the newest entries
+  // survive an upgrade from uncapped storage, then insert oldest-to-newest.
+  const picked = [];
+  for (let i = storedEntries.length - 1; i >= 0 && picked.length < room; i--) {
+    const pair = storedEntries[i];
+    if (!Array.isArray(pair) || !pair[0]) continue;
+    const [url, rawEntry] = pair;
+    if (liveUrls.has(url)) continue;
+    liveUrls.add(url);
+    picked.push([url, compactMediaEntry(rawEntry)]);
   }
-  return added;
+  if (picked.length === 0) return 0;
+
+  existing.clear();
+  for (let i = picked.length - 1; i >= 0; i--) {
+    const [url, entry] = picked[i];
+    existing.set(url, entry);
+  }
+  for (const [url, entry] of liveEntries) {
+    existing.set(url, entry);
+  }
+  return picked.length;
 }
 
 export async function restoreMedia() {
@@ -239,6 +365,9 @@ export async function restoreMedia() {
     for (const entry of valid) {
       try {
         mergeStoredMedia(detectedMedia, entry.pageKey, entry.media);
+        if (needsStoredCompaction(entry.media)) {
+          schedulePersistPage(entry.pageKey);
+        }
       } catch {
         stale.push(entry.storageKey);
       }
@@ -261,27 +390,49 @@ export async function recordDetectedMedia(tabId, entry) {
   if (!entry?.url) return false;
   const pageKey = await resolveTabPageKey(tabId);
   if (!pageKey) return false;
-  if (!detectedMedia.has(pageKey)) {
-    detectedMedia.set(pageKey, new Map());
+  let pageMap = detectedMedia.get(pageKey);
+  if (!pageMap) {
+    pageMap = new Map();
+    detectedMedia.set(pageKey, pageMap);
   }
-  detectedMedia.get(pageKey).set(entry.url, entry);
-  persistPage(pageKey);
+  if (pageMap.has(entry.url)) pageMap.delete(entry.url);
+  pageMap.set(entry.url, entry);
+  trimPageMedia(pageMap);
+  schedulePersistPage(pageKey);
   return true;
+}
+
+function registerWebRequestListener(event, handler, filters, specOptions = [undefined]) {
+  if (!event || typeof event.addListener !== "function") return;
+  for (const filter of filters) {
+    for (const spec of specOptions) {
+      try {
+        if (spec) {
+          event.addListener(handler, filter, spec);
+        } else {
+          event.addListener(handler, filter);
+        }
+        return;
+      } catch {}
+    }
+  }
 }
 
 export function registerSnifferListeners(onMediaDetected) {
   const onSendHeadersHandler = (details) => {
     if (!isSnifferEnabled()) return;
     if (details.tabId < 0) return;
+    if (isIgnoredResourceType(details.type)) return;
     if (details.method !== "GET") {
       try {
         const host = new URL(details.url).hostname;
         if (!host.includes("googlevideo")) return;
       } catch { return; }
     }
+    if (isBlockedHost(details.url) || isBlockedPath(details.url)) return;
 
     pendingRequests.set(details.requestId, {
-      requestHeaders: details.requestHeaders || [],
+      requestHeaders: filterRequestHeaders(details.requestHeaders),
       tabId: details.tabId,
     });
     trimPendingRequests(pendingRequests);
@@ -291,29 +442,30 @@ export function registerSnifferListeners(onMediaDetected) {
     (typeof navigator !== "undefined" && /firefox/i.test(navigator.userAgent)) ||
     (typeof browser !== "undefined" && !globalThis.chrome?.app);
 
-  const sendHeadersSpec = isFirefox ? ["requestHeaders"] : ["requestHeaders", "extraHeaders"];
+  const urlFilter = { urls: ["http://*/*", "https://*/*"] };
+  const typedFilter = {
+    ...urlFilter,
+    types: isFirefox ? SNIFFABLE_TYPES_FIREFOX : SNIFFABLE_TYPES_COMMON,
+  };
+  const requestFilters = [typedFilter, urlFilter];
+  const sendHeadersSpecs = isFirefox
+    ? [["requestHeaders"]]
+    : [["requestHeaders", "extraHeaders"], ["requestHeaders"]];
 
-  try {
-    chrome.webRequest.onSendHeaders.addListener(
-      onSendHeadersHandler,
-      { urls: ["http://*/*", "https://*/*"] },
-      sendHeadersSpec
-    );
-  } catch {
-    try {
-      chrome.webRequest.onSendHeaders.addListener(
-        onSendHeadersHandler,
-        { urls: ["http://*/*", "https://*/*"] },
-        ["requestHeaders"]
-      );
-    } catch {}
-  }
+  registerWebRequestListener(
+    chrome.webRequest.onSendHeaders,
+    onSendHeadersHandler,
+    requestFilters,
+    sendHeadersSpecs
+  );
 
-  chrome.webRequest.onHeadersReceived.addListener(
+  registerWebRequestListener(
+    chrome.webRequest.onHeadersReceived,
     (details) => {
       if (!isSnifferEnabled()) return;
       if (details.tabId < 0) return;
       if (details.statusCode < 200 || details.statusCode >= 300) return;
+      if (isIgnoredResourceType(details.type)) return;
 
       const url = details.url;
       if (isBlockedHost(url) || isBlockedPath(url)) {
@@ -375,8 +527,8 @@ export function registerSnifferListeners(onMediaDetected) {
         sizeText: formatBytes(contentLength),
         detectedAt: Date.now(),
         tabId: details.tabId,
-        requestHeaders: reqData?.requestHeaders || [],
-        responseHeaders: details.responseHeaders || [],
+        requestHeaders: filterRequestHeaders(reqData?.requestHeaders),
+        responseHeaders: [],
       };
 
       // isSnifferEnabled() above is the optimistic fast path; this is the
@@ -389,14 +541,19 @@ export function registerSnifferListeners(onMediaDetected) {
         });
       }).catch(() => {});
     },
-    { urls: ["http://*/*", "https://*/*"] },
-    ["responseHeaders"]
+    requestFilters,
+    [["responseHeaders"]]
   );
 
-  chrome.webRequest.onErrorOccurred.addListener(
+  registerWebRequestListener(
+    chrome.webRequest.onErrorOccurred,
     (details) => { pendingRequests.delete(details.requestId); },
-    { urls: ["http://*/*", "https://*/*"] }
+    requestFilters
   );
+
+  if (chrome.runtime?.onSuspend && typeof chrome.runtime.onSuspend.addListener === "function") {
+    chrome.runtime.onSuspend.addListener(flushPendingPersists);
+  }
 
   chrome.tabs.onRemoved.addListener((tabId) => {
     tabPageKeys.delete(tabId);
