@@ -1,4 +1,4 @@
-use crate::platforms::Platform;
+use libreget_core::platforms::Platform;
 
 #[derive(Debug, Clone)]
 pub struct ParsedUrl {

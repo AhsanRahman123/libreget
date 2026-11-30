@@ -8,22 +8,28 @@ pub mod aria2;
 pub mod arxiv;
 pub mod audio_clean;
 pub mod audio_tag;
+#[cfg(feature = "desktop")]
 pub mod autoclick;
 pub mod blogs;
 pub mod calameo;
 pub mod ctf;
+#[cfg(feature = "desktop")]
 pub mod dictation;
+#[cfg(feature = "desktop")]
 pub mod disk;
 pub mod dub;
 pub mod dupes;
 pub mod edge_tts;
 pub mod exif;
+#[cfg(feature = "desktop")]
 pub mod file_search;
 pub mod gallery;
+#[cfg(feature = "desktop")]
 pub mod games;
 pub mod gdocs;
 pub mod github;
 pub mod gslides;
+#[cfg(feature = "desktop")]
 pub mod hosts_block;
 pub mod humanize;
 pub mod icon_pack;
@@ -32,9 +38,11 @@ pub mod image_dupes;
 pub mod image_resize;
 pub mod image_sprite;
 pub mod image_stitch;
+#[cfg(feature = "desktop")]
 pub mod img_bg;
 pub mod instagram;
 pub mod jpeg_pdf;
+#[cfg(feature = "desktop")]
 pub mod kdeconnect;
 pub mod linkedin;
 pub mod lists;
@@ -42,12 +50,17 @@ pub mod manifest_dl;
 pub mod music;
 pub mod ocr;
 pub mod ollama;
+#[cfg(feature = "desktop")]
 pub mod onnx;
+#[cfg(feature = "desktop")]
 pub mod pdf;
 pub mod pdf_form;
+#[cfg(feature = "desktop")]
 pub mod pdf_markdown;
+#[cfg(feature = "desktop")]
 pub mod pdf_redact;
 pub mod pdf_repair;
+#[cfg(feature = "desktop")]
 pub mod pdf_table;
 pub mod pdf_write;
 pub mod pinterest;
@@ -55,19 +68,23 @@ pub mod pricing;
 pub mod reddit;
 pub mod rename;
 pub mod ryd;
+#[cfg(feature = "desktop")]
 pub mod screen_record;
 pub mod shred;
 pub mod silence_cut;
 pub mod slides;
 pub mod sponsorblock;
 pub mod srt_translate;
+#[cfg(feature = "desktop")]
 pub mod startup;
 pub mod sticker;
 pub mod subtitle;
+#[cfg(feature = "desktop")]
 pub mod sysclean;
 pub mod tiktok;
 pub mod tumblr;
 pub mod twitch;
+#[cfg(feature = "desktop")]
 pub mod uninstall;
 pub mod upscale;
 pub mod usage;
@@ -75,11 +92,16 @@ pub mod video_compress;
 pub mod video_gif;
 pub mod video_restore;
 pub mod vimeo;
+#[cfg(feature = "desktop")]
 pub mod voicestudio;
 pub mod whisper;
+#[cfg(feature = "desktop")]
 pub mod win_apps;
+#[cfg(feature = "desktop")]
 pub mod win_registry;
+#[cfg(feature = "desktop")]
 pub mod win_tweaks;
+#[cfg(feature = "desktop")]
 pub mod win_updater;
 pub mod x;
 pub mod yt_archive;
@@ -134,7 +156,9 @@ pub fn tools_dir() -> Option<std::path::PathBuf> {
 
 /// Pasta temporária própria, para não deixar lixo no `/tmp` do sistema.
 pub fn temp_dir() -> std::path::PathBuf {
-    let base = tools_dir().unwrap_or_else(std::env::temp_dir).join("tmp");
+    let base = tools_dir()
+        .unwrap_or_else(crate::core::paths::app_temp_dir)
+        .join("tmp");
     let _ = std::fs::create_dir_all(&base);
     base
 }

@@ -1048,18 +1048,27 @@ async fn impersonate_targets() -> Option<Vec<super::impersonation::ImpersonateTa
 
     let bin = ensure_ytdlp().await.ok()?;
     let _slot = acquire_ytdlp_slot("impersonate targets").await;
-    let output = tokio::task::spawn_blocking(move || {
-        ytdlp_std_command(&bin)
-            .arg("--list-impersonate-targets")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-    })
-    .await
-    .ok()?
-    .ok()?;
+    let stdout_bytes = if let Some(runner) = crate::core::external_runner::external_runner() {
+        let out = runner
+            .run("yt-dlp", &["--list-impersonate-targets".to_string()], None)
+            .await
+            .ok()?;
+        out.stdout
+    } else {
+        let output = tokio::task::spawn_blocking(move || {
+            ytdlp_std_command(&bin)
+                .arg("--list-impersonate-targets")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+        })
+        .await
+        .ok()?
+        .ok()?;
+        output.stdout
+    };
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     let targets = super::impersonation::parse_targets(&stdout);
     // Lista vazia e ausencia sao a mesma coisa para quem chama: nao ha o que
     // tentar. Guardar `None` evita repetir a consulta num build sem curl_cffi.
@@ -1145,6 +1154,10 @@ pub async fn check_ytdlp_update_detailed(ytdlp: &Path) -> anyhow::Result<UpdateC
     }
     if YTDLP_UPDATE_CHECKED.swap(true, Ordering::Relaxed) {
         return Ok(UpdateCheck::AlreadyChecked);
+    }
+
+    if crate::core::external_runner::external_runner().is_some() || !cfg!(feature = "desktop") {
+        return Ok(UpdateCheck::UpToDate);
     }
 
     let channel = match ytdlp_channel() {
@@ -1472,64 +1485,82 @@ pub const DEFAULT_VIDEO_INFO_TOTAL_TIMEOUT_SECS: u64 = 110;
 
 pub async fn find_ytdlp() -> Option<PathBuf> {
     let _timer_start = std::time::Instant::now();
-    let bin_name = if cfg!(target_os = "windows") {
-        "yt-dlp.exe"
-    } else {
-        "yt-dlp"
-    };
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let found = runner
+            .is_available("yt-dlp")
+            .await
+            .then(|| PathBuf::from("yt-dlp"));
+        tracing::debug!("[perf] find_ytdlp (runner) took {:?}", _timer_start.elapsed());
+        return found;
+    }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(feature = "desktop"))]
     {
-        let flatpak_path = PathBuf::from("/app/bin").join(bin_name);
-        if flatpak_path.exists() {
-            tracing::debug!("[perf] find_ytdlp took {:?}", _timer_start.elapsed());
-            return Some(flatpak_path);
+        None
+    }
+
+    #[cfg(feature = "desktop")]
+    {
+        let bin_name = if cfg!(target_os = "windows") {
+            "yt-dlp.exe"
+        } else {
+            "yt-dlp"
+        };
+
+        #[cfg(target_os = "linux")]
+        {
+            let flatpak_path = PathBuf::from("/app/bin").join(bin_name);
+            if flatpak_path.exists() {
+                tracing::debug!("[perf] find_ytdlp took {:?}", _timer_start.elapsed());
+                return Some(flatpak_path);
+            }
         }
-    }
 
-    if let Some(zip) = usable_zipapp().await {
+        if let Some(zip) = usable_zipapp().await {
+            tracing::debug!("[perf] find_ytdlp took {:?}", _timer_start.elapsed());
+            return Some(zip);
+        }
+        spawn_zipapp_download_if_missing().await;
+
+        // Prefer the managed binary — it bundles yt-dlp-ejs (required for
+        // YouTube nsig challenge). System-installed yt-dlp (dnf, apt) often
+        // lacks this plugin, causing "Requested format is not available".
+        let managed = managed_ytdlp_path()?;
+        if managed.exists() {
+            tracing::debug!("[perf] find_ytdlp took {:?}", _timer_start.elapsed());
+            return Some(managed);
+        }
+
+        // Fall back to system PATH. Resolve to an absolute path so the cache
+        // check (`path.exists()`) works — a bare "yt-dlp" would always fail.
+        let bin_name_owned = bin_name.to_string();
+        let found = tokio::task::spawn_blocking(move || {
+            crate::core::process::std_command(&bin_name_owned)
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .ok()
+                .filter(|s| s.success())
+        })
+        .await
+        .ok()
+        .flatten();
+
+        if found.is_some() {
+            let abs = resolve_absolute_path(bin_name);
+            tracing::debug!("[perf] find_ytdlp took {:?}", _timer_start.elapsed());
+            return Some(abs);
+        }
+
         tracing::debug!("[perf] find_ytdlp took {:?}", _timer_start.elapsed());
-        return Some(zip);
+        None
     }
-    spawn_zipapp_download_if_missing().await;
-
-    // Prefer the managed binary — it bundles yt-dlp-ejs (required for
-    // YouTube nsig challenge). System-installed yt-dlp (dnf, apt) often
-    // lacks this plugin, causing "Requested format is not available".
-    let managed = managed_ytdlp_path()?;
-    if managed.exists() {
-        tracing::debug!("[perf] find_ytdlp took {:?}", _timer_start.elapsed());
-        return Some(managed);
-    }
-
-    // Fall back to system PATH. Resolve to an absolute path so the cache
-    // check (`path.exists()`) works — a bare "yt-dlp" would always fail.
-    let bin_name_owned = bin_name.to_string();
-    let found = tokio::task::spawn_blocking(move || {
-        crate::core::process::std_command(&bin_name_owned)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .ok()
-            .filter(|s| s.success())
-    })
-    .await
-    .ok()
-    .flatten();
-
-    if found.is_some() {
-        let abs = resolve_absolute_path(bin_name);
-        tracing::debug!("[perf] find_ytdlp took {:?}", _timer_start.elapsed());
-        return Some(abs);
-    }
-
-    tracing::debug!("[perf] find_ytdlp took {:?}", _timer_start.elapsed());
-    None
 }
 
 /// Resolve a bare binary name to its absolute path via `where` (Windows)
 /// or `which` (Unix). Returns the original name as fallback.
+#[cfg(feature = "desktop")]
 fn resolve_absolute_path(bin_name: &str) -> PathBuf {
     let finder = if cfg!(target_os = "windows") {
         "where"
@@ -1559,7 +1590,9 @@ pub async fn find_ytdlp_cached() -> Option<PathBuf> {
     if let Ok(cache) = YTDLP_PATH_CACHE.read() {
         if let Some(ref cached) = *cache {
             if let Some(ref path) = cached {
-                if path.exists() {
+                let is_runner = crate::core::external_runner::external_runner().is_some()
+                    && path == Path::new("yt-dlp");
+                if is_runner || path.exists() {
                     tracing::debug!(
                         "[perf] find_ytdlp_cached (hit): {:?}",
                         _timer_start.elapsed()
@@ -1743,11 +1776,13 @@ pub fn ytdlp_std_command(ytdlp: &Path) -> std::process::Command {
     crate::core::process::std_command(ytdlp)
 }
 
+#[cfg(feature = "desktop")]
 static ZIPAPP_DOWNLOAD_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Baixa o zipapp em segundo plano (uma vez por sessão) quando há Python mas
 /// o `.pyz` ainda não existe. Quem chamou continua com o onefile agora; o
 /// próximo lançamento já pega o zipapp.
+#[cfg(feature = "desktop")]
 async fn spawn_zipapp_download_if_missing() {
     if crate::core::dependencies::is_flatpak() {
         return;
@@ -1782,6 +1817,7 @@ async fn spawn_zipapp_download_if_missing() {
 }
 
 /// Zipapp gerido pronto para uso: existe e há Python para ele.
+#[cfg(feature = "desktop")]
 async fn usable_zipapp() -> Option<PathBuf> {
     let zip = managed_ytdlp_zipapp_path()?;
     if !zip.exists() {
@@ -1793,6 +1829,20 @@ async fn usable_zipapp() -> Option<PathBuf> {
 pub async fn ensure_ytdlp() -> anyhow::Result<PathBuf> {
     let _timer_start = std::time::Instant::now();
 
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        if runner.is_available("yt-dlp").await {
+            return Ok(PathBuf::from("yt-dlp"));
+        }
+        return Err(anyhow!("yt-dlp mobile runtime is not initialized"));
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    {
+        Err(anyhow!("yt-dlp mobile runtime is not initialized"))
+    }
+
+    #[cfg(feature = "desktop")]
+    {
     // Zipapp primeiro: sem bootstrap de 72 MB por processo. Se não há Python
     // ou o download falha, o onefile abaixo continua valendo.
     if !crate::core::dependencies::is_flatpak() {
@@ -1899,17 +1949,25 @@ pub async fn ensure_ytdlp() -> anyhow::Result<PathBuf> {
         .ok();
     tracing::debug!("[perf] ensure_ytdlp took {:?}", _timer_start.elapsed());
     Ok(path)
+    }
 }
 
 pub async fn update_ytdlp() -> anyhow::Result<PathBuf> {
-    if crate::core::dependencies::is_flatpak() {
-        return Err(anyhow!(
-            "yt-dlp is provided by the Flatpak runtime and cannot be updated from inside the app"
-        ));
+    #[cfg(not(feature = "desktop"))]
+    return Err(anyhow!(
+        "yt-dlp is managed by the mobile runtime and updated internally"
+    ));
+    #[cfg(feature = "desktop")]
+    {
+        if crate::core::dependencies::is_flatpak() {
+            return Err(anyhow!(
+                "yt-dlp is provided by the Flatpak runtime and cannot be updated from inside the app"
+            ));
+        }
+        let path = download_ytdlp_binary().await?;
+        reset_ytdlp_cache();
+        Ok(path)
     }
-    let path = download_ytdlp_binary().await?;
-    reset_ytdlp_cache();
-    Ok(path)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1925,6 +1983,7 @@ fn ytdlp_channel() -> YtdlpChannel {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn ytdlp_asset_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "yt-dlp.exe"
@@ -1937,6 +1996,7 @@ fn ytdlp_asset_name() -> &'static str {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn ytdlp_release_base(channel: YtdlpChannel) -> &'static str {
     match channel {
         YtdlpChannel::Stable => "https://github.com/yt-dlp/yt-dlp/releases/latest/download",
@@ -1946,8 +2006,10 @@ fn ytdlp_release_base(channel: YtdlpChannel) -> &'static str {
     }
 }
 
+#[cfg(feature = "desktop")]
 use crate::core::dependencies::integrity;
 
+#[cfg(feature = "desktop")]
 async fn download_ytdlp_binary() -> anyhow::Result<PathBuf> {
     let target =
         managed_ytdlp_path().ok_or_else(|| anyhow!("Could not determine data directory"))?;
@@ -1955,14 +2017,17 @@ async fn download_ytdlp_binary() -> anyhow::Result<PathBuf> {
 }
 
 /// O asset `yt-dlp` da release é o zipapp universal (Python ≥ 3.10).
+#[cfg(feature = "desktop")]
 const YTDLP_ZIPAPP_ASSET: &str = "yt-dlp";
 
+#[cfg(feature = "desktop")]
 async fn download_ytdlp_zipapp() -> anyhow::Result<PathBuf> {
     let target =
         managed_ytdlp_zipapp_path().ok_or_else(|| anyhow!("Could not determine data directory"))?;
     download_ytdlp_asset(YTDLP_ZIPAPP_ASSET, target).await
 }
 
+#[cfg(feature = "desktop")]
 async fn download_ytdlp_asset(asset: &str, target: PathBuf) -> anyhow::Result<PathBuf> {
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
@@ -2038,6 +2103,7 @@ async fn download_ytdlp_asset(asset: &str, target: PathBuf) -> anyhow::Result<Pa
 /// Versão publicada como `releases/latest` do canal, lida do redirect
 /// (`…/releases/tag/2026.08.19`). `None` quando a rede falha: sem informação
 /// a regra é não mexer no binário.
+#[cfg(feature = "desktop")]
 async fn latest_channel_version(channel: YtdlpChannel) -> Option<(u32, u32, u32)> {
     let repo = match channel {
         YtdlpChannel::Stable => "yt-dlp/yt-dlp",
@@ -2056,6 +2122,7 @@ async fn latest_channel_version(channel: YtdlpChannel) -> Option<(u32, u32, u32)
     parse_ytdlp_version(&tag)
 }
 
+#[cfg(feature = "desktop")]
 async fn local_ytdlp_version(path: &Path) -> Option<(u32, u32, u32)> {
     let p = path.to_path_buf();
     let _slot = acquire_ytdlp_slot("local version").await;
@@ -2084,6 +2151,7 @@ pub(crate) fn newer_release_available(
     matches!((local, remote), (Some(l), Some(r)) if r > l)
 }
 
+#[cfg(feature = "desktop")]
 async fn check_ytdlp_freshness(path: &Path) {
     let is_managed = managed_ytdlp_path().is_some_and(|m| path == m.as_path())
         || managed_ytdlp_zipapp_path().is_some_and(|z| path == z.as_path());
@@ -2429,6 +2497,56 @@ fn extract_error_message(stderr: &str) -> String {
     stderr.trim().to_string()
 }
 
+struct CapturedYtdlpOutput {
+    success: bool,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+async fn run_ytdlp_captured(
+    ytdlp: &Path,
+    args: &[String],
+    timeout_secs: u64,
+    timeout_msg: &str,
+) -> anyhow::Result<CapturedYtdlpOutput> {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs),
+            runner.run("yt-dlp", args, None),
+        )
+        .await
+        .map_err(|_| anyhow!("{}", timeout_msg))?
+        .map_err(|e| anyhow!("Failed to run yt-dlp: {}", e))?;
+        return Ok(CapturedYtdlpOutput {
+            success: out.success,
+            stdout: out.stdout,
+            stderr: out.stderr,
+        });
+    }
+
+    let child = ytdlp_command(ytdlp)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| anyhow!("Failed to run yt-dlp: {}", e))?;
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        child.wait_with_output(),
+    )
+    .await
+    .map_err(|_| anyhow!("{}", timeout_msg))?
+    .map_err(|e| anyhow!("Failed to run yt-dlp: {}", e))?;
+
+    Ok(CapturedYtdlpOutput {
+        success: result.status.success(),
+        stdout: result.stdout,
+        stderr: result.stderr,
+    })
+}
+
 pub async fn get_video_info(
     ytdlp: &Path,
     url: &str,
@@ -2509,34 +2627,18 @@ pub async fn get_video_info(
         args.push(url.to_string());
 
         let _slot = acquire_ytdlp_slot("video info").await;
-        let child = ytdlp_command(ytdlp)
-            .args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| anyhow!("Failed to run yt-dlp: {}", e))?;
-        tracing::debug!(
-            "[perf] get_video_info: yt-dlp process spawned at {:?} (attempt {})",
-            _timer_start.elapsed(),
-            attempt + 1
-        );
-
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(VIDEO_INFO_PROCESS_TIMEOUT_SECS),
-            child.wait_with_output(),
-        )
-        .await
-        .map_err(|_| {
-            tracing::debug!("[perf] get_video_info took {:?}", _timer_start.elapsed());
-            anyhow!(
+        let result = run_ytdlp_captured(
+            ytdlp,
+            &args,
+            VIDEO_INFO_PROCESS_TIMEOUT_SECS,
+            &format!(
                 "Timeout fetching video info ({}s)",
                 VIDEO_INFO_PROCESS_TIMEOUT_SECS
-            )
-        })?
-        .map_err(|e| {
+            ),
+        )
+        .await
+        .inspect_err(|_| {
             tracing::debug!("[perf] get_video_info took {:?}", _timer_start.elapsed());
-            anyhow!("Failed to run yt-dlp: {}", e)
         })?;
 
         tracing::debug!(
@@ -2545,7 +2647,7 @@ pub async fn get_video_info(
             attempt + 1
         );
 
-        if result.status.success() {
+        if result.success {
             let json: serde_json::Value = serde_json::from_slice(&result.stdout)
                 .map_err(|e| anyhow!("yt-dlp returned invalid JSON: {}", e))?;
             let used_cookies = use_cookies
@@ -2791,19 +2893,9 @@ pub async fn get_playlist_info(
     args.push(url.to_string());
 
     let _slot = acquire_ytdlp_slot("playlist info").await;
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(120),
-        ytdlp_command(ytdlp)
-            .args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output(),
-    )
-    .await
-    .map_err(|_| anyhow!("Timeout fetching playlist (120s)"))?
-    .map_err(|e| anyhow!("Failed to run yt-dlp: {}", e))?;
+    let output = run_ytdlp_captured(ytdlp, &args, 120, "Timeout fetching playlist (120s)").await?;
 
-    if !output.status.success() {
+    if !output.success {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr_lower = stderr.to_lowercase();
         if stderr_lower.contains("http error 429") {
@@ -2993,26 +3085,16 @@ pub async fn get_playlist_info_incremental(
     args.push(url.to_string());
 
     let _slot = acquire_ytdlp_slot("playlist info").await;
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(120),
-        ytdlp_command(ytdlp)
-            .args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output(),
-    )
-    .await;
+    let output = run_ytdlp_captured(ytdlp, &args, 120, "Timeout fetching playlist (120s)").await;
 
     let _ = std::fs::remove_file(&archive_path);
 
-    let output = output
-        .map_err(|_| anyhow!("Timeout fetching playlist (120s)"))?
-        .map_err(|e| anyhow!("Failed to run yt-dlp: {}", e))?;
+    let output = output?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let (title, entries) = parse_playlist_dump(&stdout, url);
 
-    if !output.status.success() && entries.is_empty() {
+    if !output.success && entries.is_empty() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr_lower = stderr.to_lowercase();
         // An empty result with a clean "stopped due to --break-on-existing"
@@ -3721,32 +3803,6 @@ pub async fn download_video(
         );
         let attempt_started = std::time::Instant::now();
 
-        let boot_slot = hold_boot_slot("download").await;
-        let mut cmd = ytdlp_command(ytdlp);
-        cmd.args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| anyhow!("Failed to start yt-dlp: {}", e))?;
-        let registered_download_id = log_hook::current_download_id();
-        if let (Some(download_id), Some(pid)) = (registered_download_id, child.id()) {
-            register_download_process(download_id, pid);
-        }
-        tracing::debug!(
-            "[perf] download_video: yt-dlp process spawned at {:?} (attempt {})",
-            _timer_start.elapsed(),
-            attempt + 1
-        );
-
-        let _ = progress.send(ProgressUpdate::percent(-2.0)).await;
-
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("No stdout"))?;
-        let stderr_pipe = child.stderr.take().ok_or_else(|| anyhow!("No stderr"))?;
-
-        let lines = BufReader::new(stdout).lines();
-
         let wants_above_360p = is_youtube
             && !is_audio_only
             && quality_height.map(|h| h > 360).unwrap_or(true)
@@ -3761,62 +3817,20 @@ pub async fn download_video(
         };
 
         let captured_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
-        let line_reader = spawn_stdout_reader(
-            lines,
+        let (succeeded, stderr_content) = run_ytdlp_streaming_attempt(
+            ytdlp,
+            &args,
+            output_dir,
             progress.clone(),
             captured_path.clone(),
-            log_hook::current_download_id(),
+            cancel_token.clone(),
             is_audio_only,
             _timer_start,
-            Some(boot_slot.clone()),
             degraded_360p_detector,
-        );
+        )
+        .await?;
 
-        let stderr_log_id = log_hook::current_download_id();
-        let stderr_boot_slot = boot_slot.clone();
-        let stderr_reader = tokio::spawn(async move {
-            let mut buf = String::new();
-            let stderr_buf = BufReader::new(stderr_pipe);
-            let mut stderr_lines = stderr_buf.lines();
-            let mut first = true;
-            while let Ok(Some(line)) = stderr_lines.next_line().await {
-                if first {
-                    first = false;
-                    release_boot_slot(&stderr_boot_slot);
-                }
-                if let Some(id) = stderr_log_id {
-                    log_hook::emit_log(id, &line);
-                }
-                buf.push_str(&line);
-                buf.push('\n');
-            }
-            buf
-        });
-
-        let status = tokio::select! {
-            s = child.wait() => s.map_err(|e| anyhow!("yt-dlp process failed: {}", e))?,
-            _ = cancel_token.cancelled() => {
-                let _ = child.kill().await;
-                if let Some(download_id) = registered_download_id {
-                    unregister_download_process(download_id);
-                }
-                let _ = line_reader.await;
-                let _ = stderr_reader.await;
-                cleanup_part_files(output_dir).await;
-                tracing::debug!("[perf] download_video took {:?}", _timer_start.elapsed());
-                anyhow::bail!("Download cancelled");
-            }
-        };
-
-        if let Some(download_id) = registered_download_id {
-            unregister_download_process(download_id);
-        }
-        release_boot_slot(&boot_slot);
-
-        let _ = line_reader.await;
-        let stderr_content = stderr_reader.await.unwrap_or_default();
-
-        if status.success() {
+        if succeeded {
             if degraded_360p.load(Ordering::Relaxed)
                 && attempt < max_attempts - 1
                 && (base_args.iter().any(|a| a == "--cookies") || use_cfb)
@@ -4182,6 +4196,229 @@ pub async fn download_video(
     Err(translate_ytdlp_error(&last_error))
 }
 
+struct YtdlpStdoutParser {
+    captured_path_writer: Arc<Mutex<Option<PathBuf>>>,
+    log_id: Option<u64>,
+    is_audio_only: bool,
+    timer_start: std::time::Instant,
+    boot_slot: Option<BootSlot>,
+    degraded_360p_detector: Option<Arc<AtomicBool>>,
+    phase: u32,
+    last_raw_percent: Option<f64>,
+    max_reported: f64,
+    first_line_logged: bool,
+    first_progress_logged: bool,
+    authoritative_capture: bool,
+    last_send: std::time::Instant,
+    throttle: std::time::Duration,
+    last_stream_id: Option<String>,
+    prev_streams_bytes: u64,
+    current_stream_bytes: u64,
+    planned_count: usize,
+}
+
+impl YtdlpStdoutParser {
+    fn new(
+        captured_path_writer: Arc<Mutex<Option<PathBuf>>>,
+        log_id: Option<u64>,
+        is_audio_only: bool,
+        timer_start: std::time::Instant,
+        boot_slot: Option<BootSlot>,
+        degraded_360p_detector: Option<Arc<AtomicBool>>,
+    ) -> Self {
+        Self {
+            captured_path_writer,
+            log_id,
+            is_audio_only,
+            timer_start,
+            boot_slot,
+            degraded_360p_detector,
+            phase: 0,
+            last_raw_percent: None,
+            max_reported: 0.0,
+            first_line_logged: false,
+            first_progress_logged: false,
+            authoritative_capture: false,
+            last_send: std::time::Instant::now(),
+            throttle: std::time::Duration::from_millis(250),
+            last_stream_id: None,
+            prev_streams_bytes: 0,
+            current_stream_bytes: 0,
+            planned_count: 0,
+        }
+    }
+
+    fn handle_line(&mut self, line: &str) -> Option<ProgressUpdate> {
+        if let Some(slot) = self.boot_slot.take() {
+            release_boot_slot(&slot);
+        }
+        if let Some(id) = self.log_id {
+            log_hook::emit_log(id, line);
+        }
+        if let Some(plan) = parse_planned_formats(line) {
+            self.planned_count = plan.len();
+            if !self.is_audio_only && plan.len() == 1 && plan[0] == "18" {
+                if let Some(ref flag) = self.degraded_360p_detector {
+                    if !flag.swap(true, Ordering::Relaxed) {
+                        let warn_line = "[yt-dlp] warning: YouTube resolved only 360p (format 18); login cookies or missing JS runtime may be restricting HD formats";
+                        tracing::warn!("{}", warn_line);
+                        if let Some(id) = self.log_id {
+                            log_hook::emit_log(id, warn_line);
+                        }
+                    }
+                }
+            }
+            return Some(ProgressUpdate {
+                percent: self.max_reported,
+                planned_formats: Some(plan),
+                ..Default::default()
+            });
+        }
+        if let Some(pp) = postprocess_phase(line) {
+            let p = self.max_reported.clamp(98.0, 99.0);
+            self.max_reported = self.max_reported.max(p);
+            self.last_send = std::time::Instant::now();
+            return Some(ProgressUpdate::phase(pp, p));
+        }
+        if !self.first_line_logged {
+            self.first_line_logged = true;
+            tracing::debug!(
+                "[perf] download_video first_byte_time: {:?}",
+                self.timer_start.elapsed()
+            );
+        }
+        if let Some(rest) = line.strip_prefix("LIBREGET_FILEPATH:") {
+            let final_path = rest.trim();
+            if !final_path.is_empty() && final_path != "NA" {
+                self.authoritative_capture = true;
+                let mut guard = self.captured_path_writer.lock().unwrap();
+                *guard = Some(PathBuf::from(final_path));
+            }
+            return None;
+        }
+        if let Some(dest) = parse_destination_line(line) {
+            let dest_path = PathBuf::from(&dest);
+            if let Some(id) = crate::core::log_hook::current_download_id() {
+                crate::core::leftovers::note_task_destination(id, &dest_path);
+            }
+            let ext = dest_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let is_subtitle =
+                matches!(ext.as_str(), "vtt" | "srt" | "ass" | "ssa" | "sub" | "lrc");
+            if !is_subtitle && !self.authoritative_capture {
+                self.phase += 1;
+                let mut guard = self.captured_path_writer.lock().unwrap();
+                *guard = Some(dest_path);
+            }
+        }
+        if line.contains("[Merger]")
+            || line.contains("[FixupM3u8]")
+            || line.contains("[VideoConvertor]")
+            || (line.contains("[ffmpeg]") && line.to_lowercase().contains("merg"))
+        {
+            let merging_progress = self.max_reported.clamp(95.0, 98.0).max(self.max_reported);
+            self.max_reported = self.max_reported.max(merging_progress);
+            self.last_send = std::time::Instant::now();
+            return Some(ProgressUpdate::phase("merging", merging_progress));
+        }
+        if let Some(pct) = parse_progress_line(line) {
+            if !self.first_progress_logged && pct > 0.0 {
+                self.first_progress_logged = true;
+                tracing::debug!(
+                    "[perf] download_video: first_progress > 0% at {:?}",
+                    self.timer_start.elapsed()
+                );
+            }
+            let eta = parse_eta_line(line);
+            let speed = parse_speed_line(line);
+            if let (Some(id), Some(e)) = (self.log_id, eta) {
+                record_eta(id, e);
+            }
+            let stream = parse_stream_info(line);
+            if let (Some(ref flag), Some(ref s)) = (&self.degraded_360p_detector, &stream) {
+                if !self.is_audio_only
+                    && s.has_video()
+                    && (s.format_id == "18"
+                        || (self.planned_count <= 1
+                            && s.height.map(|h| h <= 360).unwrap_or(false)))
+                    && !flag.swap(true, Ordering::Relaxed)
+                {
+                    let warn_line = "[yt-dlp] warning: YouTube resolved only 360p (format 18); login cookies or missing JS runtime may be restricting HD formats";
+                    tracing::warn!("{}", warn_line);
+                    if let Some(id) = self.log_id {
+                        log_hook::emit_log(id, warn_line);
+                    }
+                }
+            }
+            let fragment = parse_fragment_progress(line);
+            let stream_id = stream.as_ref().map(|s| s.format_id.clone());
+            let stream_changed = stream_id.is_some() && stream_id != self.last_stream_id;
+            if stream_changed {
+                self.last_stream_id = stream_id;
+                self.prev_streams_bytes += self.current_stream_bytes;
+                self.current_stream_bytes = 0;
+            }
+            if let Some(dl) = parse_downloaded_bytes_line(line) {
+                self.current_stream_bytes = self.current_stream_bytes.max(dl);
+            }
+            let overall_bytes = Some(self.prev_streams_bytes + self.current_stream_bytes);
+            let single_total = if self.planned_count <= 1 {
+                parse_total_bytes_line(line)
+            } else {
+                None
+            };
+            let attach = |mut u: ProgressUpdate| {
+                u.stream = stream.clone();
+                u.fragment_index = fragment.map(|f| f.0);
+                u.fragment_count = fragment.map(|f| f.1);
+                u
+            };
+            if self.is_audio_only {
+                if stream_changed || pct >= 99.0 || self.last_send.elapsed() >= self.throttle {
+                    let dl = parse_downloaded_bytes_line(line);
+                    let tot = parse_total_bytes_line(line);
+                    self.last_send = std::time::Instant::now();
+                    return Some(attach(ProgressUpdate::rich(pct, dl, tot, speed, eta)));
+                }
+            } else {
+                let adjusted = adjusted_multi_stream_progress(
+                    &mut self.phase,
+                    &mut self.last_raw_percent,
+                    self.max_reported,
+                    pct,
+                );
+                if stream_changed
+                    || (adjusted > self.max_reported
+                        && (adjusted >= 99.0 || self.last_send.elapsed() >= self.throttle))
+                {
+                    self.max_reported = self.max_reported.max(adjusted);
+                    self.last_send = std::time::Instant::now();
+                    return Some(attach(ProgressUpdate::rich(
+                        self.max_reported,
+                        overall_bytes,
+                        single_total,
+                        speed,
+                        eta,
+                    )));
+                }
+            }
+        } else if line.trim_start().starts_with("download:") || line.contains("[download]") {
+            let dl = parse_downloaded_bytes_line(line)
+                .or_else(|| parse_default_download_line(line).map(|(d, _)| d as u64));
+            let speed = parse_speed_line(line)
+                .or_else(|| parse_default_download_line(line).map(|(_, s)| s));
+            if (dl.is_some() || speed.is_some()) && self.last_send.elapsed() >= self.throttle {
+                self.last_send = std::time::Instant::now();
+                return Some(ProgressUpdate::rich(0.0, dl, None, speed, None));
+            }
+        }
+        None
+    }
+}
+
 /// Lê o stdout do yt-dlp e converte em `ProgressUpdate`. Extraído do laço de
 /// tentativas para o caminho "comando editado pelo usuário" usar o mesmo
 /// parser — a tela não pode se comportar diferente só porque o comando veio
@@ -4193,259 +4430,130 @@ fn spawn_stdout_reader(
     captured_path_writer: Arc<Mutex<Option<PathBuf>>>,
     log_id: Option<u64>,
     is_audio_only: bool,
-    _timer_start: std::time::Instant,
+    timer_start: std::time::Instant,
     boot_slot: Option<BootSlot>,
     degraded_360p_detector: Option<Arc<AtomicBool>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut boot_slot = boot_slot;
-        let mut phase = 0u32;
-        let mut last_raw_percent: Option<f64> = None;
-        let mut max_reported = 0.0f64;
-        let mut first_line_logged = false;
-        let mut first_progress_logged = false;
-        let mut authoritative_capture = false;
-        let mut last_send = std::time::Instant::now();
-        let throttle = std::time::Duration::from_millis(250);
-        let mut last_stream_id: Option<String> = None;
-        // Bytes reais: o `dl:` do template é do stream atual; somando os
-        // streams já terminados a tela mostra "123 MB" de verdade em vez
-        // de zero até o merge (o total continua desconhecido em bv+ba
-        // porque o tamanho do áudio só aparece quando ele começa).
-        let mut prev_streams_bytes: u64 = 0;
-        let mut current_stream_bytes: u64 = 0;
-        let mut planned_count: usize = 0;
+        let mut parser = YtdlpStdoutParser::new(
+            captured_path_writer,
+            log_id,
+            is_audio_only,
+            timer_start,
+            boot_slot,
+            degraded_360p_detector,
+        );
         while let Ok(Some(line)) = lines.next_line().await {
-            // Primeira linha: o Python já está de pé, o bootstrap acabou.
-            if let Some(slot) = boot_slot.take() {
-                release_boot_slot(&slot);
-            }
-            if let Some(id) = log_id {
-                log_hook::emit_log(id, &line);
-            }
-            if let Some(plan) = parse_planned_formats(&line) {
-                planned_count = plan.len();
-                if !is_audio_only && plan.len() == 1 && plan[0] == "18" {
-                    if let Some(ref flag) = degraded_360p_detector {
-                        if !flag.swap(true, Ordering::Relaxed) {
-                            let warn_line = "[yt-dlp] warning: YouTube resolved only 360p (format 18); login cookies or missing JS runtime may be restricting HD formats";
-                            tracing::warn!("{}", warn_line);
-                            if let Some(id) = log_id {
-                                log_hook::emit_log(id, warn_line);
-                            }
-                        }
-                    }
-                }
-                let _ = progress_tx
-                    .send(ProgressUpdate {
-                        percent: max_reported,
-                        planned_formats: Some(plan),
-                        ..Default::default()
-                    })
-                    .await;
-                continue;
-            }
-            if let Some(pp) = postprocess_phase(&line) {
-                let p = max_reported.clamp(98.0, 99.0);
-                let _ = progress_tx.send(ProgressUpdate::phase(pp, p)).await;
-                max_reported = max_reported.max(p);
-                last_send = std::time::Instant::now();
-                continue;
-            }
-            if !first_line_logged {
-                first_line_logged = true;
-                tracing::debug!(
-                    "[perf] download_video first_byte_time: {:?}",
-                    _timer_start.elapsed()
-                );
-            }
-            if let Some(rest) = line.strip_prefix("LIBREGET_FILEPATH:") {
-                let final_path = rest.trim();
-                if !final_path.is_empty() && final_path != "NA" {
-                    authoritative_capture = true;
-                    let mut guard = captured_path_writer.lock().unwrap();
-                    *guard = Some(PathBuf::from(final_path));
-                }
-                continue;
-            }
-            if let Some(dest) = parse_destination_line(&line) {
-                let dest_path = PathBuf::from(&dest);
-                if let Some(id) = crate::core::log_hook::current_download_id() {
-                    crate::core::leftovers::note_task_destination(id, &dest_path);
-                }
-                let ext = dest_path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                let is_subtitle =
-                    matches!(ext.as_str(), "vtt" | "srt" | "ass" | "ssa" | "sub" | "lrc");
-                if !is_subtitle && !authoritative_capture {
-                    phase += 1;
-                    let mut guard = captured_path_writer.lock().unwrap();
-                    *guard = Some(dest_path);
-                }
-            }
-            if line.contains("[Merger]")
-                || line.contains("[FixupM3u8]")
-                || line.contains("[VideoConvertor]")
-                || (line.contains("[ffmpeg]") && line.to_lowercase().contains("merg"))
-            {
-                let merging_progress = max_reported.clamp(95.0, 98.0).max(max_reported);
-                let _ = progress_tx
-                    .send(ProgressUpdate::phase("merging", merging_progress))
-                    .await;
-                max_reported = max_reported.max(merging_progress);
-                last_send = std::time::Instant::now();
-                continue;
-            }
-            if let Some(pct) = parse_progress_line(&line) {
-                if !first_progress_logged && pct > 0.0 {
-                    first_progress_logged = true;
-                    tracing::debug!(
-                        "[perf] download_video: first_progress > 0% at {:?}",
-                        _timer_start.elapsed()
-                    );
-                }
-                let eta = parse_eta_line(&line);
-                let speed = parse_speed_line(&line);
-                if let (Some(id), Some(e)) = (log_id, eta) {
-                    record_eta(id, e);
-                }
-                let stream = parse_stream_info(&line);
-                if let (Some(ref flag), Some(ref s)) = (&degraded_360p_detector, &stream) {
-                    if !is_audio_only
-                        && s.has_video()
-                        && (s.format_id == "18"
-                            || (planned_count <= 1 && s.height.map(|h| h <= 360).unwrap_or(false)))
-                        && !flag.swap(true, Ordering::Relaxed)
-                    {
-                        let warn_line = "[yt-dlp] warning: YouTube resolved only 360p (format 18); login cookies or missing JS runtime may be restricting HD formats";
-                        tracing::warn!("{}", warn_line);
-                        if let Some(id) = log_id {
-                            log_hook::emit_log(id, warn_line);
-                        }
-                    }
-                }
-                let fragment = parse_fragment_progress(&line);
-                let stream_id = stream.as_ref().map(|s| s.format_id.clone());
-                let stream_changed = stream_id.is_some() && stream_id != last_stream_id;
-                if stream_changed {
-                    last_stream_id = stream_id;
-                    prev_streams_bytes += current_stream_bytes;
-                    current_stream_bytes = 0;
-                }
-                if let Some(dl) = parse_downloaded_bytes_line(&line) {
-                    current_stream_bytes = current_stream_bytes.max(dl);
-                }
-                let overall_bytes = Some(prev_streams_bytes + current_stream_bytes);
-                let single_total = if planned_count <= 1 {
-                    parse_total_bytes_line(&line)
-                } else {
-                    None
-                };
-                let attach = |mut u: ProgressUpdate| {
-                    u.stream = stream.clone();
-                    u.fragment_index = fragment.map(|f| f.0);
-                    u.fragment_count = fragment.map(|f| f.1);
-                    u
-                };
-                if is_audio_only {
-                    if stream_changed || pct >= 99.0 || last_send.elapsed() >= throttle {
-                        let dl = parse_downloaded_bytes_line(&line);
-                        let tot = parse_total_bytes_line(&line);
-                        let _ = progress_tx
-                            .send(attach(ProgressUpdate::rich(pct, dl, tot, speed, eta)))
-                            .await;
-                        last_send = std::time::Instant::now();
-                    }
-                } else {
-                    let adjusted = adjusted_multi_stream_progress(
-                        &mut phase,
-                        &mut last_raw_percent,
-                        max_reported,
-                        pct,
-                    );
-                    if stream_changed
-                        || (adjusted > max_reported
-                            && (adjusted >= 99.0 || last_send.elapsed() >= throttle))
-                    {
-                        max_reported = max_reported.max(adjusted);
-                        let _ = progress_tx
-                            .send(attach(ProgressUpdate::rich(
-                                max_reported,
-                                overall_bytes,
-                                single_total,
-                                speed,
-                                eta,
-                            )))
-                            .await;
-                        last_send = std::time::Instant::now();
-                    }
-                }
-            } else if line.trim_start().starts_with("download:") || line.contains("[download]") {
-                let dl = parse_downloaded_bytes_line(&line)
-                    .or_else(|| parse_default_download_line(&line).map(|(d, _)| d as u64));
-                let speed = parse_speed_line(&line)
-                    .or_else(|| parse_default_download_line(&line).map(|(_, s)| s));
-                if (dl.is_some() || speed.is_some()) && last_send.elapsed() >= throttle {
-                    let _ = progress_tx
-                        .send(ProgressUpdate::rich(0.0, dl, None, speed, None))
-                        .await;
-                    last_send = std::time::Instant::now();
-                }
+            if let Some(update) = parser.handle_line(&line) {
+                let _ = progress_tx.send(update).await;
             }
         }
     })
 }
 
-/// Roda o comando editado pelo usuário como está. Uma tentativa só: quem edita
-/// o comando quer ver o resultado *daquele* comando, não da cascata de retries.
 #[allow(clippy::too_many_arguments)]
-async fn run_override_command(
+async fn run_ytdlp_streaming_attempt(
     ytdlp: &Path,
-    url: &str,
+    args: &[String],
     output_dir: &Path,
-    argv: Vec<String>,
     progress: mpsc::Sender<ProgressUpdate>,
+    captured_path: Arc<Mutex<Option<PathBuf>>>,
     cancel_token: CancellationToken,
     is_audio_only: bool,
-    download_started_at: std::time::SystemTime,
-    download_subtitles: bool,
-) -> anyhow::Result<DownloadResult> {
-    let timer_start = std::time::Instant::now();
-    std::fs::create_dir_all(output_dir)?;
-    let args = prepare_override_args(argv, url, output_dir);
-    record_command(ytdlp, &args, 1, 1, None, 0, "custom", true);
+    timer_start: std::time::Instant,
+    degraded_360p_detector: Option<Arc<AtomicBool>>,
+) -> anyhow::Result<(bool, String)> {
+    let registered_download_id = log_hook::current_download_id();
 
-    let boot_slot = hold_boot_slot("download (custom command)").await;
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let boot_slot = hold_boot_slot("download").await;
+        let _ = progress.send(ProgressUpdate::percent(-2.0)).await;
+
+        let parser = Arc::new(Mutex::new(YtdlpStdoutParser::new(
+            captured_path,
+            registered_download_id,
+            is_audio_only,
+            timer_start,
+            Some(boot_slot.clone()),
+            degraded_360p_detector,
+        )));
+        let progress_out = progress.clone();
+        let on_stdout = Box::new(move |line: &str| {
+            let update = parser.lock().ok().and_then(|mut p| p.handle_line(line));
+            if let Some(u) = update {
+                let _ = progress_out.try_send(u);
+            }
+        });
+
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        let stderr_buf_cb = stderr_buf.clone();
+        let stderr_boot = boot_slot.clone();
+        let on_stderr = Box::new(move |line: &str| {
+            release_boot_slot(&stderr_boot);
+            if let Some(id) = registered_download_id {
+                log_hook::emit_log(id, line);
+            }
+            if let Ok(mut buf) = stderr_buf_cb.lock() {
+                buf.push_str(line);
+                buf.push('\n');
+            }
+        });
+
+        let res = runner
+            .run_streaming(
+                "yt-dlp",
+                args,
+                cancel_token.clone(),
+                on_stdout,
+                on_stderr,
+            )
+            .await;
+        release_boot_slot(&boot_slot);
+
+        if cancel_token.is_cancelled() {
+            cleanup_part_files(output_dir).await;
+            anyhow::bail!("Download cancelled");
+        }
+
+        let out = res.map_err(|e| anyhow!("Failed to run yt-dlp: {}", e))?;
+        let captured_stderr = stderr_buf.lock().map(|g| g.clone()).unwrap_or_default();
+        let stderr_content = if !captured_stderr.is_empty() {
+            captured_stderr
+        } else {
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        return Ok((out.success, stderr_content));
+    }
+
+    let boot_slot = hold_boot_slot("download").await;
     let mut cmd = ytdlp_command(ytdlp);
-    cmd.args(&args)
+    cmd.args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = cmd
         .spawn()
         .map_err(|e| anyhow!("Failed to start yt-dlp: {}", e))?;
-    let registered_download_id = log_hook::current_download_id();
     if let (Some(download_id), Some(pid)) = (registered_download_id, child.id()) {
         register_download_process(download_id, pid);
     }
+
     let _ = progress.send(ProgressUpdate::percent(-2.0)).await;
 
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("No stdout"))?;
     let stderr_pipe = child.stderr.take().ok_or_else(|| anyhow!("No stderr"))?;
-    let captured_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+
     let line_reader = spawn_stdout_reader(
         BufReader::new(stdout).lines(),
         progress.clone(),
-        captured_path.clone(),
+        captured_path,
         registered_download_id,
         is_audio_only,
         timer_start,
         Some(boot_slot.clone()),
-        None,
+        degraded_360p_detector,
     );
+
     let stderr_boot_slot = boot_slot.clone();
     let stderr_reader = tokio::spawn(async move {
         let mut buf = String::new();
@@ -4475,17 +4583,55 @@ async fn run_override_command(
             let _ = line_reader.await;
             let _ = stderr_reader.await;
             cleanup_part_files(output_dir).await;
+            tracing::debug!("[perf] download_video took {:?}", timer_start.elapsed());
             anyhow::bail!("Download cancelled");
         }
     };
+
     if let Some(download_id) = registered_download_id {
         unregister_download_process(download_id);
     }
     release_boot_slot(&boot_slot);
+
     let _ = line_reader.await;
     let stderr_content = stderr_reader.await.unwrap_or_default();
+    Ok((status.success(), stderr_content))
+}
 
-    if !status.success() {
+/// Roda o comando editado pelo usuário como está. Uma tentativa só: quem edita
+/// o comando quer ver o resultado *daquele* comando, não da cascata de retries.
+#[allow(clippy::too_many_arguments)]
+async fn run_override_command(
+    ytdlp: &Path,
+    url: &str,
+    output_dir: &Path,
+    argv: Vec<String>,
+    progress: mpsc::Sender<ProgressUpdate>,
+    cancel_token: CancellationToken,
+    is_audio_only: bool,
+    download_started_at: std::time::SystemTime,
+    download_subtitles: bool,
+) -> anyhow::Result<DownloadResult> {
+    let timer_start = std::time::Instant::now();
+    std::fs::create_dir_all(output_dir)?;
+    let args = prepare_override_args(argv, url, output_dir);
+    record_command(ytdlp, &args, 1, 1, None, 0, "custom", true);
+
+    let captured_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+    let (succeeded, stderr_content) = run_ytdlp_streaming_attempt(
+        ytdlp,
+        &args,
+        output_dir,
+        progress.clone(),
+        captured_path.clone(),
+        cancel_token,
+        is_audio_only,
+        timer_start,
+        None,
+    )
+    .await?;
+
+    if !succeeded {
         return Err(translate_ytdlp_error(&stderr_content));
     }
     let _ = progress.send(ProgressUpdate::percent(100.0)).await;

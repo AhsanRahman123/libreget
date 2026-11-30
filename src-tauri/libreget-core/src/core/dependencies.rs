@@ -136,6 +136,19 @@ pub async fn find_tool_with_source(tool: &str) -> Option<(PathBuf, &'static str)
     if let Some(custom) = crate::core::binary_overrides::get(override_name(tool)) {
         return Some((custom, "custom"));
     }
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        if runner.is_available(tool).await {
+            return Some((PathBuf::from(tool), "bundled"));
+        }
+        #[cfg(not(feature = "desktop"))]
+        return None;
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        None
+    }
+    #[cfg(feature = "desktop")]
+    {
     // yt-dlp tem resolução própria (zipapp + Python, onefile, PATH) e o
     // resultado fica em cache: rodar `--version` no onefile aqui custava um
     // bootstrap de 12 s a cada abertura da tela de dependências.
@@ -214,6 +227,7 @@ pub async fn find_tool_with_source(tool: &str) -> Option<(PathBuf, &'static str)
     }
 
     None
+    }
 }
 
 /// Resolve a bare binary name to its absolute path via `where` (Windows)
@@ -299,7 +313,30 @@ fn version_cache() -> &'static std::sync::Mutex<std::collections::HashMap<Versio
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+fn parse_tool_version_output(tool: &str, stdout: &str) -> Option<String> {
+    let first_line = stdout.lines().next().unwrap_or("");
+    if tool == "ffmpeg" || tool == "ffprobe" || tool == "aria2c" {
+        first_line.split_whitespace().nth(2).map(|s| s.to_string())
+    } else {
+        let trimmed = first_line.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+}
+
 async fn check_version_at_path_uncached(path: &std::path::Path, tool: &str) -> Option<String> {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        if let Some(v) = runner.version(tool).await {
+            return Some(v);
+        }
+        let vf = version_flag_for(tool).to_string();
+        let output = runner.run(tool, &[vf], None).await.ok()?;
+        if !output.success {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return parse_tool_version_output(tool, &stdout);
+    }
+
     let version_flag = version_flag_for(tool);
     let path = path.to_path_buf();
     let vf = version_flag.to_string();
@@ -319,15 +356,7 @@ async fn check_version_at_path_uncached(path: &std::path::Path, tool: &str) -> O
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let first_line = stdout.lines().next().unwrap_or("");
-
-    if tool == "ffmpeg" || tool == "ffprobe" {
-        first_line.split_whitespace().nth(2).map(|s| s.to_string())
-    } else if tool == "aria2c" {
-        first_line.split_whitespace().nth(2).map(|s| s.to_string())
-    } else {
-        Some(first_line.trim().to_string())
-    }
+    parse_tool_version_output(tool, &stdout)
 }
 
 pub async fn check_version(tool: &str) -> Option<String> {
@@ -383,14 +412,21 @@ pub fn replace_managed_binary(
 }
 
 pub async fn update_ffmpeg() -> anyhow::Result<PathBuf> {
-    if is_flatpak() {
-        return Err(anyhow!(
-            "FFmpeg is provided by the Flatpak runtime and cannot be updated from inside the app"
-        ));
+    #[cfg(not(feature = "desktop"))]
+    return Err(anyhow!(
+        "FFmpeg is bundled with the mobile runtime and cannot be updated separately"
+    ));
+    #[cfg(feature = "desktop")]
+    {
+        if is_flatpak() {
+            return Err(anyhow!(
+                "FFmpeg is provided by the Flatpak runtime and cannot be updated from inside the app"
+            ));
+        }
+        let path = download_ffmpeg().await?;
+        crate::core::ytdlp::reset_ffmpeg_location_cache();
+        Ok(path)
     }
-    let path = download_ffmpeg().await?;
-    crate::core::ytdlp::reset_ffmpeg_location_cache();
-    Ok(path)
 }
 
 pub async fn ensure_ffmpeg() -> anyhow::Result<PathBuf> {
@@ -399,15 +435,21 @@ pub async fn ensure_ffmpeg() -> anyhow::Result<PathBuf> {
     if let Some(path) = find_tool("ffmpeg").await {
         return Ok(path);
     }
-    if is_flatpak() {
-        return Err(anyhow!("FFmpeg not found in Flatpak sandbox"));
+    #[cfg(not(feature = "desktop"))]
+    return Err(anyhow!("FFmpeg mobile runtime is not initialized"));
+    #[cfg(feature = "desktop")]
+    {
+        if is_flatpak() {
+            return Err(anyhow!("FFmpeg not found in Flatpak sandbox"));
+        }
+        let path = download_ffmpeg().await?;
+        crate::core::ytdlp::reset_ffmpeg_location_cache();
+        crate::core::ffmpeg::reset_ffmpeg_available_cache();
+        Ok(path)
     }
-    let path = download_ffmpeg().await?;
-    crate::core::ytdlp::reset_ffmpeg_location_cache();
-    crate::core::ffmpeg::reset_ffmpeg_available_cache();
-    Ok(path)
 }
 
+#[cfg(feature = "desktop")]
 async fn download_ffmpeg() -> anyhow::Result<PathBuf> {
     let bin_dir = managed_bin_dir().ok_or_else(|| anyhow!("Could not determine data directory"))?;
     std::fs::create_dir_all(&bin_dir)?;
@@ -565,16 +607,19 @@ async fn download_ffmpeg() -> anyhow::Result<PathBuf> {
     Ok(ffmpeg_target)
 }
 
+#[cfg(any(feature = "desktop", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArchiveType {
     Zip,
     TarXz,
 }
 
+#[cfg(feature = "desktop")]
 fn ffmpeg_download_urls() -> Vec<(&'static str, ArchiveType)> {
     ffmpeg_download_urls_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub(crate) fn ffmpeg_download_urls_for(
     target_os: &str,
     target_arch: &str,
@@ -619,6 +664,7 @@ pub(crate) fn ffmpeg_download_urls_for(
     }
 }
 
+#[cfg(feature = "desktop")]
 async fn extract_zip_ffmpeg(
     archive_path: &std::path::Path,
     bin_dir: &std::path::Path,
@@ -662,6 +708,7 @@ async fn extract_zip_ffmpeg(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 async fn extract_tar_xz_ffmpeg(
     archive_path: &std::path::Path,
     bin_dir: &std::path::Path,
@@ -705,6 +752,16 @@ async fn extract_tar_xz_ffmpeg(
     Ok(())
 }
 
+#[cfg(not(feature = "desktop"))]
+async fn extract_tar_xz_ffmpeg(
+    _archive_path: &std::path::Path,
+    _bin_dir: &std::path::Path,
+    _ffmpeg_name: &str,
+    _ffprobe_name: &str,
+) -> anyhow::Result<()> {
+    Err(anyhow!(".tar.xz unpack is disabled in mobile builds"))
+}
+
 // --- aria2c ---
 
 // --- deno (JS runtime for yt-dlp nsig challenge) ---
@@ -713,6 +770,11 @@ async fn extract_tar_xz_ffmpeg(
 /// challenge solver. Checks for any existing runtime first (Node.js, Deno,
 /// Bun), then auto-downloads Deno if none is found.
 pub async fn ensure_js_runtime() -> Option<PathBuf> {
+    #[cfg(not(feature = "desktop"))]
+    return None;
+
+    #[cfg(feature = "desktop")]
+    {
     // Check system-installed runtimes first.
     for tool in &["deno", "node", "bun"] {
         if let Some(path) = find_tool(tool).await {
@@ -745,8 +807,10 @@ pub async fn ensure_js_runtime() -> Option<PathBuf> {
             None
         }
     }
+    }
 }
 
+#[cfg(feature = "desktop")]
 async fn download_deno() -> anyhow::Result<PathBuf> {
     let bin_dir = managed_bin_dir().ok_or_else(|| anyhow!("Could not determine data directory"))?;
     std::fs::create_dir_all(&bin_dir)?;
@@ -853,25 +917,41 @@ pub async fn ensure_gallerydl() -> Option<PathBuf> {
         return Some(path);
     }
 
-    match download_gallerydl().await {
-        Ok(path) => return Some(path),
-        Err(e) => tracing::warn!("Failed to download gallery-dl: {}", e),
+    #[cfg(feature = "desktop")]
+    {
+        match download_gallerydl().await {
+            Ok(path) => return Some(path),
+            Err(e) => tracing::warn!("Failed to download gallery-dl: {}", e),
+        }
     }
 
     None
 }
 
 pub async fn update_gallerydl() -> anyhow::Result<PathBuf> {
-    if is_flatpak() {
-        if let Some((_, "flatpak")) = find_tool_with_source("gallery-dl").await {
-            return Err(anyhow!(
-                "gallery-dl is provided by the Flatpak runtime and cannot be updated from inside the app"
-            ));
+    #[cfg(not(feature = "desktop"))]
+    return Err(anyhow!(
+        "gallery-dl is managed by the mobile runtime and cannot be downloaded separately"
+    ));
+    #[cfg(feature = "desktop")]
+    {
+        if is_flatpak() {
+            if let Some((_, "flatpak")) = find_tool_with_source("gallery-dl").await {
+                return Err(anyhow!(
+                    "gallery-dl is provided by the Flatpak runtime and cannot be updated from inside the app"
+                ));
+            }
         }
+        download_gallerydl().await
     }
-    download_gallerydl().await
 }
 
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+pub async fn download_gallerydl() -> anyhow::Result<PathBuf> {
+    Err(anyhow!("gallery-dl nao tem binario para este sistema"))
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub async fn download_gallerydl() -> anyhow::Result<PathBuf> {
     let bin_dir = managed_bin_dir().ok_or_else(|| anyhow!("Could not determine data directory"))?;
     std::fs::create_dir_all(&bin_dir)?;
@@ -884,8 +964,6 @@ pub async fn download_gallerydl() -> anyhow::Result<PathBuf> {
     let url = "https://github.com/gdl-org/builds/releases/latest/download/gallery-dl_linux";
     #[cfg(target_os = "macos")]
     let url = "https://github.com/gdl-org/builds/releases/latest/download/gallery-dl_macos";
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    return Err(anyhow!("gallery-dl nao tem binario para este sistema"));
 
     let client = crate::core::http_client::apply_global_proxy(reqwest::Client::builder())
         .timeout(std::time::Duration::from_secs(180))

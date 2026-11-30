@@ -36,13 +36,13 @@ fn store() -> &'static Mutex<HashMap<u64, RecoveryItem>> {
 }
 
 fn file_path() -> Option<PathBuf> {
-    crate::core::paths::app_data_dir().map(|d| d.join(RECOVERY_FILE))
+    libreget_core::core::paths::app_data_dir().map(|d| d.join(RECOVERY_FILE))
 }
 
 const WAL_FILE: &str = "queue.wal";
 
 fn wal_path() -> Option<PathBuf> {
-    crate::core::paths::app_data_dir().map(|d| d.join(WAL_FILE))
+    libreget_core::core::paths::app_data_dir().map(|d| d.join(WAL_FILE))
 }
 
 /// Anexa um registro ao log, com `fsync` por registro.

@@ -1,12 +1,15 @@
 #[cfg(windows)]
 use std::collections::HashMap;
 use std::path::PathBuf;
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
+#[cfg(feature = "desktop")]
 use std::time::Duration;
 
 use anyhow::anyhow;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 
 pub const UDEMY_API_USER_AGENT: &str = "okhttp/4.9.2 UdemyAndroid 9.7.0(515) (phone)";
@@ -231,10 +234,10 @@ pub async fn delete_saved_session() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 const COOKIE_URIS: &[&str] = &["https://www.udemy.com", "https://udemy.com"];
 
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 async fn extract_webview_cookies_for_uri(
     window: &tauri::WebviewWindow,
     uri: &str,
@@ -289,7 +292,7 @@ async fn extract_webview_cookies_for_uri(
     Ok(cookies)
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 async fn extract_webview_cookies(
     window: &tauri::WebviewWindow,
 ) -> anyhow::Result<Vec<(String, String)>> {
@@ -335,7 +338,7 @@ fn parse_document_cookie(s: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-#[cfg(not(windows))]
+#[cfg(all(feature = "desktop", not(windows)))]
 async fn extract_webview_cookies_js(
     window: &tauri::WebviewWindow,
     cookie_data: &Arc<std::sync::Mutex<Option<String>>>,
@@ -378,6 +381,45 @@ fn strip_cookie_quotes(value: &str) -> &str {
     }
 }
 
+fn session_from_cookies(email: &str, cookies: Vec<(String, String)>) -> anyhow::Result<UdemySession> {
+    let access_token = cookies
+        .iter()
+        .find(|(name, _)| name == "access_token")
+        .map(|(_, value)| strip_cookie_quotes(value).to_string())
+        .unwrap_or_default();
+
+    let saved = SavedSession {
+        access_token: access_token.clone(),
+        email: email.to_string(),
+        cookies: cookies.clone(),
+        saved_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        portal_name: "www".into(),
+    };
+
+    let client = build_client_from_saved(&saved)?;
+
+    Ok(UdemySession {
+        access_token,
+        email: email.to_string(),
+        client,
+        cookies,
+        portal_name: "www".into(),
+    })
+}
+
+#[cfg(not(feature = "desktop"))]
+pub async fn authenticate(_app: &tauri::AppHandle, email: &str) -> anyhow::Result<UdemySession> {
+    let provider = crate::auth_bridge::auth_webview_provider().ok_or_else(|| {
+        anyhow!("Udemy interactive WebView login requires the mobile auth bridge; please sign in using cookies.")
+    })?;
+    let cookies = provider.authenticate_udemy(email).await?;
+    session_from_cookies(email, cookies)
+}
+
+#[cfg(feature = "desktop")]
 pub async fn authenticate(app: &tauri::AppHandle, email: &str) -> anyhow::Result<UdemySession> {
     use tauri::Emitter;
 
@@ -499,32 +541,7 @@ pub async fn authenticate(app: &tauri::AppHandle, email: &str) -> anyhow::Result
                 );
                 let _ = login_window.close();
 
-                let access_token = cookies
-                    .iter()
-                    .find(|(name, _)| name == "access_token")
-                    .map(|(_, value)| strip_cookie_quotes(value).to_string())
-                    .unwrap_or_default();
-
-                let saved = SavedSession {
-                    access_token: access_token.clone(),
-                    email: email.to_string(),
-                    cookies: cookies.clone(),
-                    saved_at: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs(),
-                    portal_name: "www".into(),
-                };
-
-                let client = build_client_from_saved(&saved)?;
-
-                return Ok(UdemySession {
-                    access_token,
-                    email: email.to_string(),
-                    client,
-                    cookies,
-                    portal_name: "www".into(),
-                });
+                return session_from_cookies(email, cookies);
             }
 
             let elapsed_secs = start.elapsed().as_secs();

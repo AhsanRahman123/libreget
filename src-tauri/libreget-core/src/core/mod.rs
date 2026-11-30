@@ -1,6 +1,7 @@
 pub mod adaptive_concurrency;
 pub mod ai;
 pub mod binary_overrides;
+#[cfg(feature = "desktop")]
 pub mod clipboard;
 pub mod cookie_parser;
 pub mod course_utils;
@@ -9,6 +10,7 @@ pub mod direct_downloader;
 pub mod errors;
 pub mod events;
 pub mod extension_manifest;
+pub mod external_runner;
 pub mod ffmpeg;
 pub mod ffmpeg_ops;
 pub mod filename;
@@ -22,8 +24,10 @@ pub mod livechat;
 pub mod log_hook;
 pub mod media_processor;
 pub mod media_signature;
+#[cfg(feature = "desktop")]
 pub mod onnxrt;
 pub mod paths;
+#[cfg(feature = "desktop")]
 pub mod pdfium;
 pub mod pokemon_names;
 pub mod pot_provider;
@@ -31,6 +35,7 @@ pub mod process;
 pub mod redirect;
 pub mod registry;
 pub mod shell_words;
+#[cfg(feature = "desktop")]
 pub mod spicetify;
 pub mod subtitle_merge;
 pub mod tools;

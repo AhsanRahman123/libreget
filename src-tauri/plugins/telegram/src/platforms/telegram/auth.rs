@@ -49,7 +49,8 @@ impl TelegramState {
 }
 
 pub fn session_file_path() -> anyhow::Result<PathBuf> {
-    let data_dir = dirs::data_dir().ok_or_else(|| anyhow!("Cannot find app data directory"))?;
+    let data_dir = libreget_core::core::paths::app_data_base_dir()
+        .ok_or_else(|| anyhow!("Cannot find app data directory"))?;
     let path = data_dir.join("libreget").join("telegram.session");
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -110,7 +111,11 @@ pub fn get_home_dc() -> i32 {
 fn connection_params() -> ConnectionParams {
     let os_version = os_info::get();
     ConnectionParams {
-        device_model: "Desktop".to_string(),
+        device_model: if cfg!(target_os = "android") {
+            "Android".to_string()
+        } else {
+            "Desktop".to_string()
+        },
         system_version: format!("{} {}", os_version.os_type(), os_version.version()),
         app_version: format!("{} x64", env!("CARGO_PKG_VERSION")),
         system_lang_code: sys_locale::get_locale()

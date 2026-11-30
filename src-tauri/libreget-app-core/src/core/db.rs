@@ -6,7 +6,7 @@ use rusqlite::Connection;
 const DB_FILE: &str = "libreget.db";
 
 fn db_path() -> Option<PathBuf> {
-    let dir = crate::core::paths::app_data_dir()?;
+    let dir = libreget_core::core::paths::app_data_dir()?;
     Some(dir.join(DB_FILE))
 }
 

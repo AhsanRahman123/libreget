@@ -70,7 +70,7 @@ pub struct CookieRegistry {
 }
 
 pub fn cookies_root() -> PathBuf {
-    crate::core::paths::app_data_dir()
+    libreget_core::core::paths::app_data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("cookies")
 }
@@ -248,7 +248,7 @@ pub fn write_account_file(
     Ok(cookies.len())
 }
 
-pub(crate) fn upsert_bucket_account_in_registry(
+pub fn upsert_bucket_account_in_registry(
     registry: &mut CookieRegistry,
     root: &str,
     slug: &str,

@@ -23,25 +23,25 @@ fn append_download_log(app: &tauri::AppHandle, id: u64, line: impl AsRef<str>) {
 }
 
 use serde::Serialize;
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 fn shared_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        crate::core::http_client::apply_global_proxy(reqwest::Client::builder())
+        libreget_core::core::http_client::apply_global_proxy(reqwest::Client::builder())
             .build()
             .unwrap_or_default()
     })
 }
 
-use crate::core::ffmpeg::{self, MetadataEmbed};
-use crate::models::media::MediaInfo;
-use crate::platforms::traits::PlatformDownloader;
 use crate::storage::config;
+use libreget_core::core::ffmpeg::{self, MetadataEmbed};
 use libreget_core::core::ytdlp::CommandRecord;
+use libreget_core::models::media::MediaInfo;
 use libreget_core::models::progress::StreamInfo;
+use libreget_core::platforms::traits::PlatformDownloader;
 
 struct CachedInfo {
     info: MediaInfo,
@@ -1106,37 +1106,24 @@ pub struct QueueItemProgress {
     pub planned_formats: Option<Vec<String>>,
 }
 
+pub trait QueueObserver: Send + Sync {
+    fn on_queue_state_updated(&self, app: &tauri::AppHandle, state: &[QueueItemInfo]);
+}
+
+static QUEUE_OBSERVER: OnceLock<Arc<dyn QueueObserver>> = OnceLock::new();
+
+pub fn set_queue_observer(observer: Arc<dyn QueueObserver>) {
+    let _ = QUEUE_OBSERVER.set(observer);
+}
+
 pub fn emit_queue_state_from_state(app: &tauri::AppHandle, state: Vec<QueueItemInfo>) {
     let n = EMIT_COUNT.fetch_add(1, Ordering::Relaxed);
     if n.is_multiple_of(10) {
         tracing::debug!("[perf] emit_queue_state called {} times", n);
     }
     let _ = app.emit("queue-state-update", &state);
-    let total = crate::tray::compute_total_active(app);
-    crate::tray::update_active_count(app, total);
-    crate::core::awake::sync(total > 0);
-
-    let active_items: Vec<_> = state
-        .iter()
-        .filter(|i| i.status == QueueStatus::Active)
-        .collect();
-    let avg_percent = if !active_items.is_empty() {
-        let sum: f64 = active_items.iter().map(|i| i.percent).sum();
-        sum / active_items.len() as f64 / 100.0
-    } else {
-        0.0
-    };
-    let total_speed: f64 = active_items.iter().map(|i| i.speed_bytes_per_sec).sum();
-    crate::tray::update_speed_tooltip(app, total, total_speed);
-    crate::tray::update_taskbar_badge(app, total, avg_percent);
-
-    if let Some(window) = app.get_webview_window("main") {
-        let title = if total > 0 {
-            format!("({}) LibreGet", total)
-        } else {
-            "LibreGet".into()
-        };
-        let _ = window.set_title(&title);
+    if let Some(observer) = QUEUE_OBSERVER.get() {
+        observer.on_queue_state_updated(app, &state);
     }
 }
 
@@ -1324,7 +1311,7 @@ async fn spawn_download_inner(
     {
         let settings = crate::storage::config::load_settings(&app);
         let proxy = settings.proxy.clone();
-        crate::core::http_client::init_proxy(proxy.clone());
+        libreget_core::core::http_client::init_proxy(proxy.clone());
         let proxy_status = if !proxy.enabled {
             "disabled; system/env proxy honored if set".to_string()
         } else if proxy.host.trim().is_empty() {
@@ -1499,8 +1486,8 @@ async fn spawn_download_inner(
         if let Some(item) = q.items.iter_mut().find(|i| i.id == item_id) {
             item.title = info.title.clone();
             item.total_bytes = info.file_size_bytes;
-            let fc = if info.media_type == crate::models::media::MediaType::Carousel
-                || info.media_type == crate::models::media::MediaType::Playlist
+            let fc = if info.media_type == libreget_core::models::media::MediaType::Carousel
+                || info.media_type == libreget_core::models::media::MediaType::Playlist
             {
                 info.available_qualities.len() as u32
             } else {
@@ -1573,7 +1560,7 @@ async fn spawn_download_inner(
         }
         args
     };
-    let opts = crate::models::media::DownloadOptions {
+    let opts = libreget_core::models::media::DownloadOptions {
         quality: effective_quality,
         output_dir: final_output_dir,
         filename_template: Some(tmpl),
@@ -1959,9 +1946,10 @@ async fn spawn_download_inner(
             }
 
             if from_hotkey && settings.download.copy_to_clipboard_on_hotkey {
-                #[cfg(not(target_os = "android"))]
+                #[cfg(feature = "desktop")]
                 {
-                    match crate::core::clipboard::copy_file_to_clipboard(&dl.file_path).await {
+                    match libreget_core::core::clipboard::copy_file_to_clipboard(&dl.file_path).await
+                    {
                         Ok(()) => {
                             let _ = app.emit(
                                 "file-copied-to-clipboard",
@@ -2157,11 +2145,11 @@ async fn fetch_and_cache_info(
                 libreget_core::platforms::YouTubeDownloader::fetch_with_ytdlp(url, ytdlp).await?
             }
             "generic" => {
-                if crate::platforms::generic_ytdlp::is_direct_media_url(url).is_some() {
+                if libreget_core::platforms::generic_ytdlp::is_direct_media_url(url).is_some() {
                     downloader.get_media_info(url).await?
                 } else {
-                    let json = crate::core::ytdlp::get_video_info(ytdlp, url, &[]).await?;
-                    crate::platforms::generic_ytdlp::GenericYtdlpDownloader::parse_video_info(
+                    let json = libreget_core::core::ytdlp::get_video_info(ytdlp, url, &[]).await?;
+                    libreget_core::platforms::generic_ytdlp::GenericYtdlpDownloader::parse_video_info(
                         &json,
                     )?
                 }
@@ -2338,12 +2326,10 @@ pub async fn try_start_next(app: tauri::AppHandle, queue: Arc<tokio::sync::Mutex
 // Periodic tick so a future-scheduled download still starts when its time
 // arrives even if the queue is otherwise idle, and so a download with a
 // stop time is cancelled when that time passes.
-pub fn start_scheduler(app: tauri::AppHandle) {
+pub fn start_scheduler(app: tauri::AppHandle, queue: Arc<tokio::sync::Mutex<DownloadQueue>>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(15)).await;
         loop {
-            let state = app.state::<crate::AppState>();
-            let queue = state.download_queue.clone();
             let (has_due, stopped_any) = {
                 let q = queue.lock().await;
                 let now = now_ms();

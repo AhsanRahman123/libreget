@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use crate::platforms::udemy::api::UdemyCourse;
+#[cfg(feature = "desktop")]
 use crate::platforms::udemy::webview_api;
 use crate::state::{CoursesState, UdemyCoursesCache};
 
@@ -137,41 +138,9 @@ pub async fn fetch_courses_via_api(
     Ok(courses)
 }
 
-async fn fetch_courses_via_webview(
-    app: &tauri::AppHandle,
-    state: &tauri::State<'_, CoursesState>,
-) -> Result<Vec<UdemyCourse>, String> {
-    let portal = get_portal(state).await;
-
-    let result_store = state.udemy_api_result.clone();
-
-    let window = {
-        let mut wv_guard = state.udemy_api_webview.lock().await;
-        match &*wv_guard {
-            Some(w) => w.clone(),
-            None => {
-                let w = webview_api::ensure_api_webview(app, &result_store, &portal)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                *wv_guard = Some(w.clone());
-                w
-            }
-        }
-    };
-
-    let url = format!(
-        "https://{}.udemy.com/api-2.0/users/me/subscribed-courses?fields[course]=id,url,title,published_title,image_240x135,num_published_lectures&ordering=-last_accessed,-access_time&page=1&page_size=10000",
-        portal
-    );
-
-    tracing::info!("[udemy-api] fetching courses via webview");
-
-    let body = webview_api::webview_get(&window, &url, &result_store)
-        .await
-        .map_err(|e| e.to_string())?;
-
+fn parse_udemy_courses_payload(body: &str) -> Result<Vec<UdemyCourse>, String> {
     let data: serde_json::Value =
-        serde_json::from_str(&body).map_err(|e| format!("JSON parse error: {}", e))?;
+        serde_json::from_str(body).map_err(|e| format!("JSON parse error: {}", e))?;
 
     let results = match data.get("results").and_then(|r| r.as_array()) {
         Some(arr) => arr,
@@ -183,25 +152,83 @@ async fn fetch_courses_via_webview(
         }
     };
 
-    let mut courses = parse_courses_from_results(results);
+    Ok(parse_courses_from_results(results))
+}
 
+fn merge_subscription_enrollments(courses: &mut Vec<UdemyCourse>, sub_body: &str) {
+    if let Ok(sub_data) = serde_json::from_str::<serde_json::Value>(sub_body) {
+        if let Some(sub_results) = sub_data.get("results").and_then(|r| r.as_array()) {
+            let existing_ids: std::collections::HashSet<u64> = courses.iter().map(|c| c.id).collect();
+            for c in parse_courses_from_results(sub_results) {
+                if !existing_ids.contains(&c.id) {
+                    courses.push(c);
+                }
+            }
+        }
+    }
+}
+
+async fn fetch_courses_via_webview(
+    app: &tauri::AppHandle,
+    state: &tauri::State<'_, CoursesState>,
+) -> Result<Vec<UdemyCourse>, String> {
+    let portal = get_portal(state).await;
+
+    let url = format!(
+        "https://{}.udemy.com/api-2.0/users/me/subscribed-courses?fields[course]=id,url,title,published_title,image_240x135,num_published_lectures&ordering=-last_accessed,-access_time&page=1&page_size=10000",
+        portal
+    );
     let sub_url = format!(
         "https://{}.udemy.com/api-2.0/users/me/subscription-course-enrollments?fields[course]=id,title,published_title,image_240x135,num_published_lectures&page=1&page_size=50",
         portal
     );
 
-    if let Ok(sub_body) = webview_api::webview_get(&window, &sub_url, &result_store).await {
-        if let Ok(sub_data) = serde_json::from_str::<serde_json::Value>(&sub_body) {
-            if let Some(sub_results) = sub_data.get("results").and_then(|r| r.as_array()) {
-                let existing_ids: std::collections::HashSet<u64> =
-                    courses.iter().map(|c| c.id).collect();
-                for c in parse_courses_from_results(sub_results) {
-                    if !existing_ids.contains(&c.id) {
-                        courses.push(c);
-                    }
+    #[cfg(feature = "desktop")]
+    let (body, sub_body) = {
+        let result_store = state.udemy_api_result.clone();
+        let window = {
+            let mut wv_guard = state.udemy_api_webview.lock().await;
+            match &*wv_guard {
+                Some(w) => w.clone(),
+                None => {
+                    let w = webview_api::ensure_api_webview(app, &result_store, &portal)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    *wv_guard = Some(w.clone());
+                    w
                 }
             }
-        }
+        };
+
+        tracing::info!("[udemy-api] fetching courses via webview");
+        let body = webview_api::webview_get(&window, &url, &result_store)
+            .await
+            .map_err(|e| e.to_string())?;
+        let sub_body = webview_api::webview_get(&window, &sub_url, &result_store)
+            .await
+            .ok();
+        (body, sub_body)
+    };
+
+    #[cfg(not(feature = "desktop"))]
+    let (body, sub_body) = {
+        let _ = app;
+        let provider = crate::auth_bridge::auth_webview_provider().ok_or_else(|| {
+            "Udemy WebView fallback requires the mobile auth bridge; please sign in using cookies."
+                .to_string()
+        })?;
+        tracing::info!("[udemy-api] fetching courses via mobile auth bridge");
+        let body = provider
+            .udemy_api_get(&portal, &url)
+            .await
+            .map_err(|e| e.to_string())?;
+        let sub_body = provider.udemy_api_get(&portal, &sub_url).await.ok();
+        (body, sub_body)
+    };
+
+    let mut courses = parse_udemy_courses_payload(&body)?;
+    if let Some(sub) = sub_body {
+        merge_subscription_enrollments(&mut courses, &sub);
     }
 
     tracing::info!(

@@ -8,12 +8,23 @@ name = "libreget_core"
 
 [features]
 default = ["desktop"]
-desktop = []
-mobile = []
+desktop = [
+    "tokio-tungstenite/native-tls",
+    "dep:xz2",
+    "dep:open",
+    "dep:libloading",
+    "dep:trash",
+    "dep:enigo",
+    "dep:ort",
+    "dep:ndarray",
+]
+mobile = [
+    "tokio-tungstenite/rustls-tls-webpki-roots",
+]
 
 [dependencies]
 # Edge TTS (core/tools/edge_tts.rs) fala WebSocket com o servico do Edge.
-tokio-tungstenite = { version = "0.30.0", features = ["native-tls"] }
+tokio-tungstenite = { version = "0.30.0", features = ["connect", "handshake"] }
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "stream", "http2", "gzip", "brotli", "deflate", "rustls-tls", "multipart"] }
 futures = "0.3"
@@ -51,18 +62,18 @@ kamadak-exif = "0.6"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
-xz2 = { version = "0.1", features = ["static"] }
-open = "5"
+xz2 = { version = "0.1", features = ["static"], optional = true }
+open = { version = "5", optional = true }
 # Pinterest (core/tools/pinterest): dHash de duplicados, paleta e WebP -> PNG.
 # Tools: PDF (libloading carrega o PDFium gerido), Sistema (walkdir + trash),
 # Autoclicker e ditado (enigo), espaco em disco (fs4).
 # PDF: o PDFium só lê e renderiza; escrever estrutura (senha, marca d'água,
 # CropBox, sumário) é o lopdf, MIT e Rust puro.
 lopdf = { version = "0.45", default-features = false, features = ["chrono"] }
-libloading = "0.8"
+libloading = { version = "0.8", optional = true }
 walkdir = "2"
-trash = "5"
-enigo = { version = "0.6", default-features = false, features = ["x11rb"] }
+trash = { version = "5", optional = true }
+enigo = { version = "0.6", default-features = false, features = ["x11rb"], optional = true }
 fs4 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "ico"] }
 # Renderizado vectorial SVG (Google Slides / Calameo -> PDF 16:9) em Rust puro.
@@ -75,5 +86,5 @@ htmd = "0.5"
 rust_xlsxwriter = "0.99"
 # ONNX Runtime: "load-dynamic" NAO linka nada no build; a lib nativa e um
 # binario gerido, baixado sob demanda igual ao PDFium e ao Real-ESRGAN.
-ort = { version = "2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "tracing", "load-dynamic", "api-27"] }
-ndarray = "0.17"
+ort = { version = "2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "tracing", "load-dynamic", "api-27"], optional = true }
+ndarray = { version = "0.17", optional = true }

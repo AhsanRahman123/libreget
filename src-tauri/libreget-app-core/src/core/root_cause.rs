@@ -58,7 +58,7 @@ pub fn diagnose(stderr: &str) -> Option<Diagnosis> {
 
     // Mais especificas primeiro. Varias destas terminam em 403 ou em
     // "unavailable", e a ordem e o que evita casar pela razao errada.
-    if crate::core::pot_provider::stderr_indicates_missing_token(&s) {
+    if libreget_core::core::pot_provider::stderr_indicates_missing_token(&s) {
         return Some(Diagnosis {
             cause_key: "error.cause.po_token_required",
             remedy: Remedy::SetUpPotProvider,
@@ -107,7 +107,7 @@ pub fn diagnose(stderr: &str) -> Option<Diagnosis> {
         });
     }
 
-    if crate::core::impersonation::stderr_indicates_fingerprint_block(&s) {
+    if libreget_core::core::impersonation::stderr_indicates_fingerprint_block(&s) {
         return Some(Diagnosis {
             cause_key: "error.cause.tls_fingerprint",
             remedy: Remedy::UseImpersonation,

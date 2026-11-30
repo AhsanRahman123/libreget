@@ -412,11 +412,19 @@ pub fn rebuild_xref(data: &[u8]) -> anyhow::Result<(Vec<u8>, usize)> {
 // ── Orquestração ───────────────────────────────────────────────────────
 
 async fn open_pages(path: &str) -> Option<usize> {
-    let p = path.to_string();
-    tokio::task::spawn_blocking(move || super::pdf::info(&p, None).ok().map(|i| i.pages))
-        .await
-        .ok()
-        .flatten()
+    #[cfg(feature = "desktop")]
+    {
+        let p = path.to_string();
+        tokio::task::spawn_blocking(move || super::pdf::info(&p, None).ok().map(|i| i.pages))
+            .await
+            .ok()
+            .flatten()
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 async fn run_ghostscript(gs: &Path, input: &Path, output: &Path) -> anyhow::Result<()> {
@@ -459,7 +467,14 @@ pub async fn run(opts: RepairOptions, progress: super::ProgressFn) -> anyhow::Re
     let gs = if opts.mode == "rebuild" {
         None
     } else {
-        super::pdf::find_gs().await
+        #[cfg(feature = "desktop")]
+        {
+            super::pdf::find_gs().await
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            None
+        }
     };
     if opts.mode == "gs" && gs.is_none() {
         return Err(anyhow!("Ghostscript não encontrado nesta máquina"));

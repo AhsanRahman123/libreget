@@ -2,6 +2,7 @@
 members = [
     ".",
     "libreget-core",
+    "libreget-app-core",
     "libreget-plugin-sdk",
     "libreget-cli",
     "plugins/convert",
@@ -76,6 +77,7 @@ hmac = "0.12"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 open = "5"
 libreget-core = { path = "libreget-core", features = ["desktop"] }
+libreget-app-core = { path = "libreget-app-core", features = ["desktop"] }
 libreget-plugin-sdk = { path = "libreget-plugin-sdk" }
 libreget-plugin-convert = { path = "plugins/convert" }
 libreget-plugin-telegram = { path = "plugins/telegram" }

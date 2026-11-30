@@ -614,41 +614,63 @@ async fn finalize_container(part_path: &Path, output: &Path) -> anyhow::Result<(
     );
 
     if wants_mp4 && crate::core::media_processor::check_ffmpeg() {
-        let part_str = part_path.to_string_lossy();
-        let out_str = output.to_string_lossy();
-        let status = crate::core::process::command("ffmpeg")
-            .args([
-                "-y",
-                "-fflags",
-                "+genpts",
-                "-i",
-                part_str.as_ref(),
-                "-c",
-                "copy",
-                "-movflags",
-                "+faststart",
-                out_str.as_ref(),
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await;
+        let args = vec![
+            "-y".to_string(),
+            "-fflags".to_string(),
+            "+genpts".to_string(),
+            "-i".to_string(),
+            part_path.to_string_lossy().to_string(),
+            "-c".to_string(),
+            "copy".to_string(),
+            "-movflags".to_string(),
+            "+faststart".to_string(),
+            output.to_string_lossy().to_string(),
+        ];
 
-        match status {
-            Ok(s) if s.success() => {
-                let _ = std::fs::remove_file(part_path);
-                return Ok(());
+        let remux_ok = if let Some(runner) = crate::core::external_runner::external_runner() {
+            match runner.run("ffmpeg", &args, None).await {
+                Ok(out) if out.success => true,
+                Ok(out) => {
+                    tracing::warn!(
+                        "HLS remux to MP4 failed with code {:?}, keeping raw transport stream",
+                        out.exit_code
+                    );
+                    let _ = std::fs::remove_file(output);
+                    false
+                }
+                Err(e) => {
+                    tracing::warn!("HLS remux to MP4 failed via runner: {}", e);
+                    false
+                }
             }
-            Ok(s) => {
-                tracing::warn!(
-                    "HLS remux to MP4 failed with status {}, keeping raw transport stream",
-                    s
-                );
-                let _ = std::fs::remove_file(output);
+        } else {
+            let status = crate::core::process::command("ffmpeg")
+                .args(&args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .await;
+
+            match status {
+                Ok(s) if s.success() => true,
+                Ok(s) => {
+                    tracing::warn!(
+                        "HLS remux to MP4 failed with status {}, keeping raw transport stream",
+                        s
+                    );
+                    let _ = std::fs::remove_file(output);
+                    false
+                }
+                Err(e) => {
+                    tracing::warn!("HLS remux to MP4 failed to spawn ffmpeg: {}", e);
+                    false
+                }
             }
-            Err(e) => {
-                tracing::warn!("HLS remux to MP4 failed to spawn ffmpeg: {}", e);
-            }
+        };
+
+        if remux_ok {
+            let _ = std::fs::remove_file(part_path);
+            return Ok(());
         }
     } else if wants_mp4 {
         tracing::warn!("ffmpeg not found; HLS output will remain MPEG-TS despite .mp4 extension");

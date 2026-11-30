@@ -556,14 +556,23 @@ fn crop_one(opts: &CropOptions, input: &str) -> anyhow::Result<WriteItem> {
     let mut boxes: Vec<[f32; 4]> = Vec::with_capacity(pages.len());
 
     if opts.mode == "auto" {
-        let ink = super::pdf::ink_boxes(input, 96, 245)
-            .map_err(|e| anyhow!("não consegui medir a tinta ({}); use o corte fixo", e))?;
-        for (i, page_id) in pages.iter().enumerate() {
-            let media = media_box(&doc, *page_id);
-            boxes.push(match ink.get(i).and_then(|b| *b) {
-                Some(b) => clamp_box(b, media, opts.padding),
-                None => media,
-            });
+        #[cfg(feature = "desktop")]
+        {
+            let ink = super::pdf::ink_boxes(input, 96, 245)
+                .map_err(|e| anyhow!("não consegui medir a tinta ({}); use o corte fixo", e))?;
+            for (i, page_id) in pages.iter().enumerate() {
+                let media = media_box(&doc, *page_id);
+                boxes.push(match ink.get(i).and_then(|b| *b) {
+                    Some(b) => clamp_box(b, media, opts.padding),
+                    None => media,
+                });
+            }
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            return Err(anyhow!(
+                "corte automático de margens requer o PDFium (desktop); use o corte fixo"
+            ));
         }
     } else {
         for page_id in &pages {

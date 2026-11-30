@@ -1,13 +1,16 @@
 #[cfg(windows)]
 use std::collections::HashMap;
 use std::path::PathBuf;
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
+#[cfg(feature = "desktop")]
 use std::time::Duration;
 
 use anyhow::anyhow;
 use reqwest::cookie::Jar;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 
 #[derive(Clone)]
@@ -154,7 +157,7 @@ pub async fn delete_saved_session() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 const COOKIE_URIS: &[&str] = &[
     "https://hotmart.com",
     "https://sso.hotmart.com",
@@ -162,7 +165,7 @@ const COOKIE_URIS: &[&str] = &[
     "https://api-sec-vlc.hotmart.com",
 ];
 
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 async fn extract_webview_cookies_for_uri(
     window: &tauri::WebviewWindow,
     uri: &str,
@@ -217,7 +220,7 @@ async fn extract_webview_cookies_for_uri(
     Ok(cookies)
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 async fn extract_webview_cookies(
     window: &tauri::WebviewWindow,
 ) -> anyhow::Result<Vec<(String, String)>> {
@@ -258,7 +261,7 @@ fn parse_document_cookie(s: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-#[cfg(not(windows))]
+#[cfg(all(feature = "desktop", not(windows)))]
 async fn extract_webview_cookies_js(
     window: &tauri::WebviewWindow,
     cookie_data: &Arc<std::sync::Mutex<Option<String>>>,
@@ -292,6 +295,47 @@ async fn extract_webview_cookies_js(
     }
 }
 
+fn session_from_cookies(email: &str, cookies: Vec<(String, String)>) -> anyhow::Result<HotmartSession> {
+    let token = cookies
+        .iter()
+        .find(|(name, _)| name == "hmVlcIntegration")
+        .map(|(_, value)| value.clone())
+        .ok_or_else(|| anyhow!("hmVlcIntegration cookie missing after login"))?;
+
+    let saved = SavedSession {
+        token: token.clone(),
+        email: email.to_string(),
+        cookies: cookies.clone(),
+        saved_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+    };
+
+    let client = build_client_from_saved(&saved)?;
+
+    Ok(HotmartSession {
+        token,
+        email: email.to_string(),
+        client,
+        cookies,
+    })
+}
+
+#[cfg(not(feature = "desktop"))]
+pub async fn authenticate(
+    _app: &tauri::AppHandle,
+    email: &str,
+    password: &str,
+) -> anyhow::Result<HotmartSession> {
+    let provider = crate::auth_bridge::auth_webview_provider().ok_or_else(|| {
+        anyhow!("Hotmart interactive WebView login requires the mobile auth bridge; please sign in using token.")
+    })?;
+    let cookies = provider.authenticate_hotmart(email, password).await?;
+    session_from_cookies(email, cookies)
+}
+
+#[cfg(feature = "desktop")]
 pub async fn authenticate(
     app: &tauri::AppHandle,
     email: &str,
@@ -436,30 +480,7 @@ pub async fn authenticate(
                 );
                 let _ = login_window.close();
 
-                let token = cookies
-                    .iter()
-                    .find(|(name, _)| name == "hmVlcIntegration")
-                    .map(|(_, value)| value.clone())
-                    .unwrap();
-
-                let saved = SavedSession {
-                    token: token.clone(),
-                    email: email.to_string(),
-                    cookies: cookies.clone(),
-                    saved_at: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs(),
-                };
-
-                let client = build_client_from_saved(&saved)?;
-
-                return Ok(HotmartSession {
-                    token,
-                    email: email.to_string(),
-                    client,
-                    cookies,
-                });
+                return session_from_cookies(email, cookies);
             }
 
             let elapsed_secs = start.elapsed().as_secs();

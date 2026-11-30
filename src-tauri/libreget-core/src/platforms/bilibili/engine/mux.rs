@@ -75,6 +75,17 @@ pub async fn mux(inputs: MuxInputs<'_>) -> Result<PathBuf> {
 
     args.push(inputs.output.to_string_lossy().into_owned());
 
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let out = runner
+            .run("ffmpeg", &args, None)
+            .await
+            .map_err(|_| BilibiliError::ContentUnavailable)?;
+        if !out.success {
+            return Err(BilibiliError::ContentUnavailable);
+        }
+        return Ok(inputs.output.to_path_buf());
+    }
+
     let status = process::command("ffmpeg")
         .args(args.iter().map(|s| s.as_str()))
         .stdout(std::process::Stdio::null())

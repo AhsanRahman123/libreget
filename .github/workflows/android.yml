@@ -8,7 +8,8 @@ on:
     paths:
       - 'android/**'
       - 'src/**'
-      - 'src-tauri/libreget-core/**'
+      - 'src-tauri/**'
+      - 'scripts/**'
       - '.github/workflows/android.yml'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -133,3 +134,62 @@ jobs:
           name: libreget-android-debug-apk
           path: android/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
+
+  desktop-compat:
+    name: Desktop Compatibility Check (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+          cache: 'pnpm'
+
+      - name: Install Rust 1.97.0
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.97.0
+          components: rustfmt, clippy
+
+      - name: Rust cache (desktop)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: './src-tauri'
+          key: desktop-compat
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libxdo-dev \
+            pkg-config
+
+      - name: Install frontend dependencies & run checks
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm check
+          pnpm test
+          pnpm check:i18n
+          pnpm build
+
+      - name: Rust format check (desktop workspace)
+        working-directory: src-tauri
+        run: cargo fmt --all -- --check
+
+      - name: Rust check & clippy baseline (desktop workspace)
+        run: |
+          (cd src-tauri && cargo check --workspace --all-targets)
+          node scripts/clippy-baseline.mjs --check
+
+      - name: Rust unit tests (desktop workspace)
+        working-directory: src-tauri
+        run: cargo test --workspace

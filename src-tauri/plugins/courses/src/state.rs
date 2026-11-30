@@ -228,6 +228,7 @@ pub struct CoursesState {
     pub udemy_session: Arc<tokio::sync::Mutex<Option<UdemySession>>>,
     pub udemy_courses_cache: Arc<tokio::sync::Mutex<Option<UdemyCoursesCache>>>,
     pub udemy_session_validated_at: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
+    #[cfg(feature = "desktop")]
     pub udemy_api_webview: Arc<tokio::sync::Mutex<Option<tauri::WebviewWindow>>>,
     pub udemy_api_result: Arc<std::sync::Mutex<Option<String>>>,
     pub kiwify_session:
@@ -388,6 +389,7 @@ impl Default for CoursesState {
             udemy_session: Arc::new(tokio::sync::Mutex::new(None)),
             udemy_courses_cache: Arc::new(tokio::sync::Mutex::new(None)),
             udemy_session_validated_at: Arc::new(tokio::sync::Mutex::new(None)),
+            #[cfg(feature = "desktop")]
             udemy_api_webview: Arc::new(tokio::sync::Mutex::new(None)),
             udemy_api_result: Arc::new(std::sync::Mutex::new(None)),
             kiwify_session: Arc::new(tokio::sync::Mutex::new(None)),

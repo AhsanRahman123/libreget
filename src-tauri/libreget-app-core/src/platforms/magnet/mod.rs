@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use librqbit::{api::TorrentIdOrHash, AddTorrent, AddTorrentOptions, Session, SessionOptions};
 use tokio::sync::mpsc;
 
-use crate::models::media::{DownloadOptions, DownloadResult, MediaInfo, MediaType, VideoQuality};
-use crate::platforms::traits::PlatformDownloader;
+use libreget_core::models::media::{DownloadOptions, DownloadResult, MediaInfo, MediaType, VideoQuality};
+use libreget_core::platforms::traits::PlatformDownloader;
 
 type SharedSession = Arc<tokio::sync::Mutex<Option<Arc<Session>>>>;
 
@@ -51,9 +51,7 @@ fn torrent_search_dirs(output_dir: &Path) -> Vec<PathBuf> {
             dirs.push(cwd);
         }
     }
-    if let Some(downloads) = dirs::download_dir() {
-        dirs.push(downloads);
-    }
+    dirs.push(libreget_core::core::paths::default_downloads_dir());
     dirs
 }
 

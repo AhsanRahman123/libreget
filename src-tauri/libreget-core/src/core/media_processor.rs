@@ -63,8 +63,27 @@ impl MediaProcessor {
     }
 
     pub async fn remux(input: &str, output: &str) -> anyhow::Result<()> {
+        let args = vec![
+            "-y".to_string(),
+            "-i".to_string(),
+            input.to_string(),
+            "-c".to_string(),
+            "copy".to_string(),
+            output.to_string(),
+        ];
+        if let Some(runner) = crate::core::external_runner::external_runner() {
+            let out = runner.run("ffmpeg", &args, None).await?;
+            if !out.success {
+                anyhow::bail!(
+                    "FFmpeg remux falhou com status {}",
+                    out.exit_code.unwrap_or(-1)
+                );
+            }
+            return Ok(());
+        }
+
         let status = crate::core::process::command("ffmpeg")
-            .args(["-y", "-i", input, "-c", "copy", output])
+            .args(&args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .status()
@@ -78,10 +97,33 @@ impl MediaProcessor {
     }
 
     pub async fn merge_audio_video(video: &str, audio: &str, output: &str) -> anyhow::Result<()> {
+        let args = vec![
+            "-y".to_string(),
+            "-i".to_string(),
+            video.to_string(),
+            "-i".to_string(),
+            audio.to_string(),
+            "-map".to_string(),
+            "0:v".to_string(),
+            "-map".to_string(),
+            "1:a".to_string(),
+            "-c".to_string(),
+            "copy".to_string(),
+            output.to_string(),
+        ];
+        if let Some(runner) = crate::core::external_runner::external_runner() {
+            let out = runner.run("ffmpeg", &args, None).await?;
+            if !out.success {
+                anyhow::bail!(
+                    "FFmpeg merge falhou com status {}",
+                    out.exit_code.unwrap_or(-1)
+                );
+            }
+            return Ok(());
+        }
+
         let status = crate::core::process::command("ffmpeg")
-            .args([
-                "-y", "-i", video, "-i", audio, "-map", "0:v", "-map", "1:a", "-c", "copy", output,
-            ])
+            .args(&args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .status()
@@ -117,6 +159,17 @@ impl MediaProcessor {
             output.to_string(),
         ]);
 
+        if let Some(runner) = crate::core::external_runner::external_runner() {
+            let out = runner.run("ffmpeg", &args, None).await?;
+            if !out.success {
+                anyhow::bail!(
+                    "FFmpeg download_direct falhou com status {}",
+                    out.exit_code.unwrap_or(-1)
+                );
+            }
+            return Ok(());
+        }
+
         let status = crate::core::process::command("ffmpeg")
             .args(&args)
             .stdout(std::process::Stdio::null())
@@ -133,6 +186,9 @@ impl MediaProcessor {
 }
 
 pub fn check_ffmpeg() -> bool {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        return runner.is_available_sync("ffmpeg");
+    }
     crate::core::process::std_command("ffmpeg")
         .arg("-version")
         .stdout(std::process::Stdio::null())
@@ -143,6 +199,9 @@ pub fn check_ffmpeg() -> bool {
 }
 
 pub fn check_ytdlp() -> bool {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        return runner.is_available_sync("yt-dlp");
+    }
     crate::core::process::std_command("yt-dlp")
         .arg("--version")
         .stdout(std::process::Stdio::null())

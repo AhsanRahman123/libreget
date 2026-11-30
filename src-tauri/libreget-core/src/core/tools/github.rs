@@ -140,12 +140,20 @@ pub fn unpack(data: &[u8], name: &str, dest: &Path) -> anyhow::Result<()> {
             .unpack(dest)
             .map_err(|e| anyhow!("tar.gz invalido: {}", e))
     } else if name.ends_with(".tar.xz") {
-        let decoder = xz2::read::XzDecoder::new(std::io::Cursor::new(data));
-        let mut archive = tar::Archive::new(decoder);
-        archive.set_preserve_permissions(true);
-        archive
-            .unpack(dest)
-            .map_err(|e| anyhow!("tar.xz invalido: {}", e))
+        #[cfg(feature = "desktop")]
+        {
+            let decoder = xz2::read::XzDecoder::new(std::io::Cursor::new(data));
+            let mut archive = tar::Archive::new(decoder);
+            archive.set_preserve_permissions(true);
+            archive
+                .unpack(dest)
+                .map_err(|e| anyhow!("tar.xz invalido: {}", e))
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            let _ = dest;
+            Err(anyhow!("descompactacao tar.xz indisponivel no build mobile"))
+        }
     } else {
         Err(anyhow!("formato de pacote desconhecido: {}", name))
     }

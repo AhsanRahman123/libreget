@@ -154,6 +154,7 @@ pub async fn udemy_logout(state: tauri::State<'_, CoursesState>) -> Result<(), S
     state.udemy_session.lock().await.take();
     *state.udemy_session_validated_at.lock().await = None;
     *state.udemy_courses_cache.lock().await = None;
+    #[cfg(feature = "desktop")]
     if let Some(w) = state.udemy_api_webview.lock().await.take() {
         let _ = w.close();
     }

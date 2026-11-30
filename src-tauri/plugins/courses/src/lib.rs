@@ -1,5 +1,6 @@
 #![allow(unused_imports)]
 
+pub mod auth_bridge;
 pub mod catalog;
 pub mod commands;
 pub mod platforms;

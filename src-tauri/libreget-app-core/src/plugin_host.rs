@@ -66,7 +66,7 @@ impl<R: Runtime + 'static> PluginHost for PluginHostImpl<R> {
     }
 
     fn proxy_config(&self) -> Option<ProxyConfig> {
-        let proxy = crate::core::http_client::get_proxy_snapshot();
+        let proxy = libreget_core::core::http_client::get_proxy_snapshot();
         if !proxy.enabled || proxy.host.is_empty() {
             return None;
         }
@@ -88,7 +88,7 @@ impl<R: Runtime + 'static> PluginHost for PluginHostImpl<R> {
     }
 
     fn tool_path(&self, _tool: &str) -> Option<PathBuf> {
-        let data_dir = crate::core::paths::app_data_dir()?;
+        let data_dir = libreget_core::core::paths::app_data_dir()?;
         let managed_dir = data_dir.join("bin");
 
         #[cfg(target_os = "windows")]
@@ -101,13 +101,19 @@ impl<R: Runtime + 'static> PluginHost for PluginHostImpl<R> {
             return Some(managed_path);
         }
 
-        which::which(&bin_name).ok()
+        #[cfg(feature = "desktop")]
+        {
+            which::which(&bin_name).ok()
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            let _ = &bin_name;
+            None
+        }
     }
 
     fn default_output_dir(&self) -> PathBuf {
-        dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(|| PathBuf::from("."))
+        libreget_core::core::paths::default_downloads_dir()
     }
 
     fn external_data_cache(&self, plugin_id: &str, namespace: &str) -> anyhow::Result<PathBuf> {
@@ -124,21 +130,9 @@ impl<R: Runtime + 'static> PluginHost for PluginHostImpl<R> {
             );
         }
 
-        // portable installs keep every file next to the app, so the cache
-        // lives under the app data dir instead of the OS cache dir
-        let base = if std::env::var("LIBREGET_PORTABLE").is_ok() {
-            libreget_core::core::paths::app_data_dir()
-                .ok_or_else(|| anyhow::anyhow!("external_data_cache: app data dir unavailable"))?
-                .join("cache")
-        } else {
-            dirs::cache_dir()
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "external_data_cache: OS cache dir unavailable on this platform"
-                    )
-                })?
-                .join("com.openselena.libreget")
-        };
+        let base = libreget_core::core::paths::app_cache_dir().ok_or_else(|| {
+            anyhow::anyhow!("external_data_cache: OS cache dir unavailable on this platform")
+        })?;
         let dir = base.join("external-cache").join(plugin_id).join(namespace);
         std::fs::create_dir_all(&dir).map_err(|e| {
             anyhow::anyhow!(

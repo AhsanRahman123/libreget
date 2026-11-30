@@ -196,13 +196,12 @@ pub struct TelegramStreamInfo {
 }
 
 pub fn libreget_data_dir() -> PathBuf {
-    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    let base = libreget_core::core::paths::app_data_base_dir().unwrap_or_else(|| PathBuf::from("."));
     base.join("libreget")
 }
 
 pub fn persistent_state_path() -> PathBuf {
-    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-    base.join("libreget").join("telegram_plugin_state.json")
+    libreget_data_dir().join("telegram_plugin_state.json")
 }
 
 pub fn accounts_dir() -> PathBuf {

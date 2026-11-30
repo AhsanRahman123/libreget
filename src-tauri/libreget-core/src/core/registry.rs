@@ -26,6 +26,10 @@ impl PlatformRegistry {
     pub fn find_by_name(&self, name: &str) -> Option<Arc<dyn PlatformDownloader>> {
         self.platforms.iter().find(|p| p.name() == name).cloned()
     }
+
+    pub fn names(&self) -> Vec<&'static str> {
+        self.platforms.iter().map(|p| p.name()).collect()
+    }
 }
 
 impl Default for PlatformRegistry {

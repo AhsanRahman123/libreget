@@ -3,6 +3,10 @@ name = "libreget-plugin-courses"
 version = "1.4.1"
 edition = "2021"
 
+[features]
+default = ["desktop"]
+desktop = ["libreget-core/desktop", "dep:chromiumoxide"]
+mobile = ["libreget-core/mobile"]
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -12,7 +16,7 @@ futures = "0.3"
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-chromiumoxide = { git = "https://github.com/mattsse/chromiumoxide", rev = "6f2392f", default-features = false, features = ["tokio-runtime"] }
+chromiumoxide = { git = "https://github.com/mattsse/chromiumoxide", rev = "6f2392f", default-features = false, features = ["tokio-runtime"], optional = true }
 scraper = "0.29"
 regex = "1"
 m3u8-rs = "6"
@@ -22,7 +26,6 @@ anyhow = "1"
 tracing = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.10.0"
-dirs = "6"
 sanitize-filename = "0.6"
 unicode-normalization = "0.1"
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -31,7 +34,7 @@ urlencoding = "2"
 base64 = "0.22.1"
 sha2 = "0.10"
 filetime = "0.2.27"
-libreget-core = { path = "../../libreget-core", features = ["desktop"] }
+libreget-core = { path = "../../libreget-core", default-features = false }
 libreget-plugin-sdk = { path = "../../libreget-plugin-sdk" }
 
 [target.'cfg(windows)'.dependencies]

@@ -31,30 +31,41 @@ pub fn reset_ffmpeg_available_cache() {
     }
 }
 
+async fn run_tool_captured(tool: &str, args: &[String]) -> anyhow::Result<(bool, Vec<u8>, Vec<u8>)> {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let out = runner.run(tool, args, None).await?;
+        return Ok((out.success, out.stdout, out.stderr));
+    }
+    let output = crate::core::process::command(tool)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| anyhow!("Failed to run {}: {}", tool, e))?;
+    Ok((output.status.success(), output.stdout, output.stderr))
+}
+
 pub async fn mux_video_audio(video: &Path, audio: &Path, output: &Path) -> anyhow::Result<()> {
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
-    let status = crate::core::process::command("ffmpeg")
-        .args([
-            "-y",
-            "-i",
-            &video.to_string_lossy(),
-            "-i",
-            &audio.to_string_lossy(),
-            "-c",
-            "copy",
-            &output.to_string_lossy(),
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await
-        .map_err(|e| anyhow!("Failed to run ffmpeg: {}", e))?;
+    let args = vec![
+        "-y".to_string(),
+        "-i".to_string(),
+        video.to_string_lossy().to_string(),
+        "-i".to_string(),
+        audio.to_string_lossy().to_string(),
+        "-c".to_string(),
+        "copy".to_string(),
+        output.to_string_lossy().to_string(),
+    ];
+    let (ok, _, stderr) = run_tool_captured("ffmpeg", &args).await?;
 
-    if !status.success() {
-        return Err(anyhow!("ffmpeg returned code {}", status));
+    if !ok {
+        let msg = String::from_utf8_lossy(&stderr);
+        return Err(anyhow!("ffmpeg mux failed: {}", msg.trim()));
     }
 
     Ok(())
@@ -113,28 +124,23 @@ pub struct ConversionResult {
 }
 
 pub async fn probe(path: &Path) -> anyhow::Result<MediaProbeInfo> {
-    let output = crate::core::process::command("ffprobe")
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            &path.to_string_lossy(),
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| anyhow!("Failed to run ffprobe: {}", e))?;
+    let args = vec![
+        "-v".to_string(),
+        "quiet".to_string(),
+        "-print_format".to_string(),
+        "json".to_string(),
+        "-show_format".to_string(),
+        "-show_streams".to_string(),
+        path.to_string_lossy().to_string(),
+    ];
+    let (ok, stdout, stderr) = run_tool_captured("ffprobe", &args).await?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !ok {
+        let stderr = String::from_utf8_lossy(&stderr);
         return Err(anyhow!("ffprobe failed: {}", stderr));
     }
 
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+    let json: serde_json::Value = serde_json::from_slice(&stdout)
         .map_err(|e| anyhow!("Failed to parse ffprobe JSON: {}", e))?;
 
     let format = json
@@ -338,6 +344,72 @@ pub async fn convert(
         opts.output_path.clone(),
     ]);
 
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let progress = progress_tx.clone();
+        let on_stdout = Box::new(move |line: &str| {
+            if let Some(us) = parse_out_time_us(line) {
+                if total_duration_us > 0 {
+                    let pct = (us as f64 / total_duration_us as f64 * 100.0).min(100.0);
+                    let _ = progress.try_send(ProgressUpdate::percent(pct));
+                }
+            }
+        });
+        let run_res = runner
+            .run_streaming(
+                "ffmpeg",
+                &args,
+                cancel_token.clone(),
+                on_stdout,
+                Box::new(|_| {}),
+            )
+            .await;
+
+        if cancel_token.is_cancelled() {
+            return Ok(ConversionResult {
+                success: false,
+                output_path: opts.output_path.clone(),
+                file_size_bytes: 0,
+                duration_seconds: 0.0,
+                error: Some("Conversion cancelled".to_string()),
+            });
+        }
+
+        return match run_res {
+            Ok(out) if out.success => {
+                let _ = progress_tx.send(ProgressUpdate::percent(100.0)).await;
+                let file_size = std::fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
+                let duration = probe(output_path)
+                    .await
+                    .map(|i| i.duration_seconds)
+                    .unwrap_or(0.0);
+                Ok(ConversionResult {
+                    success: true,
+                    output_path: opts.output_path.clone(),
+                    file_size_bytes: file_size,
+                    duration_seconds: duration,
+                    error: None,
+                })
+            }
+            Ok(out) => Ok(ConversionResult {
+                success: false,
+                output_path: opts.output_path.clone(),
+                file_size_bytes: 0,
+                duration_seconds: 0.0,
+                error: Some(format!(
+                    "ffmpeg exited with code {}",
+                    out.exit_code.unwrap_or(-1)
+                )),
+            }),
+            Err(e) => Ok(ConversionResult {
+                success: false,
+                output_path: opts.output_path.clone(),
+                file_size_bytes: 0,
+                duration_seconds: 0.0,
+                error: Some(e.to_string()),
+            }),
+        };
+    }
+
     let mut child = crate::core::process::command("ffmpeg")
         .args(&args)
         .stdout(std::process::Stdio::piped())
@@ -519,21 +591,15 @@ pub async fn embed_metadata(
 
     args.push(temp_output.to_string_lossy().to_string());
 
-    let output = crate::core::process::command("ffmpeg")
-        .args(&args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| anyhow!("Failed to run ffmpeg: {}", e))?;
+    let (ok, _, stderr) = run_tool_captured("ffmpeg", &args).await?;
 
     if let Some(ref thumb) = thumbnail_path {
         let _ = std::fs::remove_file(thumb);
     }
 
-    if !output.status.success() {
+    if !ok {
         let _ = std::fs::remove_file(&temp_output);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = String::from_utf8_lossy(&stderr);
         return Err(anyhow!("ffmpeg metadata failed: {}", stderr));
     }
 
@@ -601,24 +667,18 @@ async fn download_thumbnail(
 
     if ext == "png" {
         let jpg_path = dest_dir.join(format!(".libreget_thumb_{}.jpg", uuid::Uuid::new_v4()));
-        let convert_result = crate::core::process::command("ffmpeg")
-            .args([
-                "-y",
-                "-i",
-                &thumb_path.to_string_lossy(),
-                &jpg_path.to_string_lossy(),
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await;
+        let args = vec![
+            "-y".to_string(),
+            "-i".to_string(),
+            thumb_path.to_string_lossy().to_string(),
+            jpg_path.to_string_lossy().to_string(),
+        ];
+        let convert_result = run_tool_captured("ffmpeg", &args).await;
 
         let _ = std::fs::remove_file(&thumb_path);
 
-        if let Ok(status) = convert_result {
-            if status.success() {
-                return Ok(jpg_path);
-            }
+        if let Ok((true, _, _)) = convert_result {
+            return Ok(jpg_path);
         }
         let _ = std::fs::remove_file(&jpg_path);
         return Err(anyhow!("Failed to convert thumbnail to JPEG"));

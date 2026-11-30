@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::platforms::udemy::api::{self, UdemyCourse, UdemyCurriculum};
 use crate::platforms::udemy::downloader::UdemyDownloader;
+#[cfg(feature = "desktop")]
 use crate::platforms::udemy::webview_api;
 use crate::settings_helper;
 use crate::state::CoursesState;
@@ -21,13 +22,24 @@ struct UdemyDownloadCompleteEvent {
 
 async fn fetch_curriculum_via_webview(
     app: &tauri::AppHandle,
-    api_webview: &Arc<tokio::sync::Mutex<Option<tauri::WebviewWindow>>>,
-    result_store: &Arc<std::sync::Mutex<Option<String>>>,
+    state: &CoursesState,
     course_id: u64,
     portal_name: &str,
 ) -> Result<UdemyCurriculum, String> {
+    let url = format!(
+        "https://{}.udemy.com/api-2.0/courses/{}/subscriber-curriculum-items/?fields[lecture]=title,object_index,asset,supplementary_assets&fields[quiz]=title,object_index,type&fields[practice]=title,object_index&fields[chapter]=title,object_index&fields[asset]=title,filename,asset_type,status,is_external,media_license_token,course_is_drmed,media_sources,captions,stream_urls,download_urls,external_url,body&page_size=200",
+        portal_name, course_id
+    );
+
+    tracing::info!(
+        "[udemy-api] fetching curriculum via webview for course {}",
+        course_id
+    );
+
+    #[cfg(feature = "desktop")]
     let window = {
-        let mut wv_guard = api_webview.lock().await;
+        let result_store = &state.udemy_api_result;
+        let mut wv_guard = state.udemy_api_webview.lock().await;
         match &*wv_guard {
             Some(w) => w.clone(),
             None => {
@@ -40,19 +52,36 @@ async fn fetch_curriculum_via_webview(
         }
     };
 
-    let url = format!(
-        "https://{}.udemy.com/api-2.0/courses/{}/subscriber-curriculum-items/?fields[lecture]=title,object_index,asset,supplementary_assets&fields[quiz]=title,object_index,type&fields[practice]=title,object_index&fields[chapter]=title,object_index&fields[asset]=title,filename,asset_type,status,is_external,media_license_token,course_is_drmed,media_sources,captions,stream_urls,download_urls,external_url,body&page_size=200",
-        portal_name, course_id
-    );
+    let fetch_page = |target_url: String| {
+        #[cfg(feature = "desktop")]
+        let window_c = window.clone();
+        #[cfg(feature = "desktop")]
+        let store_c = state.udemy_api_result.clone();
+        #[cfg(not(feature = "desktop"))]
+        let portal_c = portal_name.to_string();
+        let _ = app;
+        async move {
+            #[cfg(feature = "desktop")]
+            {
+                webview_api::webview_get(&window_c, &target_url, &store_c)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                let provider = crate::auth_bridge::auth_webview_provider().ok_or_else(|| {
+                    "Udemy WebView curriculum fallback requires the mobile auth bridge; please sign in using cookies."
+                        .to_string()
+                })?;
+                provider
+                    .udemy_api_get(&portal_c, &target_url)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        }
+    };
 
-    tracing::info!(
-        "[udemy-api] fetching curriculum via webview for course {}",
-        course_id
-    );
-
-    let body = webview_api::webview_get(&window, &url, result_store)
-        .await
-        .map_err(|e| e.to_string())?;
+    let body = fetch_page(url).await?;
 
     let mut data: serde_json::Value =
         serde_json::from_str(&body).map_err(|e| format!("JSON parse error: {}", e))?;
@@ -77,9 +106,7 @@ async fn fetch_curriculum_via_webview(
                 tracing::info!("[udemy-api] fetching next curriculum page via webview");
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-                let page_body = webview_api::webview_get(&window, &next, result_store)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let page_body = fetch_page(next).await?;
 
                 let page_data: serde_json::Value = serde_json::from_str(&page_body)
                     .map_err(|e| format!("JSON parse error on page: {}", e))?;
@@ -238,17 +265,7 @@ pub async fn start_udemy_course_download(
                 portal,
                 e
             );
-            let api_webview = state.udemy_api_webview.clone();
-            let result_store = state.udemy_api_result.clone();
-            match fetch_curriculum_via_webview(
-                &app,
-                &api_webview,
-                &result_store,
-                course_id,
-                &portal,
-            )
-            .await
-            {
+            match fetch_curriculum_via_webview(&app, &state, course_id, &portal).await {
                 Ok(c) => c,
                 Err(e2) => {
                     active.lock().await.remove(&course_id);

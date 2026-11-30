@@ -121,7 +121,7 @@ fn db_list(conn: &Connection) -> rusqlite::Result<Vec<HistoryEntry>> {
 }
 
 fn json_path() -> Option<PathBuf> {
-    crate::core::paths::app_data_dir().map(|d| d.join(HISTORY_FILE))
+    libreget_core::core::paths::app_data_dir().map(|d| d.join(HISTORY_FILE))
 }
 
 fn import_legacy_json(conn: &Connection) {

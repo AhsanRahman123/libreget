@@ -52,19 +52,27 @@ async fn detect_hwaccel_inner() -> HwAccelInfo {
 }
 
 async fn query_codecs(flag: &str) -> Vec<String> {
-    let output = crate::core::process::command("ffmpeg")
-        .args([&format!("-{}", flag), "-hide_banner"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await;
+    let args = [format!("-{}", flag), "-hide_banner".to_string()];
+    let stdout_bytes = if let Some(runner) = crate::core::external_runner::external_runner() {
+        match runner.run("ffmpeg", &args, None).await {
+            Ok(o) => o.stdout,
+            Err(_) => return Vec::new(),
+        }
+    } else {
+        let output = crate::core::process::command("ffmpeg")
+            .args(&args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await;
 
-    let output = match output {
-        Ok(o) => o,
-        Err(_) => return Vec::new(),
+        match output {
+            Ok(o) => o.stdout,
+            Err(_) => return Vec::new(),
+        }
     };
 
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&stdout_bytes);
     let gpu_keywords = [
         "nvenc",
         "qsv",

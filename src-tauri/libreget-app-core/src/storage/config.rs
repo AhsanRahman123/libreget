@@ -1,7 +1,7 @@
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
-use crate::models::settings::AppSettings;
+use libreget_core::models::settings::AppSettings;
 
 const STORE_PATH: &str = "settings.json";
 const STORE_KEY: &str = "app_settings";
@@ -11,7 +11,7 @@ const STORE_KEY: &str = "app_settings";
 /// own AppData dir, which ignores the portable-mode override — the store
 /// writers and the standalone readers below would then use different files.
 fn store_path() -> std::path::PathBuf {
-    match crate::core::paths::app_data_dir() {
+    match libreget_core::core::paths::app_data_dir() {
         Some(dir) => dir.join(STORE_PATH),
         None => std::path::PathBuf::from(STORE_PATH),
     }
@@ -30,7 +30,7 @@ pub fn load_settings(app: &AppHandle) -> AppSettings {
 }
 
 pub fn load_settings_standalone() -> AppSettings {
-    let data_dir = match crate::core::paths::app_data_dir() {
+    let data_dir = match libreget_core::core::paths::app_data_dir() {
         Some(d) => d,
         None => return AppSettings::default(),
     };

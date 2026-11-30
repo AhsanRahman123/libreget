@@ -3,6 +3,10 @@ name = "libreget-plugin-telegram"
 version = "1.2.1"
 edition = "2021"
 
+[features]
+default = ["desktop"]
+desktop = ["libreget-core/desktop"]
+mobile = ["libreget-core/mobile"]
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -20,11 +24,10 @@ grammers-session = "0.8"
 grammers-tl-types = "0.8"
 grammers-mtsender = "0.8"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-dirs = "6"
 sanitize-filename = "0.6"
 url = "2"
 filetime = "0.2.27"
 os_info = "3"
 sys-locale = "0.3"
-libreget-core = { path = "../../libreget-core", features = ["desktop"] }
+libreget-core = { path = "../../libreget-core", default-features = false }
 libreget-plugin-sdk = { path = "../../libreget-plugin-sdk" }

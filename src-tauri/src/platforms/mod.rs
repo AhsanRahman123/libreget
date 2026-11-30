@@ -1,4 +1,4 @@
-pub use crate::platforms::magnet::MagnetDownloader;
+pub use libreget_app_core::platforms::{magnet, noop, MagnetDownloader};
 pub use libreget_core::platforms::traits;
 pub use libreget_core::platforms::BlueskyDownloader;
 pub use libreget_core::platforms::DirectFileDownloader;
@@ -17,8 +17,6 @@ pub use libreget_core::platforms::TwitterDownloader;
 pub use libreget_core::platforms::VimeoDownloader;
 pub use libreget_core::platforms::YouTubeDownloader;
 
-pub mod magnet;
-pub mod noop;
 pub mod twitter;
 
 #[cfg(not(target_os = "android"))]
