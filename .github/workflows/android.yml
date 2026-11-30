@@ -103,12 +103,19 @@ jobs:
               mkdir -p gen/android/app/src/main/res
               cp -r ../src-tauri/icons/android/* gen/android/app/src/main/res/
             fi
-            BUILD_TASK="gen/android/buildSrc/src/main/kotlin/BuildTask.kt"
-            if [ -f "$BUILD_TASK" ]; then
-              sed -i 's|"tauri"|"../node_modules/@tauri-apps/cli/tauri.js"|g' "$BUILD_TASK"
-              echo "=== Patched BuildTask.kt ==="
-              cat "$BUILD_TASK"
-            fi
+            while IFS= read -r build_task; do
+              echo "=== Original $build_task ==="
+              cat "$build_task"
+              python3 -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text()
+txt = txt.replace("\"tauri\"", "\"../node_modules/@tauri-apps/cli/tauri.js\"")
+p.write_text(txt)
+' "$build_task"
+              echo "=== Patched $build_task ==="
+              cat "$build_task"
+            done < <(find gen/android -type f -name "BuildTask.kt")
             echo "generated=true" >> "$GITHUB_OUTPUT"
           else
             echo "generated=false" >> "$GITHUB_OUTPUT"
