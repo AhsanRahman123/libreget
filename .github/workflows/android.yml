@@ -103,6 +103,12 @@ jobs:
               mkdir -p gen/android/app/src/main/res
               cp -r ../src-tauri/icons/android/* gen/android/app/src/main/res/
             fi
+            BUILD_TASK="gen/android/buildSrc/src/main/kotlin/BuildTask.kt"
+            if [ -f "$BUILD_TASK" ]; then
+              sed -i 's|"tauri"|"../node_modules/@tauri-apps/cli/tauri.js"|g' "$BUILD_TASK"
+              echo "=== Patched BuildTask.kt ==="
+              cat "$BUILD_TASK"
+            fi
             echo "generated=true" >> "$GITHUB_OUTPUT"
           else
             echo "generated=false" >> "$GITHUB_OUTPUT"
