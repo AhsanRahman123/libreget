@@ -46,39 +46,13 @@ twitch-downloader, subtitle-downloader, epub-reader, spaced-repetition
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/trendshift-daily-rust-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="assets/readme/trendshift-daily-rust-light.svg" />
-      <img src="assets/readme/trendshift-daily-rust-light.svg" alt="OpenSelena/libreget — Rust 本日のリポジトリ #2 | Trendshift" width="250" height="55" />
-    </picture>
-  </a>
-  &nbsp;
-  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/trendshift-daily-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="assets/readme/trendshift-daily-light.svg" />
-      <img src="assets/readme/trendshift-daily-light.svg" alt="OpenSelena/libreget — 本日のリポジトリ #3 | Trendshift" width="250" height="55" />
-    </picture>
-  </a>
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="assets/readme/badge-trendshift-daily-rust.svg" alt="OpenSelena/libreget — Rust 本日のリポジトリ #2 | Trendshift" /></a>
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="assets/readme/badge-trendshift-daily.svg" alt="OpenSelena/libreget — 本日のリポジトリ #3 | Trendshift" /></a>
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/trendshift-weekly-rust-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="assets/readme/trendshift-weekly-rust-light.svg" />
-      <img src="assets/readme/trendshift-weekly-rust-light.svg" alt="OpenSelena/libreget — Rust 今週のリポジトリ #3 | Trendshift" width="250" height="55" />
-    </picture>
-  </a>
-  &nbsp;
-  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/trendshift-weekly-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="assets/readme/trendshift-weekly-light.svg" />
-      <img src="assets/readme/trendshift-weekly-light.svg" alt="OpenSelena/libreget — 今週のリポジトリ #16 | Trendshift" width="250" height="55" />
-    </picture>
-  </a>
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="assets/readme/badge-trendshift-weekly-rust.svg" alt="OpenSelena/libreget — Rust 今週のリポジトリ #3 | Trendshift" /></a>
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="assets/readme/badge-trendshift-weekly.svg" alt="OpenSelena/libreget — 今週のリポジトリ #16 | Trendshift" /></a>
 </p>
 
 <p align="center">
