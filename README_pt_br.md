@@ -36,6 +36,18 @@ leitor pdf, flashcards anki, repetição espaçada, player de música, spicetify
 </p>
 
 <p align="center">
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/daily?language=Rust" alt="OpenSelena/libreget — #2 Repositório do Dia em Rust | Trendshift" width="250" height="55" /></a>
+  &nbsp;
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/daily" alt="OpenSelena/libreget — #3 Repositório do Dia | Trendshift" width="250" height="55" /></a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/weekly?language=Rust" alt="OpenSelena/libreget — #3 Repositório da Semana em Rust | Trendshift" width="250" height="55" /></a>
+  &nbsp;
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/weekly" alt="OpenSelena/libreget — #16 Repositório da Semana | Trendshift" width="250" height="55" /></a>
+</p>
+
+<p align="center">
   <a href="#baixar-e-instalar"><img src="https://img.shields.io/badge/Baixar_para_Windows,_macOS_ou_Linux-→-F28500?style=for-the-badge" alt="Baixar o LibreGet" height="40" /></a>
   &nbsp;
   <a href="#a-seção-tools-108-ferramentas-em-16-categorias"><img src="https://img.shields.io/badge/Ver_as_108_ferramentas-→-3D5BF0?style=for-the-badge" alt="Ver a seção Tools" height="40" /></a>

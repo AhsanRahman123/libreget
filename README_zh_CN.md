@@ -36,6 +36,18 @@ spicetify, 下载管理器, tauri, rust, svelte.
 </p>
 
 <p align="center">
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/daily?language=Rust" alt="OpenSelena/libreget — Rust 今日榜第 2 名 | Trendshift" width="250" height="55" /></a>
+  &nbsp;
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/daily" alt="OpenSelena/libreget — 今日总榜第 3 名 | Trendshift" width="250" height="55" /></a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/weekly?language=Rust" alt="OpenSelena/libreget — Rust 本周榜第 3 名 | Trendshift" width="250" height="55" /></a>
+  &nbsp;
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/weekly" alt="OpenSelena/libreget — 本周总榜第 16 名 | Trendshift" width="250" height="55" /></a>
+</p>
+
+<p align="center">
   <a href="#下载与安装"><img src="https://img.shields.io/badge/下载_Windows、macOS_或_Linux_版-→-F28500?style=for-the-badge" alt="下载 LibreGet" height="40" /></a>
   &nbsp;
   <a href="#tools-工具区16-个分类共-108-个工具"><img src="https://img.shields.io/badge/查看_108_个工具-→-3D5BF0?style=for-the-badge" alt="查看 Tools 工具区" height="40" /></a>

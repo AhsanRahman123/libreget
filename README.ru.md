@@ -46,6 +46,18 @@ twitch-downloader, subtitle-downloader, epub-reader, spaced-repetition
 </p>
 
 <p align="center">
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/daily?language=Rust" alt="OpenSelena/libreget — Репозиторий дня на Rust №2 | Trendshift" width="250" height="55" /></a>
+  &nbsp;
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/daily" alt="OpenSelena/libreget — Репозиторий дня №3 | Trendshift" width="250" height="55" /></a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/weekly?language=Rust" alt="OpenSelena/libreget — Репозиторий недели на Rust №3 | Trendshift" width="250" height="55" /></a>
+  &nbsp;
+  <a href="https://trendshift.io/repositories/271692?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271692"><img src="https://trendshift.io/api/badge/trendshift/repositories/271692/weekly" alt="OpenSelena/libreget — Репозиторий недели №16 | Trendshift" width="250" height="55" /></a>
+</p>
+
+<p align="center">
   <a href="#скачать-и-установить"><img src="https://img.shields.io/badge/Download_for_Windows,_macOS_or_Linux-→-F28500?style=for-the-badge" alt="Скачать LibreGet" height="40" /></a>
   &nbsp;
   <a href="#раздел-инструменты-158-инструментов-в-25-категориях"><img src="https://img.shields.io/badge/See_the_158_tools-→-3D5BF0?style=for-the-badge" alt="Посмотреть раздел «Инструменты»" height="40" /></a>
