@@ -63,36 +63,49 @@ pub async fn tool_onnx_runtime_install(
     app: tauri::AppHandle,
     variant: Option<String>,
 ) -> Result<String, String> {
-    onnx::install_runtime(variant.as_deref(), progress(&app))
+    let p = progress(&app);
+    libreget_core::core::onnxrt::install_runtime(variant, &p)
         .await
-        .map(|p| p.to_string_lossy().to_string())
+        .map(|path| path.to_string_lossy().to_string())
         .map_err(err)
 }
 
+/// Instala a partir de um `libonnxruntime` que o usuário já tem no disco —
+/// único caminho em sistemas sem build oficial (macOS Intel).
 #[tauri::command]
 pub async fn tool_onnx_runtime_install_local(path: String) -> Result<String, String> {
-    onnx::install_runtime_from_file(std::path::Path::new(&path))
-        .await
-        .map(|p| p.to_string_lossy().to_string())
-        .map_err(err)
+    tokio::task::spawn_blocking(move || {
+        libreget_core::core::onnxrt::install_from_path(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(err)?
+    .map(|p| p.to_string_lossy().to_string())
+    .map_err(err)
 }
 
 #[tauri::command]
 pub async fn tool_onnx_runtime_remove() -> Result<(), String> {
-    onnx::remove_runtime().map_err(err)
+    tokio::task::spawn_blocking(libreget_core::core::onnxrt::remove_managed)
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 #[tauri::command]
 pub async fn tool_onnx_model_download(app: tauri::AppHandle, id: String) -> Result<String, String> {
-    onnx::download_model(&id, progress(&app))
+    let p = progress(&app);
+    onnx::ensure_model(&id, &p)
         .await
-        .map(|p| p.to_string_lossy().to_string())
+        .map(|path| path.to_string_lossy().to_string())
         .map_err(err)
 }
 
 #[tauri::command]
 pub async fn tool_onnx_model_remove(id: String) -> Result<(), String> {
-    onnx::remove_model(&id).map_err(err)
+    tokio::task::spawn_blocking(move || onnx::remove_model(&id))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 // ── Remover fundo (img-bg) ─────────────────────────────────────────────
@@ -102,9 +115,5 @@ pub async fn tool_img_bg(
     app: tauri::AppHandle,
     opts: img_bg::BgOptions,
 ) -> Result<img_bg::BgResult, String> {
-    let p = progress(&app);
-    tokio::task::spawn_blocking(move || img_bg::run(&opts, &p))
-        .await
-        .map_err(err)?
-        .map_err(err)
+    img_bg::run(opts, progress(&app)).await.map_err(err)
 }

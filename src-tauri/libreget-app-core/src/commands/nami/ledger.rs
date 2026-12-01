@@ -1,6 +1,5 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::Path;
 
 use crate::core::db;
@@ -141,6 +140,7 @@ pub fn delete_record(id: &str) -> Result<bool, String> {
         .ok_or_else(|| "Failed to delete record from database".to_string())
 }
 
+#[cfg(not(test))]
 fn scan_and_index_nami_dir(conn: &Connection, base_dir: &Path) -> rusqlite::Result<usize> {
     if !base_dir.exists() {
         return Ok(0);
@@ -159,7 +159,7 @@ fn scan_and_index_nami_dir(conn: &Connection, base_dir: &Path) -> rusqlite::Resu
         if depth > 4 {
             continue;
         }
-        let entries = match fs::read_dir(&dir) {
+        let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
             Err(_) => continue,
         };
@@ -179,7 +179,7 @@ fn scan_and_index_nami_dir(conn: &Connection, base_dir: &Path) -> rusqlite::Resu
                 ) {
                     let path_str = path.to_string_lossy().to_string();
                     if !exists_stmt.exists(params![&path_str])? {
-                        let meta = fs::metadata(&path).ok();
+                        let meta = std::fs::metadata(&path).ok();
                         let size = meta.as_ref().map(|m| m.len() as i64);
                         let downloaded_at = meta
                             .as_ref()
