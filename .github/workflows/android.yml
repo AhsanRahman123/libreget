@@ -337,7 +337,13 @@ jobs:
             exit 0
           fi
           adb start-server
+          export ANDROID_USER_HOME="${RUNNER_TEMP}/android-user"
+          export ANDROID_AVD_HOME="${ANDROID_USER_HOME}/avd"
+          export ANDROID_SDK_HOME="${ANDROID_USER_HOME}"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | avdmanager create avd --force --name ci-api35 --package "system-images;android-35;google_apis;x86_64" --abi x86_64
+          ls -la "$ANDROID_AVD_HOME"
+          "$ANDROID_HOME/emulator/emulator" -list-avds
           nohup "$ANDROID_HOME/emulator/emulator" -avd ci-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data > "${RUNNER_TEMP}/emulator.log" 2>&1 &
           EMU_PID=$!
           cleanup() {
