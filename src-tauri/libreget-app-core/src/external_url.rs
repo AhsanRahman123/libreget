@@ -177,7 +177,7 @@ pub async fn queue_url_with_defaults(
             .title
             .as_deref()
             .filter(|s| !s.is_empty())
-            .map(|s| sanitize_filename::sanitize(s))
+            .map(sanitize_filename::sanitize)
             .or_else(|| {
                 url::Url::parse(&url).ok().and_then(|u| {
                     let path = u.path();
@@ -185,11 +185,8 @@ pub async fn queue_url_with_defaults(
                     if last.is_empty() {
                         return None;
                     }
-                    Some(sanitize_filename::sanitize(
-                        &urlencoding::decode(last)
-                            .unwrap_or_else(|_| last.into())
-                            .to_string(),
-                    ))
+                    let decoded = urlencoding::decode(last).unwrap_or_else(|_| last.into());
+                    Some(sanitize_filename::sanitize(decoded))
                 })
             })
             .unwrap_or_else(|| "download".to_string());
@@ -475,7 +472,7 @@ mod tests {
     fn find_external_url_arg_preserves_libreget_prefix() {
         // The single-instance / cold-start callbacks rely on this so the
         // downstream `arrived_via_scheme` check can still detect the scheme.
-        let args = vec!["--flag", "libreget://www.youtube.com/watch?v=abc"];
+        let args = ["--flag", "libreget://www.youtube.com/watch?v=abc"];
         assert_eq!(
             find_external_url_arg(args.iter().copied()),
             Some("libreget://www.youtube.com/watch?v=abc".to_string())
@@ -484,7 +481,7 @@ mod tests {
 
     #[test]
     fn find_external_url_arg_returns_https_url_unchanged() {
-        let args = vec!["https://example.com/video"];
+        let args = ["https://example.com/video"];
         assert_eq!(
             find_external_url_arg(args.iter().copied()),
             Some("https://example.com/video".to_string())
@@ -493,7 +490,7 @@ mod tests {
 
     #[test]
     fn find_external_url_arg_skips_irrelevant_args() {
-        let args = vec!["--start-hidden", "--config=/etc/foo"];
+        let args = ["--start-hidden", "--config=/etc/foo"];
         assert_eq!(find_external_url_arg(args.iter().copied()), None);
     }
 }

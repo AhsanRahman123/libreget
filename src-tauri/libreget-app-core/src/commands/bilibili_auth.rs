@@ -11,12 +11,12 @@ fn resolve_account_slug(slug: Option<String>) -> Option<String> {
         .or_else(libreget_core::platforms::bilibili::active_account_slug)
 }
 
-fn build_anonymous_client(user_agent: Option<String>) -> Result<ApiClient, String> {
+async fn build_anonymous_client(user_agent: Option<String>) -> Result<ApiClient, String> {
     let mut client = ApiClient::new().map_err(|e| e.i18n_key().to_string())?;
     if let Some(ua) = user_agent.filter(|s| !s.is_empty()) {
         client = client.with_user_agent(ua);
     }
-    let _ = libreget_core::platforms::bilibili::cookie::ensure_fresh();
+    let _ = libreget_core::platforms::bilibili::cookie::ensure_fresh().await;
     client = client.with_anonymous_cookies();
     Ok(client)
 }
@@ -63,8 +63,7 @@ pub async fn bilibili_webview_login(
 
 #[tauri::command]
 pub async fn bilibili_qr_generate(user_agent: Option<String>) -> Result<qr::QrSession, String> {
-    let _ = libreget_core::platforms::bilibili::cookie::ensure_fresh().await;
-    let client = build_anonymous_client(user_agent)?;
+    let client = build_anonymous_client(user_agent).await?;
     qr::generate(&client)
         .await
         .map_err(|e| e.i18n_key().to_string())
@@ -75,7 +74,7 @@ pub async fn bilibili_qr_poll(
     qrcode_key: String,
     user_agent: Option<String>,
 ) -> Result<qr::QrPollStatus, String> {
-    let client = build_anonymous_client(user_agent)?;
+    let client = build_anonymous_client(user_agent).await?;
     qr::poll(&client, &qrcode_key)
         .await
         .map_err(|e| e.i18n_key().to_string())
@@ -85,7 +84,7 @@ pub async fn bilibili_qr_poll(
 pub async fn bilibili_captcha_challenge(
     user_agent: Option<String>,
 ) -> Result<auth::captcha::CaptchaChallenge, String> {
-    let client = build_anonymous_client(user_agent)?;
+    let client = build_anonymous_client(user_agent).await?;
     auth::captcha::request_challenge(&client)
         .await
         .map_err(|e| e.i18n_key().to_string())
@@ -96,7 +95,7 @@ pub async fn bilibili_sms_send(
     input: sms::SmsSendInput,
     user_agent: Option<String>,
 ) -> Result<sms::SmsSendResult, String> {
-    let client = build_anonymous_client(user_agent)?;
+    let client = build_anonymous_client(user_agent).await?;
     sms::send(&client, input)
         .await
         .map_err(|e| e.i18n_key().to_string())
@@ -107,7 +106,7 @@ pub async fn bilibili_sms_verify(
     input: sms::SmsVerifyInput,
     user_agent: Option<String>,
 ) -> Result<sms::SmsVerifyResult, String> {
-    let client = build_anonymous_client(user_agent)?;
+    let client = build_anonymous_client(user_agent).await?;
     sms::verify(&client, input)
         .await
         .map_err(|e| e.i18n_key().to_string())
