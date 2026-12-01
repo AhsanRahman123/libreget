@@ -104,7 +104,7 @@ pub async fn compute_silence_map(
         .await
         .ok_or_else(|| "FFmpeg nao encontrado. Instale em Config → Plugins.".to_string())?;
 
-    let mut args = vec!["-i".to_string(), arquivo];
+    let mut args = vec!["-i".to_string(), arquivo.to_string_lossy().into_owned()];
     for a in libreget_core::core::ffmpeg_ops::silence_probe_args() {
         args.push((*a).to_string());
     }

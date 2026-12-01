@@ -2567,7 +2567,8 @@ mod id_tests {
         assert!(ok_pause);
         assert_eq!(q.items[0].status, super::QueueStatus::Paused);
         assert!(q.items[0].cancel_token.is_cancelled());
-        assert!(libreget_core::core::ytdlp::take_external_download_paused(id));
+        let paused_flag = libreget_core::core::ytdlp::take_external_download_paused(id);
+        assert!(paused_flag);
 
         libreget_core::core::ytdlp::mark_external_download_paused(id);
         let ok_resume = DownloadQueue::resume_item_at(&mut q.items[0], true, |_| false);

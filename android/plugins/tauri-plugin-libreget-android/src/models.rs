@@ -197,7 +197,6 @@ pub enum BridgeChannelEvent {
     },
     #[serde(rename_all = "camelCase")]
     Share { url: String },
-    #[serde(rename_all = "camelCase")]
     RuntimeInitialized(RuntimeCapabilities),
 }
 
@@ -226,7 +225,8 @@ mod tests {
                 assert!(caps.ytdlp_ready);
                 assert!(caps.ffmpeg_ready);
                 assert!(caps.quickjs_ready);
-                assert_eq!(caps.ytdlp_version.as_deref(), Some("2026.03.17"));
+                let version = caps.ytdlp_version.as_deref();
+                assert_eq!(version, Some("2026.03.17"));
             }
             _ => panic!("expected RuntimeInitialized variant"),
         }
