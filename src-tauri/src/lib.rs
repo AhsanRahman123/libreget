@@ -176,7 +176,9 @@ pub fn run() {
     let mut registry = core::registry::PlatformRegistry::new();
     // gallery-dl first: it claims bulk-listing URLs (profiles, subreddits)
     // that the single-post Twitter/Reddit downloaders would otherwise match
-    registry.register(Arc::new(libreget_core::platforms::GalleryDlDownloader::new()));
+    registry.register(Arc::new(
+        libreget_core::platforms::GalleryDlDownloader::new(),
+    ));
     registry.register(Arc::new(
         libreget_core::platforms::InstagramDownloader::new(),
     ));

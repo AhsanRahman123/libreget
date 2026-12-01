@@ -1094,8 +1094,11 @@ pub fn find_candidate_cookie(
         }
         if is_domain_enabled(&registry, domain) {
             if let Some(bucket) = registry.buckets.get(*domain) {
-                let mut accounts: Vec<_> =
-                    bucket.accounts.iter().filter(|a| a.cookie_count > 0).collect();
+                let mut accounts: Vec<_> = bucket
+                    .accounts
+                    .iter()
+                    .filter(|a| a.cookie_count > 0)
+                    .collect();
                 accounts.sort_by(|a, b| b.captured_at_ms.cmp(&a.captured_at_ms));
                 for acct in accounts {
                     if let Some(path) = account_path_for_consumer(domain, Some(&acct.slug)) {

@@ -156,7 +156,9 @@ fn resolve_gallery_cookie_file(url: &str) -> Option<PathBuf> {
         if let Some(host) = parsed.host_str() {
             let normalized = host.trim_start_matches("www.").to_lowercase();
             if let Some(path) = crate::platforms::cookie_provider::cookie_path_for(&normalized) {
-                let valid = std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false);
+                let valid = std::fs::metadata(&path)
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false);
                 if valid {
                     return Some(path);
                 }
