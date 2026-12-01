@@ -59,7 +59,7 @@ async fn fetch_curriculum_via_webview(
         let store_c = state.udemy_api_result.clone();
         #[cfg(not(feature = "desktop"))]
         let portal_c = portal_name.to_string();
-        let _ = app;
+        let _ = (app, state);
         async move {
             #[cfg(feature = "desktop")]
             {

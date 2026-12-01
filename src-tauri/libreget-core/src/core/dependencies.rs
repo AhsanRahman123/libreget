@@ -752,16 +752,6 @@ async fn extract_tar_xz_ffmpeg(
     Ok(())
 }
 
-#[cfg(not(feature = "desktop"))]
-async fn extract_tar_xz_ffmpeg(
-    _archive_path: &std::path::Path,
-    _bin_dir: &std::path::Path,
-    _ffmpeg_name: &str,
-    _ffprobe_name: &str,
-) -> anyhow::Result<()> {
-    Err(anyhow!(".tar.xz unpack is disabled in mobile builds"))
-}
-
 // --- aria2c ---
 
 // --- deno (JS runtime for yt-dlp nsig challenge) ---

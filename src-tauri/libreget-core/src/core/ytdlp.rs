@@ -972,6 +972,7 @@ fn global_cookie_file() -> Option<String> {
     GLOBAL_COOKIE_FILE_FN.get().and_then(|f| f())
 }
 
+#[cfg(feature = "desktop")]
 static YTDLP_UPDATING: AtomicBool = AtomicBool::new(false);
 static YTDLP_UPDATE_CHECKED: AtomicBool = AtomicBool::new(false);
 static YTDLP_PATH_CACHE: std::sync::RwLock<Option<Option<PathBuf>>> = std::sync::RwLock::new(None);
@@ -2150,6 +2151,7 @@ async fn local_ytdlp_version(path: &Path) -> Option<(u32, u32, u32)> {
 /// nightly 2026.08.30 para o stable 2026.08.19 e ainda trocava o arquivo com
 /// downloads em andamento — o PyInstaller lê o próprio executável durante o
 /// bootstrap, e um swap nesse instante vira `Traceback … pyiboot01_bootstrap`.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub(crate) fn newer_release_available(
     local: Option<(u32, u32, u32)>,
     remote: Option<(u32, u32, u32)>,

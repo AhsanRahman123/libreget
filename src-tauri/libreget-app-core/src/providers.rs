@@ -171,7 +171,7 @@ fn bilibili_slug_has_session_cookie(slug: &str) -> bool {
 
 pub fn install_default_core_providers() {
     libreget_core::platforms::cookie_provider::set_cookie_provider(Arc::new(SharedCookieProvider));
-    libreget_core::platforms::bilibili::set_bilibili_runtime_provider(Arc::new(
+    libreget_core::platforms::bilibili::set_runtime_provider(Arc::new(
         SharedBilibiliRuntimeProvider,
     ));
 }

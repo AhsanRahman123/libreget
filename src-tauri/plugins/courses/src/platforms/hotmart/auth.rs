@@ -1,9 +1,7 @@
 #[cfg(windows)]
 use std::collections::HashMap;
 use std::path::PathBuf;
-#[cfg(feature = "desktop")]
 use std::sync::Arc;
-#[cfg(feature = "desktop")]
 use std::time::Duration;
 
 use anyhow::anyhow;

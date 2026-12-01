@@ -84,7 +84,7 @@ libreget-plugin-telegram = { path = "plugins/telegram" }
 libreget-plugin-courses = { path = "plugins/courses" }
 libloading = "0.8"
 which = "8"
-librqbit = "8.1.1"
+librqbit = { version = "8.1.1", default-features = false, features = ["rust-tls", "http-api-client"] }
 keepawake = "0.5"
 discord-rich-presence = "0.2"
 once_cell = "1"
