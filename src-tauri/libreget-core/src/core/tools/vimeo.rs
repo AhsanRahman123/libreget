@@ -783,7 +783,7 @@ async fn run_download(
     let tail_cell = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let file_cb = file_cell.clone();
     let meta_cb = meta_cell.clone();
-    let on_out = std::sync::Arc::new(move |line: String| {
+    let on_out: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         let l = line.trim();
         if let Some(rest) = l.strip_prefix(MARK_FILE) {
             if !rest.is_empty() {
@@ -803,10 +803,10 @@ async fn run_download(
         }
     });
     let tail_cb = tail_cell.clone();
-    let on_err = std::sync::Arc::new(move |line: String| {
+    let on_err: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         if !line.trim().is_empty() {
             if let Ok(mut t) = tail_cb.lock() {
-                *t = line;
+                *t = line.to_string();
             }
         }
     });

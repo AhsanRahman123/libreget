@@ -55,7 +55,6 @@ pub async fn download(
     opts: ManifestOptions,
     progress: super::ProgressFn,
 ) -> anyhow::Result<ManifestResult> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
     let ffmpeg = crate::core::dependencies::ensure_ffmpeg().await?;
     let url = opts.url.trim().to_string();
     if !(url.contains(".m3u8") || url.contains(".mpd") || url.starts_with("http")) {
@@ -104,7 +103,7 @@ pub async fn download(
     let id2 = id.clone();
     let secs_cell = std::sync::Arc::new(std::sync::Mutex::new(0.0f64));
     let secs_cb = secs_cell.clone();
-    let on_out = std::sync::Arc::new(move |line: String| {
+    let on_out: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         if let Some(us) = line
             .strip_prefix("out_time_us=")
             .and_then(|v| v.trim().parse::<u64>().ok())
@@ -125,10 +124,10 @@ pub async fn download(
     });
     let tail_cell = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let tail_cb = tail_cell.clone();
-    let on_err = std::sync::Arc::new(move |line: String| {
+    let on_err: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         if !line.trim().is_empty() {
             if let Ok(mut t) = tail_cb.lock() {
-                *t = line;
+                *t = line.to_string();
             }
         }
     });

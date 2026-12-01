@@ -1,7 +1,7 @@
 use super::super::proto::DanmakuElem;
 use super::lanes::{ScrollLaneSet, StaticLaneSet};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AssRenderOptions {
     pub resolution_x: u32,
     pub resolution_y: u32,
@@ -154,7 +154,7 @@ fn build_static_event(
     )
 }
 
-fn ass_time(seconds: f64) -> String {
+pub fn ass_time(seconds: f64) -> String {
     let total_cs = (seconds * 100.0).round() as i64;
     let hours = total_cs / 360_000;
     let rem = total_cs % 360_000;

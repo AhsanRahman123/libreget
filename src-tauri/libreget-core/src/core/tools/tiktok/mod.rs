@@ -682,7 +682,7 @@ pub async fn run_ytdlp(
     let files_cb = files.clone();
     let p = progress.clone();
     let id_owned = id.to_string();
-    let on_out = std::sync::Arc::new(move |line: String| {
+    let on_out: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         if let Some(path) = line.trim().strip_prefix(MARK) {
             if !path.is_empty() {
                 if let Ok(mut list) = files_cb.lock() {
@@ -693,7 +693,7 @@ pub async fn run_ytdlp(
             }
             return;
         }
-        if let Some(pct) = parse_progress(&line) {
+        if let Some(pct) = parse_progress(line) {
             report(
                 &p,
                 &id_owned,
@@ -705,9 +705,9 @@ pub async fn run_ytdlp(
         }
     });
     let tail_cb = tail.clone();
-    let on_err = std::sync::Arc::new(move |line: String| {
+    let on_err: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         if let Ok(mut t) = tail_cb.lock() {
-            t.push(line);
+            t.push(line.to_string());
             if t.len() > 8 {
                 t.remove(0);
             }

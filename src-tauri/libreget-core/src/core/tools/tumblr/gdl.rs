@@ -242,8 +242,6 @@ pub async fn dump(
     progress: &super::super::ProgressFn,
     id: &str,
 ) -> Result<Vec<Entry>> {
-    use tokio::io::AsyncReadExt;
-
     let bin = binary().await?;
     let mut args = vec!["-j".to_string()];
     if let Some(r) = range_arg(limit) {
@@ -262,7 +260,7 @@ pub async fn dump(
     let id2 = id.to_string();
     let bytes_seen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let seen_cb = bytes_seen.clone();
-    let on_out = std::sync::Arc::new(move |line: String| {
+    let on_out: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         let total = seen_cb.fetch_add(line.len() as u64 + 1, std::sync::atomic::Ordering::Relaxed);
         super::super::report(&p2, &id2, "progress", total, None, None);
     });
@@ -306,8 +304,6 @@ pub async fn download(
     progress: &super::super::ProgressFn,
     id: &str,
 ) -> Result<Downloaded> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
-
     let bin = binary().await?;
     std::fs::create_dir_all(dest)?;
     let mut args = vec![
@@ -331,7 +327,7 @@ pub async fn download(
     let files_cb = files.clone();
     let p2 = progress.clone();
     let id2 = id.to_string();
-    let on_out = std::sync::Arc::new(move |line: String| {
+    let on_out: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         let l = line.trim().trim_start_matches("# ").to_string();
         if l.is_empty() {
             return;
@@ -345,10 +341,10 @@ pub async fn download(
         super::super::report(&p2, &id2, "progress", len, None, Some(l));
     });
     let tail_cb = tail.clone();
-    let on_err = std::sync::Arc::new(move |line: String| {
+    let on_err: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         if !line.trim().is_empty() {
             if let Ok(mut t) = tail_cb.lock() {
-                *t = line;
+                *t = line.to_string();
             }
         }
     });

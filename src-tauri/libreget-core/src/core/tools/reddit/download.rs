@@ -394,7 +394,6 @@ async fn run_ytdlp(
     opts: &Options,
     progress: &ProgressFn,
 ) -> Result<(Vec<String>, String)> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
     let bin = crate::core::ytdlp::ensure_ytdlp()
         .await
         .map_err(|e| anyhow!("o yt-dlp não está disponível: {}", e))?;
@@ -411,7 +410,7 @@ async fn run_ytdlp(
     let tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let files_cb = files.clone();
     let p = progress.clone();
-    let on_out = std::sync::Arc::new(move |line: String| {
+    let on_out: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         if let Some(path) = line.trim().strip_prefix(MARK) {
             if !path.is_empty() {
                 if let Ok(mut list) = files_cb.lock() {
@@ -422,14 +421,14 @@ async fn run_ytdlp(
             }
             return;
         }
-        if let Some(pct) = parse_progress(&line) {
+        if let Some(pct) = parse_progress(line) {
             report(&p, ID, "progress", pct.round() as u64, Some(100), None);
         }
     });
     let tail_cb = tail.clone();
-    let on_err = std::sync::Arc::new(move |line: String| {
+    let on_err: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         if let Ok(mut t) = tail_cb.lock() {
-            t.push(line);
+            t.push(line.to_string());
             if t.len() > 8 {
                 t.remove(0);
             }

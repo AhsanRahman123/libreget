@@ -244,7 +244,7 @@ async fn clean_one(ffmpeg: &Path, opts: &CleanOptions, input: &str) -> anyhow::R
         "-i".to_string(),
         inp.to_string_lossy().to_string(),
         "-af".to_string(),
-        filter,
+        filter.clone(),
     ];
     if has_video {
         // O vídeo não é tocado: só a trilha de áudio é reescrita.

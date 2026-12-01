@@ -68,7 +68,7 @@ pub async fn download(
     let p2 = progress.clone();
     let id2 = id.clone();
     let files_cb = files.clone();
-    let on_out = Arc::new(move |line: String| {
+    let on_out: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         let l = line.trim().trim_start_matches("# ").to_string();
         if !l.is_empty() {
             let count = if let Ok(mut list) = files_cb.lock() {
@@ -82,9 +82,9 @@ pub async fn download(
     });
 
     let tail_cb = tail.clone();
-    let on_err = Arc::new(move |line: String| {
+    let on_err: crate::core::external_runner::LineCallback = Box::new(move |line: &str| {
         if let Ok(mut t) = tail_cb.lock() {
-            *t = line;
+            *t = line.to_string();
         }
     });
 

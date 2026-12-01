@@ -277,8 +277,8 @@ pub async fn run_external_streaming(
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     if let Some(runner) = crate::core::external_runner::external_runner() {
-        let out_cb = on_stdout.unwrap_or_else(|| Arc::new(|_| {}));
-        let err_cb = on_stderr.unwrap_or_else(|| Arc::new(|_| {}));
+        let out_cb = on_stdout.unwrap_or_else(|| Box::new(|_| {}));
+        let err_cb = on_stderr.unwrap_or_else(|| Box::new(|_| {}));
         return runner
             .run_streaming(
                 tool,
@@ -303,11 +303,12 @@ pub async fn run_external_streaming(
 
     let out_task = tokio::spawn(async move {
         let mut buf = Vec::new();
+        let mut on_stdout = on_stdout;
         if let Some(o) = stdout {
             let mut lines = BufReader::new(o).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(cb) = on_stdout.as_ref() {
-                    cb(line.clone());
+                if let Some(cb) = on_stdout.as_mut() {
+                    cb(&line);
                 }
                 buf.extend_from_slice(line.as_bytes());
                 buf.push(b'\n');
@@ -318,11 +319,12 @@ pub async fn run_external_streaming(
 
     let err_task = tokio::spawn(async move {
         let mut buf = Vec::new();
+        let mut on_stderr = on_stderr;
         if let Some(e) = stderr {
             let mut lines = BufReader::new(e).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(cb) = on_stderr.as_ref() {
-                    cb(line.clone());
+                if let Some(cb) = on_stderr.as_mut() {
+                    cb(&line);
                 }
                 buf.extend_from_slice(line.as_bytes());
                 buf.push(b'\n');
