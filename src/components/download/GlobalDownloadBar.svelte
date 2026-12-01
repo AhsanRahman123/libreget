@@ -339,4 +339,32 @@
     outline: var(--focus-ring);
     outline-offset: var(--focus-ring-offset);
   }
+
+  @media (max-width: 680px) {
+    .global-download-dock {
+      padding: 0 var(--space-3);
+      gap: var(--space-2);
+      height: 48px;
+    }
+
+    .dock-sparkline-box,
+    .dock-eta,
+    .dock-sep {
+      display: none;
+    }
+
+    .dock-status-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dock-metrics {
+      gap: var(--space-2);
+    }
+
+    .dock-view-btn {
+      min-height: 36px;
+      padding: 0 var(--space-3);
+    }
+  }
 </style>

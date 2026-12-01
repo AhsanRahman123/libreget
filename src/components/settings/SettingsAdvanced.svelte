@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { isAndroid } from "$lib/platform";
   import { t } from "$lib/i18n";
   import { isDebugEnabled, setDebugEnabled, setDebugPanelOpen } from "$lib/stores/debug-store.svelte";
   import { getSettings, updateSettings, toggleBool, changeNumber } from "./settings-helpers";
@@ -18,7 +19,7 @@
 
   type AdvancedDrill = "performance" | "torrent" | "expert" | "debug";
   let subView = $state<AdvancedDrill | null>(null);
-
+  const android = isAndroid();
   let settings = $derived(getSettings());
 
   const DRILL_ITEMS: { id: AdvancedDrill; titleKey: string; hintKey: string }[] = [
@@ -124,14 +125,16 @@
       <p class="settings-section-hint">{$t('settings.advanced.section_expert_desc')}</p>
     </div>
     <div class="card">
-      <div class="setting-row">
-        <div class="setting-col">
-          <span class="setting-label">{$t('settings.advanced.cookies_from_browser')}</span>
-          <span class="setting-path">{$t('settings.advanced.cookies_from_browser_desc')}</span>
+      {#if !android}
+        <div class="setting-row">
+          <div class="setting-col">
+            <span class="setting-label">{$t('settings.advanced.cookies_from_browser')}</span>
+            <span class="setting-path">{$t('settings.advanced.cookies_from_browser_desc')}</span>
+          </div>
+          <input type="text" class="input-text" placeholder={$t('settings.advanced.cookies_from_browser_placeholder')} value={settings.advanced?.cookies_from_browser ?? ""} onchange={(e) => updateSettings({ advanced: { cookies_from_browser: (e.target as HTMLInputElement).value.trim() } })} />
         </div>
-        <input type="text" class="input-text" placeholder={$t('settings.advanced.cookies_from_browser_placeholder')} value={settings.advanced?.cookies_from_browser ?? ""} onchange={(e) => updateSettings({ advanced: { cookies_from_browser: (e.target as HTMLInputElement).value.trim() } })} />
-      </div>
-      <div class="divider"></div>
+        <div class="divider"></div>
+      {/if}
       <div class="setting-row">
         <div class="setting-col">
           <span class="setting-label">{$t('settings.advanced.user_agent')}</span>
@@ -284,14 +287,16 @@
       </div>
     {:else if subView === "expert"}
       <div class="card">
-        <div class="setting-row">
-          <div class="setting-col">
-            <span class="setting-label">{$t('settings.advanced.cookies_from_browser')}</span>
-            <span class="setting-path">{$t('settings.advanced.cookies_from_browser_desc')}</span>
+        {#if !android}
+          <div class="setting-row">
+            <div class="setting-col">
+              <span class="setting-label">{$t('settings.advanced.cookies_from_browser')}</span>
+              <span class="setting-path">{$t('settings.advanced.cookies_from_browser_desc')}</span>
+            </div>
+            <input type="text" class="input-text" placeholder={$t('settings.advanced.cookies_from_browser_placeholder')} value={settings.advanced?.cookies_from_browser ?? ""} onchange={(e) => updateSettings({ advanced: { cookies_from_browser: (e.target as HTMLInputElement).value.trim() } })} />
           </div>
-          <input type="text" class="input-text" placeholder={$t('settings.advanced.cookies_from_browser_placeholder')} value={settings.advanced?.cookies_from_browser ?? ""} onchange={(e) => updateSettings({ advanced: { cookies_from_browser: (e.target as HTMLInputElement).value.trim() } })} />
-        </div>
-        <div class="divider"></div>
+          <div class="divider"></div>
+        {/if}
         <div class="setting-row">
           <div class="setting-col">
             <span class="setting-label">{$t('settings.advanced.user_agent')}</span>

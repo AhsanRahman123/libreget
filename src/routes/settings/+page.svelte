@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { open } from "@tauri-apps/plugin-dialog";
+  import { isAndroid } from "$lib/platform";
   import { t, locale, loadTranslations } from "$lib/i18n";
   import { syncTrayLabels } from "$lib/tray-labels";
   import { getSettings, updateSettings, resetSettings } from "$lib/stores/settings-store.svelte";
@@ -33,6 +34,7 @@
     outdated: boolean;
   };
 
+  const android = isAndroid();
   let settings = $derived(getSettings());
   let updateInfo = $derived(getUpdateInfo());
   let isWindows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
@@ -592,38 +594,40 @@
             aria-label={$t('settings.search_placeholder')}
           />
         </div>
-        {#each SETTINGS_NAV_GROUPS as group (group.labelKey)}
-          {#if groupHasSearchMatch(group)}
-            <div class="settings-mac-nav-group">
-              <div class="mac-nav-section-header">{$t(group.labelKey)}</div>
-              {#each group.items as [cat, key] (cat)}
-                {#if !isSearching || (categoryMatchCounts[cat] ?? 0) > 0}
-                  <button
-                    class="settings-mac-cat"
-                    class:active={!isSearching && activeCategory === cat}
-                    class:search-match={isSearching && (categoryMatchCounts[cat] ?? 0) > 0}
-                    onclick={() => { activeCategory = cat; searchQuery = ""; }}
-                  >
-                    <span class="settings-mac-cat-icon" aria-hidden="true">
-                      <img
-                        src={SETTINGS_CATEGORY_ICONS[cat]}
-                        alt=""
-                        width="24"
-                        height="24"
-                        class="settings-cat-icon-img"
-                        draggable="false"
-                      />
-                    </span>
-                    <span class="settings-mac-cat-label">{$t(key)}</span>
-                    {#if isSearching && (categoryMatchCounts[cat] ?? 0) > 0}
-                      <span class="settings-cat-match-count">{categoryMatchCounts[cat]}</span>
-                    {/if}
-                  </button>
-                {/if}
-              {/each}
-            </div>
-          {/if}
-        {/each}
+        <div class="settings-mac-nav-groups">
+          {#each SETTINGS_NAV_GROUPS as group (group.labelKey)}
+            {#if groupHasSearchMatch(group)}
+              <div class="settings-mac-nav-group">
+                <div class="mac-nav-section-header">{$t(group.labelKey)}</div>
+                {#each group.items as [cat, key] (cat)}
+                  {#if !isSearching || (categoryMatchCounts[cat] ?? 0) > 0}
+                    <button
+                      class="settings-mac-cat"
+                      class:active={!isSearching && activeCategory === cat}
+                      class:search-match={isSearching && (categoryMatchCounts[cat] ?? 0) > 0}
+                      onclick={() => { activeCategory = cat; searchQuery = ""; }}
+                    >
+                      <span class="settings-mac-cat-icon" aria-hidden="true">
+                        <img
+                          src={SETTINGS_CATEGORY_ICONS[cat]}
+                          alt=""
+                          width="24"
+                          height="24"
+                          class="settings-cat-icon-img"
+                          draggable="false"
+                        />
+                      </span>
+                      <span class="settings-mac-cat-label">{$t(key)}</span>
+                      {#if isSearching && (categoryMatchCounts[cat] ?? 0) > 0}
+                        <span class="settings-cat-match-count">{categoryMatchCounts[cat]}</span>
+                      {/if}
+                    </button>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
+          {/each}
+        </div>
       </aside>
 
       <div class="settings-mac-content settings-content">
@@ -659,7 +663,7 @@
     {#if isSearching || visitedCategories.plugins}
       <div class="settings-panel" class:is-hidden={!isSearching && activeCategory !== "plugins"} data-settings-cat="plugins">
         <SettingsPlugins
-          {deps}
+          deps={android ? deps.filter((d) => d.name === "yt-dlp" || d.name === "FFmpeg") : deps}
           {installingDep}
           onInstallDep={handleInstallDep}
           onRefresh={loadDeps}
@@ -669,7 +673,9 @@
 
     {#if isSearching || visitedCategories.network}
       <div class="settings-panel" class:is-hidden={!isSearching && activeCategory !== "network"} data-settings-cat="network">
-        <SettingsBrowserExtension />
+        {#if !android}
+          <SettingsBrowserExtension />
+        {/if}
         <SettingsNetwork />
       </div>
     {/if}

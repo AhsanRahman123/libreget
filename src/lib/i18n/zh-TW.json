@@ -67,7 +67,8 @@
     "collapse_plugins": "Collapse plugins",
     "tools": "Tools",
     "collapse_sidebar": "收合側邊欄",
-    "expand_sidebar": "展開側邊欄"
+    "expand_sidebar": "展開側邊欄",
+    "more": "更多"
   },
   "command_palette": {
     "open": "Search",

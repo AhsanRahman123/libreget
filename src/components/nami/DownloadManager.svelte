@@ -1050,4 +1050,19 @@
     0% { transform: translateX(-100%); }
     100% { transform: translateX(100%); }
   }
+
+  @media (max-width: 680px), (hover: none) {
+    .paste-btn kbd {
+      display: none;
+    }
+
+    .paste-btn {
+      min-height: 40px;
+      padding: 0 14px;
+    }
+
+    .url-bar {
+      padding: 0 8px 0 12px;
+    }
+  }
 </style>

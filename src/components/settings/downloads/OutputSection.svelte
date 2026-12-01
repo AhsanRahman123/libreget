@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { isAndroid } from "$lib/platform";
   import { t } from "$lib/i18n";
   import {
     getSettings,
@@ -10,6 +11,7 @@
 
   let { embedded = false }: { embedded?: boolean } = $props();
 
+  const android = isAndroid();
   let settings = $derived(getSettings());
 
   type PathLimitInfo = { limit: number; current: number; reserve: number; ok: boolean };
@@ -92,7 +94,9 @@
           </span>
         {/if}
       </div>
-      <button class="button" onclick={chooseFolder}>{$t('settings.download.choose_folder')}</button>
+      {#if !android}
+        <button class="button" onclick={chooseFolder}>{$t('settings.download.choose_folder')}</button>
+      {/if}
     </div>
     <div class="divider"></div>
     <div class="setting-row">

@@ -33,7 +33,7 @@
     {/if}
   </div>
 
-  <div class="mac-titlebar-center" data-tauri-drag-region>
+  <div class="mac-titlebar-center" class:has-segments={Boolean(toolbar.segments && toolbar.segments.length > 0)} data-tauri-drag-region>
     {#if toolbar.segments && toolbar.segments.length > 0}
       <div class="segmented" role="tablist">
         {#each toolbar.segments as seg (seg.id)}

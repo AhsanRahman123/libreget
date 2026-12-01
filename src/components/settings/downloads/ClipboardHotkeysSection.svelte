@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { isAndroid } from "$lib/platform";
   import { t } from "$lib/i18n";
   import ContextHint from "$components/hints/ContextHint.svelte";
   import { getSettings, updateSettings, toggleBool } from "../settings-helpers";
 
   let { embedded = false }: { embedded?: boolean } = $props();
 
+  const android = isAndroid();
   let settings = $derived(getSettings());
 
   let hotkeyInput = $state("");
@@ -120,6 +122,7 @@
   {/if}
 
   <div class="card">
+    {#if !android}
     <div class="setting-row">
       <div class="setting-col">
         <span class="setting-label">{$t('settings.download.clipboard_detection')} <ContextHint text={$t('hints.clipboard') as string} dismissKey="clipboard" /></span>
@@ -198,6 +201,7 @@
       </div>
     {/if}
     <div class="divider"></div>
+    {/if}
     <div class="setting-row">
       <div class="setting-col">
         <span class="setting-label">{$t('settings.download.music_audio_format')}</span>

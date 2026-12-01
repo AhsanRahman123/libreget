@@ -168,4 +168,16 @@
     color: var(--gray);
     font-size: 11px;
   }
+
+  @media (max-width: 680px) {
+    .cookie-picker-menu {
+      min-width: min(220px, calc(100vw - 32px));
+      max-width: calc(100vw - 32px);
+    }
+
+    .cookie-picker-trigger,
+    .cookie-picker-option {
+      min-height: 40px;
+    }
+  }
 </style>

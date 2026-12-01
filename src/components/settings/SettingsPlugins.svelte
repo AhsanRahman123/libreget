@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { isAndroid } from "$lib/platform";
   import { t } from "$lib/i18n";
   import { getSettings, type DependencyStatus } from "./settings-helpers";
   import { showToast } from "$lib/stores/toast-store.svelte";
@@ -13,6 +14,7 @@
     onRefresh?: () => void | Promise<void>;
   } = $props();
 
+  const android = isAndroid();
   let settings = $derived(getSettings());
 
   type BrowserExtStatus = {
@@ -85,7 +87,8 @@
 </script>
 
 {#if settings}
-  <section class="section">
+  {#if !android}
+    <section class="section">
     <h5 class="section-title">{$t("settings.browser_ext.title")}</h5>
     <p class="muted">{$t("settings.browser_ext.description")}</p>
     <div class="card">
@@ -135,7 +138,8 @@
         </a>
       </div>
     </div>
-  </section>
+    </section>
+  {/if}
 
   {#if deps.length > 0}
     <section class="section">

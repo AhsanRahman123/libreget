@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
+  import { isAndroid } from "$lib/platform";
   import { t } from "$lib/i18n";
   import { setToolbar } from "$lib/stores/toolbar-store.svelte";
   import { showToast } from "$lib/stores/toast-store.svelte";
@@ -79,6 +80,7 @@
     has_update: boolean;
   };
 
+  const android = isAndroid();
   let activeTab = $state<"installed" | "browse">("installed");
   let plugins = $state<PluginInfo[]>([]);
   let loadingInstalled = $state(true);
@@ -101,11 +103,11 @@
   onMount(async () => {
     await refreshPlugins();
     loadingInstalled = false;
-    if (plugins.length === 0) {
+    if (!android && plugins.length === 0) {
       switchTab("browse");
     }
 
-    if (plugins.length > 0) {
+    if (!android && plugins.length > 0) {
       invoke<UpdateInfo[]>("check_plugin_updates")
         .then((updateList) => {
           for (const u of updateList) {
@@ -212,6 +214,9 @@
   let hiddenPlugins = $derived(plugins.filter((p) => !p.enabled));
 
   $effect(() => {
+    if (android) {
+      return setToolbar({});
+    }
     return setToolbar({
       segments: [
         { id: "installed", label: $t("marketplace.installed") as string, count: plugins.length },
@@ -376,7 +381,7 @@
         </span>
       </div>
       <div class="plugin-actions">
-        {#if updates[plugin.id]}
+        {#if !android && updates[plugin.id]}
           <button
             class="update-btn"
             disabled={updatingId === plugin.id}
@@ -402,12 +407,14 @@
             <span class="toggle-knob"></span>
           </button>
         </div>
-        <button
-          class="uninstall-btn"
-          onclick={() => uninstallPlugin(plugin.id)}
-        >
-          {$t("marketplace.uninstall")}
-        </button>
+        {#if !android}
+          <button
+            class="uninstall-btn"
+            onclick={() => uninstallPlugin(plugin.id)}
+          >
+            {$t("marketplace.uninstall")}
+          </button>
+        {/if}
       </div>
     </div>
     {#if updates[plugin.id]}
@@ -830,5 +837,21 @@
   @keyframes mp-soft-pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.45; }
+  }
+
+  @media (max-width: 600px) {
+    .plugin-header {
+      flex-wrap: wrap;
+    }
+
+    .plugin-actions {
+      width: 100%;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
+
+    .cap-details {
+      margin-left: 0;
+    }
   }
 </style>

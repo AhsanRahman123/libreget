@@ -27,6 +27,15 @@
   --titlebar-height: 52px;
 }
 
+[data-platform="android"] .mac-titlebar {
+  padding-top: var(--safe-area-top);
+  height: calc(var(--titlebar-height) + var(--safe-area-top));
+}
+
+[data-platform="android"] .mac-source-list-drag {
+  height: var(--safe-area-top);
+}
+
 /* ---------- Titlebar / toolbar ---------- */
 
 .mac-titlebar {
@@ -71,6 +80,10 @@
   align-items: center;
   justify-content: center;
   min-width: 0;
+}
+
+.mac-titlebar-center .segmented {
+  gap: var(--space-1);
 }
 
 .mac-titlebar-center .segmented-btn {
@@ -203,7 +216,29 @@
 }
 
 @media (max-width: 980px) {
-  .mac-titlebar-center {
+  .mac-titlebar:has(.mac-titlebar-center.has-segments) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    height: auto;
+    min-height: var(--titlebar-height);
+    row-gap: var(--space-1);
+    padding-top: calc(var(--space-2) + var(--safe-area-top));
+    padding-bottom: var(--space-2);
+  }
+
+  .mac-titlebar-center:not(.has-segments) {
+    display: none;
+  }
+
+  .mac-titlebar-center.has-segments {
+    grid-column: 1 / -1;
+    order: 3;
+    justify-content: flex-start;
+    overflow-x: auto;
+    max-width: 100%;
+    scrollbar-width: none;
+  }
+
+  .mac-titlebar-center.has-segments::-webkit-scrollbar {
     display: none;
   }
 
@@ -222,6 +257,34 @@
   .mac-search-label,
   .mac-search-field .kbd {
     display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .mac-titlebar {
+    margin-inline-end: 0;
+    padding: var(--safe-area-top) var(--space-3) 0;
+    min-height: calc(var(--titlebar-height) + var(--safe-area-top));
+  }
+
+  .mac-titlebar:has(.mac-titlebar-center.has-segments) {
+    padding: calc(var(--space-2) + var(--safe-area-top)) var(--space-3) var(--space-2);
+  }
+
+  .mac-toolbar-btn,
+  .mac-search-field {
+    min-width: 36px;
+    min-height: 36px;
+    width: auto;
+  }
+
+  .mac-search-field {
+    width: 36px;
+  }
+
+  .mac-titlebar-center .segmented-btn {
+    min-height: 34px;
+    padding: 0 var(--space-3);
   }
 }
 
@@ -463,6 +526,38 @@
 @media (prefers-reduced-motion: reduce) {
   .mac-source-list {
     transition: none;
+  }
+}
+
+/* Mobile phone shell (<680px): replace sidebar rail with bottom nav and full-bleed pane */
+@media (max-width: 680px) {
+  .mac-source-list {
+    display: none;
+  }
+
+  .mac-pane {
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .mac-pane-scroll {
+    padding-bottom: var(--space-3);
+  }
+
+  .mac-pane-scroll.core-shell--flush {
+    padding-bottom: 0;
+  }
+
+  .page {
+    padding: var(--space-4) var(--space-3) var(--space-6);
+  }
+
+  .page-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+    margin-bottom: var(--space-4);
   }
 }
 
@@ -908,6 +1003,68 @@
   margin: 0;
 }
 
+.settings-mac-nav-groups {
+  display: flex;
+  flex-direction: column;
+}
+
+@media (max-width: 720px) {
+  .settings-mac-body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .settings-mac-sidebar {
+    width: 100%;
+    border-right: none;
+    border-bottom: var(--hairline) solid var(--separator);
+    padding: var(--space-2) var(--space-3);
+    overflow-y: visible;
+    gap: var(--space-2);
+  }
+
+  .settings-mac-nav-groups {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  .settings-mac-nav-groups::-webkit-scrollbar {
+    display: none;
+  }
+
+  .settings-mac-nav-group {
+    display: contents;
+    margin-bottom: 0;
+  }
+
+  .settings-mac-nav-group .mac-nav-section-header {
+    display: none;
+  }
+
+  .settings-mac-cat {
+    width: auto;
+    flex-shrink: 0;
+    height: 36px;
+    padding: 0 var(--space-3) 0 var(--space-2);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 var(--hairline) var(--content-border);
+  }
+
+  .settings-mac-cat.active {
+    box-shadow: none;
+  }
+
+  .settings-mac-content {
+    padding: var(--space-4) var(--space-3) var(--space-7);
+    overflow-y: visible;
+  }
+}
+
 
 /* ---------- Downloads shell ---------- */
 
@@ -1182,6 +1339,40 @@
 .stats-line:hover {
   color: var(--text-muted);
   background: var(--fill-1);
+}
+
+@media (max-width: 680px) {
+  .mac-command-backdrop {
+    padding-top: max(16px, var(--safe-area-top));
+    padding-inline: var(--space-3);
+  }
+
+  .mac-command-palette {
+    width: 100%;
+  }
+
+  .mac-command-item {
+    min-height: 44px;
+    height: auto;
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .mac-command-footer {
+    display: none;
+  }
+
+  .downloads-mac.downloads-page {
+    padding: var(--space-3) var(--space-3) var(--space-6);
+  }
+
+  .home-mac,
+  .home-mac-workspace {
+    padding: var(--space-3);
+  }
+
+  .home-stage {
+    padding: clamp(20px, 8vh, 64px) var(--space-3) var(--space-6);
+  }
 }
 
 

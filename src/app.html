@@ -7,13 +7,14 @@
     <title>LibreGet</title>
     <script>
       document.documentElement.setAttribute("data-shell", "mac");
+      var ua = navigator.userAgent || "";
       var p =
         (navigator.userAgentData && navigator.userAgentData.platform) ||
         navigator.platform ||
         "";
       document.documentElement.setAttribute(
         "data-platform",
-        /mac/i.test(p) ? "macos" : "other"
+        /android/i.test(ua) ? "android" : /mac/i.test(p) ? "macos" : "other"
       );
     </script>
     %sveltekit.head%

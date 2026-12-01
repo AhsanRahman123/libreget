@@ -67,7 +67,8 @@
     "collapse_plugins": "收起插件",
     "tools": "工具",
     "collapse_sidebar": "收起侧边栏",
-    "expand_sidebar": "展开侧边栏"
+    "expand_sidebar": "展开侧边栏",
+    "more": "更多"
   },
   "command_palette": {
     "open": "搜索",

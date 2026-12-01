@@ -443,6 +443,57 @@
   .preset-grid {
     grid-template-columns: 1fr;
   }
+
+  .setting-row {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .select,
+  .input-text {
+    max-width: 100%;
+  }
+
+  .update-banner {
+    margin: var(--space-3) var(--space-3) 0;
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 600px) {
+  .deps-table-wrap {
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .deps-table,
+  .deps-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .deps-table thead {
+    display: none;
+  }
+
+  .deps-table .deps-table-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-1) var(--space-2);
+    padding: var(--space-2) 0;
+  }
+
+  .deps-table td {
+    display: block;
+    width: auto !important;
+    min-height: 0;
+    padding: 0 !important;
+  }
+
+  .deps-table .deps-cell-action {
+    grid-column: 1 / -1;
+    text-align: left;
+    margin-top: var(--space-1);
+  }
 }
 
 .preset-card {

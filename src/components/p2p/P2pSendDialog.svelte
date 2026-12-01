@@ -291,7 +291,7 @@
     background: var(--popup-bg);
     color: var(--secondary);
     padding: 0;
-    max-width: 440px;
+    max-width: min(440px, calc(100vw - 24px));
     width: 90vw;
   }
 

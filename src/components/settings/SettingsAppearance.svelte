@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
+  import { isAndroid } from "$lib/platform";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import RichPresencePanel from "./RichPresencePanel.svelte";
   import SettingsDrillBack from "./SettingsDrillBack.svelte";
@@ -16,6 +17,7 @@
 
   let { searchActive = false }: { searchActive?: boolean } = $props();
 
+  const android = isAndroid();
   let settings = $derived(getSettings());
   let selectedInMore = $derived(MORE_THEME_IDS.has(settings?.appearance?.theme ?? ""));
   let moreThemesOpen = $state(false);
@@ -54,40 +56,42 @@
           <option value="lo">{$t('settings.appearance.lang_lo')}</option>
         </select>
       </div>
-      <div class="divider"></div>
-      <div class="setting-row">
-        <div class="setting-col">
-          <span class="setting-label">{$t('settings.general.start_with_system')}</span>
-          <span class="setting-path">{$t('settings.general.start_with_system_desc')}</span>
+      {#if !android}
+        <div class="divider"></div>
+        <div class="setting-row">
+          <div class="setting-col">
+            <span class="setting-label">{$t('settings.general.start_with_system')}</span>
+            <span class="setting-path">{$t('settings.general.start_with_system_desc')}</span>
+          </div>
+          <button
+            class="toggle"
+            class:on={settings.start_with_system}
+            onclick={() => updateSettings({ start_with_system: !settings.start_with_system })}
+            role="switch"
+            aria-checked={settings.start_with_system}
+            aria-label={$t('settings.general.start_with_system') as string}
+          >
+            <span class="toggle-knob"></span>
+          </button>
         </div>
-        <button
-          class="toggle"
-          class:on={settings.start_with_system}
-          onclick={() => updateSettings({ start_with_system: !settings.start_with_system })}
-          role="switch"
-          aria-checked={settings.start_with_system}
-          aria-label={$t('settings.general.start_with_system') as string}
-        >
-          <span class="toggle-knob"></span>
-        </button>
-      </div>
-      <div class="divider"></div>
-      <div class="setting-row">
-        <div class="setting-col">
-          <span class="setting-label">{$t('settings.general.start_minimized')}</span>
-          <span class="setting-path">{$t('settings.general.start_minimized_desc')}</span>
+        <div class="divider"></div>
+        <div class="setting-row">
+          <div class="setting-col">
+            <span class="setting-label">{$t('settings.general.start_minimized')}</span>
+            <span class="setting-path">{$t('settings.general.start_minimized_desc')}</span>
+          </div>
+          <button
+            class="toggle"
+            class:on={settings.start_minimized}
+            onclick={() => updateSettings({ start_minimized: !settings.start_minimized })}
+            role="switch"
+            aria-checked={settings.start_minimized}
+            aria-label={$t('settings.general.start_minimized') as string}
+          >
+            <span class="toggle-knob"></span>
+          </button>
         </div>
-        <button
-          class="toggle"
-          class:on={settings.start_minimized}
-          onclick={() => updateSettings({ start_minimized: !settings.start_minimized })}
-          role="switch"
-          aria-checked={settings.start_minimized}
-          aria-label={$t('settings.general.start_minimized') as string}
-        >
-          <span class="toggle-knob"></span>
-        </button>
-      </div>
+      {/if}
     </div>
   </section>
 
@@ -206,22 +210,24 @@
     </div>
   </section>
 
-  {#if searchActive || rpcDrillOpen}
-    {#if rpcDrillOpen && !searchActive}
-      <SettingsDrillBack
-        title={$t('settings.rpc.title')}
-        hint={$t('settings.rpc.desc')}
-        onBack={() => { rpcDrillOpen = false; }}
-      />
+  {#if !android}
+    {#if searchActive || rpcDrillOpen}
+      {#if rpcDrillOpen && !searchActive}
+        <SettingsDrillBack
+          title={$t('settings.rpc.title')}
+          hint={$t('settings.rpc.desc')}
+          onBack={() => { rpcDrillOpen = false; }}
+        />
+      {/if}
+      <RichPresencePanel />
+    {:else}
+      <nav class="settings-drill-list">
+        <SettingsDrillItem
+          title={$t('settings.rpc.title')}
+          hint={$t('settings.rpc.desc')}
+          onclick={() => { rpcDrillOpen = true; }}
+        />
+      </nav>
     {/if}
-    <RichPresencePanel />
-  {:else}
-    <nav class="settings-drill-list">
-      <SettingsDrillItem
-        title={$t('settings.rpc.title')}
-        hint={$t('settings.rpc.desc')}
-        onclick={() => { rpcDrillOpen = true; }}
-      />
-    </nav>
   {/if}
 {/if}

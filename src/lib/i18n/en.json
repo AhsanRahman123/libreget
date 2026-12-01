@@ -67,7 +67,8 @@
     "collapse_plugins": "Collapse plugins",
     "collapse_sidebar": "Collapse sidebar",
     "expand_sidebar": "Expand sidebar",
-    "tools": "Tools"
+    "tools": "Tools",
+    "more": "More"
   },
   "command_palette": {
     "open": "Search",

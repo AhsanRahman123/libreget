@@ -80,4 +80,10 @@
     flex-direction: column;
     gap: var(--space-4);
   }
+
+  @media (max-width: 680px) {
+    .nami-content {
+      padding: var(--space-3) var(--space-3) var(--space-7);
+    }
+  }
 </style>

@@ -67,7 +67,8 @@
     "collapse_plugins": "Collapse plugins",
     "tools": "Tools",
     "collapse_sidebar": "Σύμπτυξη πλαϊνής στήλης",
-    "expand_sidebar": "Ανάπτυξη πλαϊνής στήλης"
+    "expand_sidebar": "Ανάπτυξη πλαϊνής στήλης",
+    "more": "Περισσότερα"
   },
   "command_palette": {
     "open": "Search",

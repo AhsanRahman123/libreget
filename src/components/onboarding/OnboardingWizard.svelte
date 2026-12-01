@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { open } from "@tauri-apps/plugin-dialog";
+  import { isAndroid } from "$lib/platform";
   import { t, locale, loadTranslations } from "$lib/i18n";
   import { syncTrayLabels } from "$lib/tray-labels";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
@@ -14,7 +15,8 @@
     version: string | null;
   };
 
-  const TOTAL_STEPS = 3;
+  const android = isAndroid();
+  const TOTAL_STEPS = android ? 2 : 3;
   const ENGINE_DEPS = new Set(["yt-dlp", "ffmpeg"]);
 
   const LANGUAGES: [string, string][] = [
@@ -50,7 +52,7 @@
   });
 
   $effect(() => {
-    if (step === 2) {
+    if (!android && step === 2) {
       loadDeps();
     }
   });
@@ -170,7 +172,7 @@
             </div>
           </div>
         </div>
-      {:else if step === 2}
+      {:else if !android && step === 2}
         <div class="step step-deps">
           <h2>{$t("onboarding.deps_title")}</h2>
           <p class="step-desc">{$t("onboarding.deps_desc")}</p>
@@ -207,7 +209,7 @@
           <Mascot emotion="complete" />
           <h2>{$t("onboarding.done_title")}</h2>
           <p class="step-desc">{$t("onboarding.done_desc")}</p>
-          {#if settings}
+          {#if settings && !android}
             <div class="folder-row">
               <span class="folder-label">{$t("onboarding.folder_current")}</span>
               <span class="folder-path" title={settings.download.default_output_dir}>{settings.download.default_output_dir}</span>

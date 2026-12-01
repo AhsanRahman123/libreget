@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
-  import { shortcut } from "$lib/platform";
+  import { isAndroid, shortcut } from "$lib/platform";
   import type { HomeInputMode } from "$lib/home/librebox-controller";
   import { readText } from "@tauri-apps/plugin-clipboard-manager";
 
@@ -202,10 +202,13 @@
       type="button"
       class="librebox-paste-btn"
       onclick={handlePasteClick}
-      aria-label="{$t('tools.ig.download.paste')} ({shortcut('V')})"
+      aria-label={$t('tools.ig.download.paste') as string}
+      title={isAndroid() ? ($t('tools.ig.download.paste') as string) : `${$t('tools.ig.download.paste')} (${shortcut('V')})`}
     >
       <span class="librebox-paste-label">{$t('tools.ig.download.paste')}</span>
-      <span class="librebox-paste-kbd">{shortcut("V")}</span>
+      {#if !isAndroid()}
+        <span class="librebox-paste-kbd">{shortcut("V")}</span>
+      {/if}
     </button>
   {/if}
 </div>
@@ -485,5 +488,19 @@
   .clear-btn:focus-visible {
     outline: var(--focus-ring);
     outline-offset: var(--focus-ring-offset);
+  }
+
+  @media (max-width: 680px), (hover: none) {
+    .librebox-paste-kbd {
+      display: none;
+    }
+
+    .librebox-plus-menu {
+      min-width: min(220px, calc(100vw - 32px));
+    }
+
+    .librebox-plus-item {
+      min-height: 44px;
+    }
   }
 </style>

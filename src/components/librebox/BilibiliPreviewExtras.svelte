@@ -196,7 +196,8 @@
     display: flex;
     flex-direction: column;
     gap: 3px;
-    min-width: 130px;
+    flex: 1 1 110px;
+    min-width: 0;
   }
   .bili-picker-label {
     font-size: 10.5px;

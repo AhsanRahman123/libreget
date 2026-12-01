@@ -791,6 +791,7 @@ export type TranslationKeys =
   | 'nav.expand_sidebar'
   | 'nav.home'
   | 'nav.marketplace'
+  | 'nav.more'
   | 'nav.section_app'
   | 'nav.section_plugins'
   | 'nav.section_primary'

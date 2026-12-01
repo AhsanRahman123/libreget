@@ -3,6 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { isAndroid } from "$lib/platform";
   import { t } from "$lib/i18n";
   import { formatDepVersion } from "$lib/utils/dep-version";
 
@@ -28,6 +29,7 @@
   let { name, installed, version, source = "missing", path = null, outdated = false, busy, onInstall, onAfterCustomFile }: Props =
     $props();
 
+  const android = isAndroid();
   let vInfo = $derived(formatDepVersion(installed ? version : null));
 
   let variants = $state<DependencyVariantInfo[]>([]);
@@ -233,6 +235,7 @@
     </div>
   </td>
   <td class="deps-cell-action">
+    {#if !android}
     <div class="deps-actions">
       {#if variants.length > 0}
         <select
@@ -328,6 +331,7 @@
         {/if}
       </div>
     </div>
+    {/if}
   </td>
 </tr>
 

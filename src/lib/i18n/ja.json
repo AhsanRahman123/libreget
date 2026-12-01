@@ -67,7 +67,8 @@
     "collapse_plugins": "Collapse plugins",
     "tools": "Tools",
     "collapse_sidebar": "サイドバーを折りたたむ",
-    "expand_sidebar": "サイドバーを展開"
+    "expand_sidebar": "サイドバーを展開",
+    "more": "その他"
   },
   "command_palette": {
     "open": "Search",

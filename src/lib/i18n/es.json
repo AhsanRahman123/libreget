@@ -67,7 +67,8 @@
     "collapse_plugins": "Collapse plugins",
     "tools": "Tools",
     "collapse_sidebar": "Contraer barra lateral",
-    "expand_sidebar": "Expandir barra lateral"
+    "expand_sidebar": "Expandir barra lateral",
+    "more": "Más"
   },
   "command_palette": {
     "open": "Search",

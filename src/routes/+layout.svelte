@@ -2,7 +2,7 @@
   import "../app.css";
   import "$lib/style/queue-kinds.css";
   import { page } from "$app/state";
-  import { isMac } from "$lib/platform";
+  import { isAndroid, platformKind } from "$lib/platform";
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -14,6 +14,7 @@
   import Toast from "$components/toast/Toast.svelte";
   import AppSidebar from "$components/shell/AppSidebar.svelte";
   import AppToolbar from "$components/shell/AppToolbar.svelte";
+  import MobileBottomNav from "$components/shell/MobileBottomNav.svelte";
   import CommandPalette from "$components/shell/CommandPalette.svelte";
   import GlobalDownloadBar from "$components/download/GlobalDownloadBar.svelte";
   import { setCommandPaletteItems } from "$lib/stores/command-palette-store.svelte";
@@ -50,7 +51,8 @@
   let pluginNav = $derived(allNav.filter((item) => item.group === "plugins"));
 
   let ytdlpDismissed = $state(false);
-  let ytdlpMissing = $derived(isDepsChecked() && !isYtdlpAvailable());
+  let androidRuntimeSettled = $state(!isAndroid());
+  let ytdlpMissing = $derived(isDepsChecked() && !isYtdlpAvailable() && androidRuntimeSettled);
   let showOnboarding = $derived(needsOnboarding());
 
   let updateInfo = $derived(getUpdateInfo());
@@ -171,6 +173,13 @@
     });
 
     refreshYtdlpStatus();
+    if (isAndroid()) {
+      setTimeout(() => {
+        void refreshYtdlpStatus().finally(() => {
+          androidRuntimeSettled = true;
+        });
+      }, 4500);
+    }
     refreshUpdateInfo();
     initChangelog();
     setTimeout(() => {
@@ -301,7 +310,7 @@
     // não: o macOS põe fechar/minimizar à esquerda (sobre a sidebar, titlebar
     // overlay), Windows e Linux à direita. Sem data-platform o app reservava
     // espaço morto e encostava a busca no botão de fechar.
-    document.documentElement.setAttribute("data-platform", isMac() ? "macos" : "other");
+    document.documentElement.setAttribute("data-platform", platformKind());
     document.documentElement.setAttribute("dir", isRtlLocale($locale) ? "rtl" : "ltr");
     document.documentElement.setAttribute("lang", $locale || "en");
     buildCommandPaletteItems();
@@ -449,6 +458,14 @@
       </div>
       <GlobalDownloadBar />
     </main>
+
+    <MobileBottomNav
+      {primaryNav}
+      {appNav}
+      {pluginNav}
+      {badgeLabel}
+      badgeCount={counts.badge}
+    />
   </div>
 </div>
 
@@ -490,8 +507,9 @@
 <style>
   .shell {
     display: flex;
-    width: 100vw;
+    width: 100%;
     height: 100vh;
+    height: 100dvh;
     overflow: hidden;
     background: var(--bg);
     color: var(--text);
@@ -503,6 +521,7 @@
     flex-direction: column;
     min-width: 0;
     height: 100vh;
+    height: 100dvh;
     overflow: hidden;
   }
 
@@ -692,6 +711,21 @@
     .ytdlp-banner-close:hover {
       background: var(--fill-2);
       color: var(--text);
+    }
+  }
+
+  @media (max-width: 680px) {
+    .global-update-banner,
+    .ytdlp-banner {
+      margin-inline: var(--space-3);
+      flex-wrap: wrap;
+    }
+
+    .ytdlp-banner-link,
+    .ytdlp-banner-close,
+    .global-update-btn,
+    .global-update-close {
+      min-height: 36px;
     }
   }
 </style>

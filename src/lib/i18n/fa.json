@@ -67,7 +67,8 @@
     "collapse_plugins": "بستن افزونه‌ها",
     "tools": "Tools",
     "collapse_sidebar": "جمع کردن نوار کناری",
-    "expand_sidebar": "باز کردن نوار کناری"
+    "expand_sidebar": "باز کردن نوار کناری",
+    "more": "بیشتر"
   },
   "command_palette": {
     "open": "Search",

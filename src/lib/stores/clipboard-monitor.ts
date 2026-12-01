@@ -1,4 +1,5 @@
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
+import { isAndroid } from "$lib/platform";
 
 const POLL_INTERVAL = 2000;
 const URL_PATTERN = /^(https?:\/\/|magnet:\?|p2p:).+/;
@@ -15,7 +16,9 @@ export function onClipboardUrl(cb: ClipboardCallback | null) {
 }
 
 export function startClipboardMonitor() {
-  if (intervalId) return;
+  // Android 12+ surfaces a system banner whenever an app reads clipboard on focus,
+  // and URLs arrive via the Share Sheet (`ACTION_SEND`) or explicit Paste instead.
+  if (intervalId || isAndroid()) return;
   enabled = true;
 
   intervalId = setInterval(async () => {

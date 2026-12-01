@@ -67,7 +67,8 @@
     "collapse_plugins": "ຫຍໍ້ປລັກອິນ",
     "tools": "ເຄື່ອງມື",
     "collapse_sidebar": "ຫຍໍ້ແຖບຂ້າງ",
-    "expand_sidebar": "ຂະຫຍາຍແຖບຂ້າງ"
+    "expand_sidebar": "ຂະຫຍາຍແຖບຂ້າງ",
+    "more": "ເພີ່ມເຕີມ"
   },
   "command_palette": {
     "open": "ຄົ້ນຫາ",

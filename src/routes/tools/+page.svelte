@@ -223,4 +223,10 @@
     width: 100%;
     pointer-events: none;
   }
+
+  @media (max-width: 680px) {
+    .tools-hub {
+      padding: var(--space-3) var(--space-3) var(--space-7);
+    }
+  }
 </style>

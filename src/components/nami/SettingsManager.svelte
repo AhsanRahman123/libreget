@@ -263,4 +263,27 @@
     justify-content: flex-end;
     margin-top: var(--space-4);
   }
+
+  @media (max-width: 640px) {
+    .sm-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: var(--space-3);
+      padding: var(--space-3);
+    }
+
+    .sm-action-col {
+      justify-content: flex-start;
+      flex-wrap: wrap;
+    }
+
+    .sm-select {
+      min-width: 0;
+      width: 100%;
+    }
+
+    .sm-path-text {
+      max-width: 100%;
+    }
+  }
 </style>

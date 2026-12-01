@@ -3,7 +3,7 @@
   import HomeMoreMenu from "$components/home/HomeMoreMenu.svelte";
   import type { MoreAction, HomeInputMode } from "$lib/home/librebox-controller";
   import { isUrl } from "$lib/home/librebox-controller";
-  import { shortcut } from "$lib/platform";
+  import { isAndroid, shortcut } from "$lib/platform";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { t } from "$lib/i18n";
 
@@ -126,7 +126,9 @@
   {:else}
     <button type="button" class="paste" onclick={pasteFromClipboard}>
       <span>{$t("home.paste")}</span>
-      <kbd>{shortcut("V")}</kbd>
+      {#if !isAndroid()}
+        <kbd>{shortcut("V")}</kbd>
+      {/if}
     </button>
   {/if}
   {#if busy}
@@ -350,6 +352,22 @@
     .go-arrow {
       animation: none;
       stroke-dashoffset: 0;
+    }
+  }
+
+  @media (max-width: 680px), (hover: none) {
+    .paste {
+      min-height: 40px;
+      padding: 0 14px;
+    }
+
+    .paste kbd {
+      display: none;
+    }
+
+    .clear {
+      width: 36px;
+      height: 36px;
     }
   }
 </style>

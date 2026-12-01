@@ -67,7 +67,8 @@
     "collapse_plugins": "Свернуть плагины",
     "tools": "Инструменты",
     "collapse_sidebar": "Свернуть боковую панель",
-    "expand_sidebar": "Развернуть боковую панель"
+    "expand_sidebar": "Развернуть боковую панель",
+    "more": "Ещё"
   },
   "command_palette": {
     "open": "Поиск",

@@ -58,6 +58,24 @@ export function formatBinding(binding: string): string {
     .join(mac ? "" : "+");
 }
 
+/** `true` on Android WebView / Android devices. */
+export function isAndroid(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /android/i.test(navigator.userAgent || "");
+}
+
+/** `true` on Android or iOS mobile runtimes. */
+export function isMobilePlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /android|iphone|ipad|ipod/i.test(navigator.userAgent || "");
+}
+
+/** Shell platform attribute matching `src/app.html` (`data-platform`). */
+export function platformKind(): "macos" | "android" | "other" {
+  if (isAndroid()) return "android";
+  return isMac() ? "macos" : "other";
+}
+
 export type OsName = "windows" | "macos" | "linux";
 
 /** Sistema onde o app está rodando, para avisar quando uma ferramenta não roda nele. */

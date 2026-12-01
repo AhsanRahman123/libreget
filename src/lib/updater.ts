@@ -1,5 +1,6 @@
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { isAndroid } from "$lib/platform";
 import { storeChangelogForUpdate } from "$lib/stores/changelog-store.svelte";
 import { getSettings } from "$lib/stores/settings-store.svelte";
 
@@ -23,6 +24,9 @@ function proxyUrl(): string | undefined {
 }
 
 export async function checkForUpdate(): Promise<UpdateInfo> {
+  if (isAndroid()) {
+    return { available: false };
+  }
   try {
     const update = await check({ proxy: proxyUrl() });
     if (update) {
@@ -39,6 +43,7 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
 }
 
 export async function installUpdate(): Promise<void> {
+  if (isAndroid()) return;
   const update = await check({ proxy: proxyUrl() });
   if (update) {
     if (update.body && update.version) {

@@ -2020,6 +2020,28 @@
   }
 
   @media (max-width: 640px) {
+    .downloads-header {
+      align-items: stretch;
+    }
+    .filter-pills {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .filter-pills::-webkit-scrollbar {
+      display: none;
+    }
+    .bulk-actions {
+      margin-left: 0;
+      width: 100%;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    .action-icon-btn {
+      min-width: 36px;
+      min-height: 36px;
+    }
     .item-row { gap: var(--space-2); }
     .item-row :global(.poster) { width: 84px; }
     .item-body :global(.phase-rail) { display: none; }
