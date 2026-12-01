@@ -79,6 +79,8 @@ jobs:
 
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          cache-read-only: ${{ github.event_name != 'push' }}
 
       - name: Android Rust clippy (aarch64-linux-android)
         working-directory: android
@@ -137,7 +139,7 @@ jobs:
           p.write_text("\n".join(lines) + "\n")
           PY
           cd android/gen/android
-          ./gradlew :tauri-plugin-libreget-android:testDebugUnitTest --no-daemon
+          ../../../.github/gradle/run-gradle.sh ./gradlew :tauri-plugin-libreget-android:testDebugUnitTest --no-daemon
 
   android-build:
     name: Android Check & Debug APK
@@ -199,6 +201,8 @@ jobs:
 
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          cache-read-only: ${{ github.event_name != 'push' }}
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -232,7 +236,7 @@ jobs:
 
       - name: Build Android Debug APK (arm64 split ABI)
         working-directory: android
-        run: ../node_modules/.bin/tauri android build --apk --debug --split-per-abi --target aarch64
+        run: ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --debug --split-per-abi --target aarch64
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -270,7 +274,7 @@ jobs:
             export ANDROID_KEY_ALIAS="libreget-ci"
             export ANDROID_KEY_PASSWORD="ci-ephemeral-pass"
           fi
-          ../node_modules/.bin/tauri android build --apk --split-per-abi --target aarch64
+          ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --split-per-abi --target aarch64
           RELEASE_APK="$(find gen/android/app/build/outputs/apk/arm64/release -maxdepth 1 -name '*.apk' | head -n 1)"
           if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
             echo "Release APK not found under gen/android/app/build/outputs/apk/arm64/release"
@@ -400,6 +404,8 @@ jobs:
 
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          cache-read-only: true
 
       - name: Install & build frontend
         run: |
@@ -421,7 +427,7 @@ jobs:
           export ANDROID_KEYSTORE_PASSWORD="ci-ephemeral-pass"
           export ANDROID_KEY_ALIAS="libreget-ci"
           export ANDROID_KEY_PASSWORD="ci-ephemeral-pass"
-          ../node_modules/.bin/tauri android build --apk --split-per-abi --target x86_64
+          ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --split-per-abi --target x86_64
           rm -f "$KEYSTORE_FILE"
 
       - name: Boot emulator & verify cold start + runtime init
@@ -494,32 +500,57 @@ jobs:
           if [ "$booted" -ne 1 ]; then
             echo "Timed out waiting for sys.boot_completed=1:"
             tail -n 100 "${RUNNER_TEMP}/emulator.log" || true
-            adb logcat -d -v time | tail -n 100 || true
+            timeout 15s adb shell "logcat -b main,crash -d -v time -t 100" </dev/null || true
             exit 1
           fi
 
+          # Allow post-boot `logcat -G 2M` resize to settle before capturing logs.
+          sleep 3
+
+          capture_logcat() {
+            local remote_path="$1"
+            local local_path="$2"
+            shift 2
+            if timeout 25s adb shell "rm -f '$remote_path' && logcat $* -d -v time -f '$remote_path'" </dev/null \
+              && timeout 25s adb pull "$remote_path" "$local_path" </dev/null >/dev/null 2>&1; then
+              return 0
+            fi
+            echo "WARN: device logcat -f/pull failed; reconnecting adb and retrying bounded dump..." >&2
+            timeout 10s adb reconnect offline </dev/null >/dev/null 2>&1 || true
+            timeout 15s adb wait-for-device </dev/null >/dev/null 2>&1 || true
+            timeout 25s adb shell "logcat $* -d -v time -t 3000" </dev/null > "$local_path" || true
+          }
+
           SMOKE_APK="$(find android/gen/android/app/build/outputs/apk -path '*/release/*.apk' ! -name '*-unsigned.apk' | head -n 1)"
           test -n "$SMOKE_APK"
-          timeout 30s adb logcat -c
-          timeout 60s adb install -r "$SMOKE_APK"
-          timeout 30s adb shell am start -W -n com.openselena.libreget/.MainActivity
+          timeout 15s adb shell "logcat -b main,crash -c" </dev/null || true
+          timeout 60s adb install -r "$SMOKE_APK" </dev/null
+          timeout 30s adb shell am start -W -n com.openselena.libreget/.MainActivity </dev/null
           sleep 18
           if ! kill -0 "$EMU_PID" 2>/dev/null; then
             echo "Emulator process exited unexpectedly during app cold start:"
             tail -n 100 "${RUNNER_TEMP}/emulator.log" || true
             exit 1
           fi
-          timeout 30s adb logcat -d -v time > "${RUNNER_TEMP}/android-smoke-logcat.txt"
-          APP_PID="$(timeout 30s adb shell pidof -s com.openselena.libreget | tr -d '\r' || true)"
+          capture_logcat "/data/local/tmp/smoke-logcat.txt" "${RUNNER_TEMP}/android-smoke-logcat.txt" -b main,crash
+          if [ ! -s "${RUNNER_TEMP}/android-smoke-logcat.txt" ]; then
+            echo "Failed to capture non-empty smoke logcat from emulator!"
+            tail -n 100 "${RUNNER_TEMP}/emulator.log" || true
+            exit 1
+          fi
+          echo "Captured smoke logcat ($(wc -c < "${RUNNER_TEMP}/android-smoke-logcat.txt") bytes)"
+          APP_PID="$(timeout 20s adb shell pidof -s com.openselena.libreget </dev/null | tr -d '\r' || true)"
           if grep -E "Process: com\.openselena\.libreget|LibreGetProcessRunner:.*failed|LibreGetAndroidPlugin:.*failed" "${RUNNER_TEMP}/android-smoke-logcat.txt"; then
             echo "App crash or runtime init failure detected in logcat!"
             exit 1
           fi
           if [ -z "$APP_PID" ]; then
             echo "App process com.openselena.libreget is not running after cold start!"
+            tail -n 80 "${RUNNER_TEMP}/android-smoke-logcat.txt" || true
             exit 1
           fi
-          timeout 30s adb logcat -d -v time --pid="$APP_PID" > "${RUNNER_TEMP}/android-smoke-app-logcat.txt"
+          capture_logcat "/data/local/tmp/smoke-app-logcat.txt" "${RUNNER_TEMP}/android-smoke-app-logcat.txt" -b main,crash --pid="$APP_PID"
+          echo "Captured app process logcat for PID $APP_PID ($(wc -c < "${RUNNER_TEMP}/android-smoke-app-logcat.txt") bytes)"
           if grep -E "FATAL EXCEPTION|ClassNotFoundException|UnsatisfiedLinkError|YoutubeDL\.init failed|FFmpeg\.init failed" "${RUNNER_TEMP}/android-smoke-app-logcat.txt"; then
             echo "Critical runtime error detected in LibreGet process logcat!"
             exit 1
