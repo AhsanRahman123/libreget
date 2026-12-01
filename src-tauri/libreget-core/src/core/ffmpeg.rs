@@ -12,15 +12,17 @@ static FFMPEG_AVAILABLE_CACHE: std::sync::RwLock<Option<bool>> = std::sync::RwLo
 
 pub async fn is_ffmpeg_available() -> bool {
     if let Ok(cache) = FFMPEG_AVAILABLE_CACHE.read() {
-        if let Some(val) = *cache {
-            return val;
+        if Some(true) == *cache {
+            return true;
         }
     }
     let available = crate::core::dependencies::find_tool("ffmpeg")
         .await
         .is_some();
-    if let Ok(mut cache) = FFMPEG_AVAILABLE_CACHE.write() {
-        *cache = Some(available);
+    if available {
+        if let Ok(mut cache) = FFMPEG_AVAILABLE_CACHE.write() {
+            *cache = Some(true);
+        }
     }
     available
 }
@@ -31,7 +33,7 @@ pub fn reset_ffmpeg_available_cache() {
     }
 }
 
-async fn run_tool_captured(
+pub async fn run_tool_captured(
     tool: &str,
     args: &[String],
 ) -> anyhow::Result<(bool, Vec<u8>, Vec<u8>)> {

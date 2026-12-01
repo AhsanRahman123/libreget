@@ -13,7 +13,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Stdio;
 
 use crate::core::silence_map::{
     needs_recompute, savings_secs, skip_target, SilenceMap, CURRENT_VERSION,
@@ -105,23 +104,18 @@ pub async fn compute_silence_map(
         .await
         .ok_or_else(|| "FFmpeg nao encontrado. Instale em Config → Plugins.".to_string())?;
 
-    let alvo = arquivo.clone();
-    let stderr = tokio::task::spawn_blocking(move || {
-        let mut cmd = libreget_core::core::process::std_command(&ffmpeg);
-        cmd.arg("-i").arg(&alvo);
-        for a in libreget_core::core::ffmpeg_ops::silence_probe_args() {
-            cmd.arg(a);
-        }
-        cmd.arg("-")
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
+    let mut args = vec!["-i".to_string(), arquivo];
+    for a in libreget_core::core::ffmpeg_ops::silence_probe_args() {
+        args.push((*a).to_string());
+    }
+    args.push("-".to_string());
 
-    let texto = String::from_utf8_lossy(&stderr.stderr);
+    let (_ok, _stdout, stderr_bytes) =
+        libreget_core::core::ffmpeg::run_tool_captured(&ffmpeg.to_string_lossy(), &args)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    let texto = String::from_utf8_lossy(&stderr_bytes);
     let duracao = parse_duration_secs(&texto)
         .ok_or_else(|| "Nao foi possivel ler a duracao do arquivo".to_string())?;
 

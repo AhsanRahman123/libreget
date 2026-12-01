@@ -54,13 +54,13 @@ val hasReleaseSigning = releaseStoreFile?.exists() == true &&
     !releaseKeyPassword.isNullOrBlank()
 
 android {
-    compileSdk = 37
+    compileSdk = 36
     namespace = "com.openselena.libreget"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.openselena.libreget"
         minSdk = 24
-        targetSdk = 37
+        targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }

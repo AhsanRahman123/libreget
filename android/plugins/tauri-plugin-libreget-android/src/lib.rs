@@ -69,6 +69,28 @@ impl<R: Runtime> ExternalRunner for AndroidExternalRunner<R> {
         self.app.libreget_android().tool_version(tool).await
     }
 
+    async fn update_tool(
+        &self,
+        tool: &str,
+        channel: Option<&str>,
+    ) -> anyhow::Result<Option<String>> {
+        if tool != "yt-dlp" {
+            anyhow::bail!("Updating '{}' is not supported on mobile", tool);
+        }
+        let res = self
+            .app
+            .libreget_android()
+            .update_ytdlp(channel)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        if let Some(err) = res.error {
+            if res.status == "ERROR" {
+                anyhow::bail!("{}", err);
+            }
+        }
+        Ok(res.version)
+    }
+
     async fn run(
         &self,
         tool: &str,
@@ -378,8 +400,22 @@ pub async fn export_download_to_media_store<R: Runtime>(
 pub async fn warm_runtime_and_register_shares(app: AppHandle) {
     let warm_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = warm_app.libreget_android().get_runtime_capabilities().await {
-            tracing::warn!("Failed to pre-warm Android yt-dlp/FFmpeg runtime: {}", err);
+        match warm_app.libreget_android().get_runtime_capabilities().await {
+            Ok(caps) => {
+                if let Some(err) = caps.ytdlp_error.as_deref() {
+                    tracing::warn!("Android yt-dlp warm check error: {}", err);
+                }
+                if let Some(err) = caps.ffmpeg_error.as_deref() {
+                    tracing::warn!("Android FFmpeg warm check error: {}", err);
+                }
+                libreget_core::core::ytdlp::reset_ytdlp_cache();
+                libreget_core::core::ytdlp::reset_ffmpeg_location_cache();
+                libreget_core::core::ffmpeg::reset_ffmpeg_available_cache();
+                let _ = tauri::Emitter::emit(&warm_app, "deps-status-changed", caps);
+            }
+            Err(err) => {
+                tracing::warn!("Failed to pre-warm Android yt-dlp/FFmpeg runtime: {}", err);
+            }
         }
     });
 

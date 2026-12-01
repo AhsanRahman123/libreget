@@ -171,11 +171,170 @@ fn bilibili_slug_has_session_cookie(slug: &str) -> bool {
     })
 }
 
+pub fn install_shared_ytdlp_hooks() {
+    use libreget_core::core::ytdlp;
+
+    ytdlp::set_ext_cookie_path_fn(crate::extension_storage::extension_cookie_file_path);
+    ytdlp::set_per_domain_cookie_fn(|url| {
+        let parsed = url::Url::parse(url).ok()?;
+        let host = parsed.host_str()?;
+        let root = crate::cookies::root_domain_of(host);
+        if root.is_empty() {
+            return None;
+        }
+        let slug = libreget_core::core::log_hook::current_cookie_slug();
+        let path = crate::cookies::account_path_for_consumer(&root, slug.as_deref())?;
+        crate::cookies::touch_last_used(&root, slug.as_deref().unwrap_or("_default"));
+        Some(path)
+    });
+    ytdlp::set_managed_cookies_only_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .always_use_managed_cookies
+    });
+    ytdlp::set_global_cookie_file_fn(|| {
+        let s = crate::storage::config::load_settings_standalone();
+        let cf = s.download.cookie_file.clone();
+        if !cf.is_empty() && std::path::Path::new(&cf).exists() {
+            Some(cf)
+        } else {
+            None
+        }
+    });
+    ytdlp::set_cookies_from_browser_fn(|| {
+        if cfg!(target_os = "android") {
+            String::new()
+        } else {
+            crate::storage::config::load_settings_standalone()
+                .advanced
+                .cookies_from_browser
+        }
+    });
+    ytdlp::set_manual_cookie_header_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .advanced
+            .twitter_manual_cookie
+    });
+    ytdlp::set_ext_referer_fn(|url| {
+        crate::extension_storage::read_extension_metadata(url).and_then(|m| m.referer)
+    });
+    ytdlp::set_include_auto_subs_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .include_auto_subtitles
+    });
+    ytdlp::set_caption_locale_fn(|| {
+        let s = crate::storage::config::load_settings_standalone();
+        let locale = s.download.caption_locale.trim().to_string();
+        if locale.is_empty() || locale.eq_ignore_ascii_case("auto") {
+            let lang = s.appearance.language.trim().to_string();
+            if lang.is_empty() {
+                "en".to_string()
+            } else {
+                lang
+            }
+        } else {
+            locale
+        }
+    });
+    ytdlp::set_keep_vtt_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .keep_vtt
+    });
+    ytdlp::set_translate_metadata_fn(|| {
+        let s = crate::storage::config::load_settings_standalone();
+        if s.download.translate_metadata {
+            let lang = s.appearance.language.trim();
+            if lang.is_empty() {
+                None
+            } else {
+                Some(lang.to_string())
+            }
+        } else {
+            None
+        }
+    });
+    ytdlp::set_sponsorblock_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .youtube_sponsorblock
+    });
+    ytdlp::set_sponsorblock_mode_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .sponsorblock_mode
+    });
+    ytdlp::set_sponsorblock_categories_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .sponsorblock_categories
+    });
+    ytdlp::set_split_chapters_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .split_by_chapters
+    });
+    ytdlp::set_embed_metadata_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .embed_metadata
+    });
+    ytdlp::set_embed_thumbnail_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .embed_thumbnail
+    });
+    ytdlp::set_speed_limit_fn(|| {
+        let v = crate::storage::config::load_settings_standalone()
+            .download
+            .speed_limit;
+        let t = v.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        }
+    });
+    ytdlp::set_live_from_start_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .live_from_start
+    });
+    ytdlp::set_insecure_tls_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .advanced
+            .insecure_tls
+    });
+    ytdlp::set_concurrent_fragments_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .advanced
+            .concurrent_fragments
+    });
+    ytdlp::set_user_agent_fn(|| {
+        let v = crate::storage::config::load_settings_standalone()
+            .advanced
+            .user_agent;
+        let t = v.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        }
+    });
+    ytdlp::set_extra_ytdlp_flags_fn(|| {
+        crate::storage::config::load_settings_standalone()
+            .download
+            .extra_ytdlp_flags
+    });
+}
+
 pub fn install_default_core_providers() {
     libreget_core::platforms::cookie_provider::set_cookie_provider(Arc::new(SharedCookieProvider));
     libreget_core::platforms::bilibili::set_runtime_provider(Arc::new(
         SharedBilibiliRuntimeProvider,
     ));
+    install_shared_ytdlp_hooks();
 }
 
 #[async_trait]

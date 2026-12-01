@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -657,6 +657,29 @@ pub fn pause_download_process(download_id: u64) -> bool {
 
 pub fn resume_download_process(download_id: u64) -> bool {
     signal_download_process(download_id, "-CONT")
+}
+
+static PAUSED_EXTERNAL_DOWNLOADS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+
+fn paused_external_downloads() -> &'static Mutex<HashSet<u64>> {
+    PAUSED_EXTERNAL_DOWNLOADS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn mark_external_download_paused(download_id: u64) {
+    if let Ok(mut set) = paused_external_downloads().lock() {
+        set.insert(download_id);
+    }
+}
+
+pub fn take_external_download_paused(download_id: u64) -> bool {
+    paused_external_downloads()
+        .lock()
+        .map(|mut set| set.remove(&download_id))
+        .unwrap_or(false)
+}
+
+pub fn clear_external_download_paused(download_id: u64) -> bool {
+    take_external_download_paused(download_id)
 }
 
 fn normalize_youtube_lang(lang: &str) -> String {
@@ -1592,26 +1615,24 @@ fn resolve_absolute_path(bin_name: &str) -> PathBuf {
 pub async fn find_ytdlp_cached() -> Option<PathBuf> {
     let _timer_start = std::time::Instant::now();
     if let Ok(cache) = YTDLP_PATH_CACHE.read() {
-        if let Some(ref cached) = *cache {
-            if let Some(ref path) = cached {
-                let is_runner = crate::core::external_runner::external_runner().is_some()
-                    && path == Path::new("yt-dlp");
-                if is_runner || path.exists() {
-                    tracing::debug!(
-                        "[perf] find_ytdlp_cached (hit): {:?}",
-                        _timer_start.elapsed()
-                    );
-                    return cached.clone();
-                }
-                tracing::warn!("[ytdlp] cached path no longer exists: {}", path.display());
-            } else {
-                return None;
+        if let Some(Some(ref path)) = *cache {
+            let is_runner = crate::core::external_runner::external_runner().is_some()
+                && path == Path::new("yt-dlp");
+            if is_runner || path.exists() {
+                tracing::debug!(
+                    "[perf] find_ytdlp_cached (hit): {:?}",
+                    _timer_start.elapsed()
+                );
+                return Some(path.clone());
             }
+            tracing::warn!("[ytdlp] cached path no longer exists: {}", path.display());
         }
     }
     let result = find_ytdlp().await;
-    if let Ok(mut cache) = YTDLP_PATH_CACHE.write() {
-        *cache = Some(result.clone());
+    if let Some(ref found) = result {
+        if let Ok(mut cache) = YTDLP_PATH_CACHE.write() {
+            *cache = Some(Some(found.clone()));
+        }
     }
     tracing::debug!(
         "[perf] find_ytdlp_cached (miss): {:?}",
@@ -1960,9 +1981,19 @@ pub async fn ensure_ytdlp() -> anyhow::Result<PathBuf> {
 }
 
 pub async fn update_ytdlp() -> anyhow::Result<PathBuf> {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let channel = match ytdlp_channel() {
+            YtdlpChannel::Stable => "stable",
+            YtdlpChannel::Nightly => "nightly",
+        };
+        runner.update_tool("yt-dlp", Some(channel)).await?;
+        reset_ytdlp_cache();
+        crate::core::dependencies::clear_version_cache();
+        return Ok(PathBuf::from("yt-dlp"));
+    }
     #[cfg(not(feature = "desktop"))]
     return Err(anyhow!(
-        "yt-dlp is managed by the mobile runtime and updated internally"
+        "yt-dlp mobile runner is not registered and cannot update"
     ));
     #[cfg(feature = "desktop")]
     {
@@ -1973,6 +2004,7 @@ pub async fn update_ytdlp() -> anyhow::Result<PathBuf> {
         }
         let path = download_ytdlp_binary().await?;
         reset_ytdlp_cache();
+        crate::core::dependencies::clear_version_cache();
         Ok(path)
     }
 }
@@ -2244,6 +2276,18 @@ async fn check_ytdlp_freshness(path: &Path) {
 
 async fn find_ffmpeg_location() -> Option<String> {
     let _timer_start = std::time::Instant::now();
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let result = runner
+            .is_available("ffmpeg")
+            .await
+            .then(|| "ffmpeg".to_string());
+        tracing::debug!(
+            "[perf] find_ffmpeg_location (runner) took {:?}",
+            _timer_start.elapsed()
+        );
+        return result;
+    }
+
     let result = if let Some(path) = crate::core::dependencies::find_tool("ffmpeg").await {
         if let Some(dir) = path
             .parent()
@@ -2273,22 +2317,22 @@ async fn find_ffmpeg_location() -> Option<String> {
 
 async fn find_ffmpeg_location_cached() -> Option<String> {
     if let Ok(cache) = FFMPEG_LOCATION_CACHE.read() {
-        if let Some(ref cached) = *cache {
-            if let Some(ref dir) = cached {
-                let check_path =
-                    std::path::Path::new(dir).join(crate::core::dependencies::bin_name("ffmpeg"));
-                if check_path.exists() {
-                    return cached.clone();
-                }
-                tracing::warn!("[ffmpeg] cached location no longer valid: {}", dir);
-            } else {
-                return None;
+        if let Some(Some(ref dir)) = *cache {
+            let has_runner = crate::core::external_runner::external_runner().is_some();
+            let is_runner = has_runner && dir == "ffmpeg";
+            let check_path =
+                std::path::Path::new(dir).join(crate::core::dependencies::bin_name("ffmpeg"));
+            if is_runner || check_path.exists() {
+                return Some(dir.clone());
             }
+            tracing::warn!("[ffmpeg] cached location no longer valid: {}", dir);
         }
     }
     let result = find_ffmpeg_location().await;
-    if let Ok(mut cache) = FFMPEG_LOCATION_CACHE.write() {
-        *cache = Some(result.clone());
+    if let Some(ref found) = result {
+        if let Ok(mut cache) = FFMPEG_LOCATION_CACHE.write() {
+            *cache = Some(Some(found.clone()));
+        }
     }
     result
 }
@@ -2505,13 +2549,13 @@ fn extract_error_message(stderr: &str) -> String {
     stderr.trim().to_string()
 }
 
-struct CapturedYtdlpOutput {
-    success: bool,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub struct CapturedYtdlpOutput {
+    pub success: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
-async fn run_ytdlp_captured(
+pub async fn run_ytdlp_captured(
     ytdlp: &Path,
     args: &[String],
     timeout_secs: u64,
@@ -4511,7 +4555,15 @@ async fn run_ytdlp_streaming_attempt(
         release_boot_slot(&boot_slot);
 
         if cancel_token.is_cancelled() {
-            cleanup_part_files(output_dir).await;
+            let paused = registered_download_id
+                .map(take_external_download_paused)
+                .unwrap_or(false);
+            if !paused {
+                cleanup_part_files(output_dir).await;
+            }
+            if paused {
+                anyhow::bail!("Download paused");
+            }
             anyhow::bail!("Download cancelled");
         }
 
@@ -4672,6 +4724,7 @@ async fn convert_vtt_sidecars_to_srt(video_path: &Path) {
         Ok(e) => e,
         Err(_) => return,
     };
+    let ffmpeg_tool = ffmpeg.to_string_lossy().to_string();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if !name.starts_with(&stem) || !name.to_lowercase().ends_with(".vtt") {
@@ -4682,15 +4735,15 @@ async fn convert_vtt_sidecars_to_srt(video_path: &Path) {
         if srt_path.exists() {
             continue;
         }
-        let result = crate::core::process::command(&ffmpeg)
-            .arg("-y")
-            .arg("-i")
-            .arg(&vtt_path)
-            .arg(&srt_path)
-            .output()
-            .await;
+        let args = vec![
+            "-y".to_string(),
+            "-i".to_string(),
+            vtt_path.to_string_lossy().to_string(),
+            srt_path.to_string_lossy().to_string(),
+        ];
+        let result = crate::core::ffmpeg::run_tool_captured(&ffmpeg_tool, &args).await;
         match result {
-            Ok(out) if out.status.success() => {
+            Ok((true, _, _)) => {
                 tracing::info!(
                     "[yt-dlp] converted subtitle sidecar {} to srt (vtt kept)",
                     name
@@ -6530,6 +6583,10 @@ ERROR: [youtube] abc123: Requested format is not available";
             Some("node:C:\\node.exe".to_string())
         );
         reset_js_runtime_cache();
+
+        mark_external_download_paused(987_654);
+        assert!(take_external_download_paused(987_654));
+        assert!(!take_external_download_paused(987_654));
     }
 }
 

@@ -5,7 +5,7 @@ use tauri::{plugin::PluginApi, AppHandle, Runtime};
 
 use crate::models::{
     AuthWebViewRequest, AuthWebViewResult, InstallApkResult, MediaStoreExportResult,
-    RuntimeCapabilities,
+    RuntimeCapabilities, UpdateYtdlpResult,
 };
 use libreget_core::core::external_runner::LineCallback;
 
@@ -91,6 +91,10 @@ impl<R: Runtime> LibreGetAndroid<R> {
 
     pub async fn install_apk(&self, _apk_path: &str) -> Result<InstallApkResult, String> {
         Err("Android APK installer is only available on Android".to_string())
+    }
+
+    pub async fn update_ytdlp(&self, _channel: Option<&str>) -> Result<UpdateYtdlpResult, String> {
+        Err("Android yt-dlp updater is only available on Android".to_string())
     }
 
     pub async fn activate_share_handler<F>(&self, _on_share: F)

@@ -52,6 +52,9 @@ pub struct AndroidRuntimeStatus {
     pub ytdlp_ready: bool,
     pub ffmpeg_ready: bool,
     pub ffprobe_ready: bool,
+    pub quickjs_ready: bool,
+    pub ytdlp_error: Option<String>,
+    pub ffmpeg_error: Option<String>,
     pub registered_platforms: Vec<String>,
     pub embedded_plugins: Vec<String>,
 }
@@ -86,6 +89,9 @@ async fn android_runtime_status(
         ytdlp_ready: caps.ytdlp_ready,
         ffmpeg_ready: caps.ffmpeg_ready,
         ffprobe_ready: caps.ffprobe_ready,
+        quickjs_ready: caps.quickjs_ready,
+        ytdlp_error: caps.ytdlp_error,
+        ffmpeg_error: caps.ffmpeg_error,
         registered_platforms,
         embedded_plugins,
     })
@@ -141,6 +147,9 @@ fn build_mobile_registry(
     registry.register(Arc::new(libreget_core::platforms::GdocsDownloader::new()));
     registry.register(Arc::new(
         libreget_core::platforms::DirectFileDownloader::new(),
+    ));
+    registry.register(Arc::new(
+        libreget_core::platforms::GenericYtdlpDownloader::new(),
     ));
     registry
 }
@@ -391,4 +400,23 @@ fn handle_mobile_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             updater::install_android_update,
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    #[test]
+    fn mobile_registry_falls_back_to_generic_ytdlp_downloader() {
+        let torrent_session = Arc::new(Mutex::new(None));
+        let registry = super::build_mobile_registry(torrent_session);
+
+        let yt_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        assert!(registry.find_platform(yt_url).is_some());
+        let generic = registry
+            .find_platform("https://www.twitch.tv/videos/123456789")
+            .expect("generic yt-dlp fallback must handle non-explicit video sites");
+        assert_eq!(generic.name(), "generic");
+    }
 }

@@ -87,17 +87,29 @@ class InstallApkArgs {
     var apkPath: String = ""
 }
 
+@InvokeArg
+class UpdateYtdlpArgs {
+    var channel: String? = null
+}
+
 @TauriPlugin
 class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var eventChannel: Channel? = null
+    @Volatile
+    private var lastRuntimeCaps: BridgeCapabilities? = null
     private val pendingShareUrls = ConcurrentLinkedQueue<String>()
 
     override fun load(webView: WebView) {
         super.load(webView)
         scope.launch {
-            ProcessRunner.ensureInitialized(activity.applicationContext)
+            val appCtx = activity.applicationContext
+            val caps = ProcessRunner.capabilities(appCtx)
+            lastRuntimeCaps = caps
+            eventChannel?.let { ch ->
+                ch.send(buildCapabilitiesJson(appCtx, caps, typeTag = "runtimeInitialized"))
+            }
         }
         captureShareIntent(activity.intent, consumeExtra = true)
     }
@@ -111,6 +123,9 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     fun setEventHandler(invoke: Invoke) {
         val args = invoke.parseArgs(SetEventHandlerArgs::class.java)
         eventChannel = args.handler
+        lastRuntimeCaps?.let { caps ->
+            args.handler.send(buildCapabilitiesJson(activity.applicationContext, caps, typeTag = "runtimeInitialized"))
+        }
         invoke.resolve()
     }
 
@@ -127,25 +142,62 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(ret)
     }
 
+    private fun buildCapabilitiesJson(
+        appCtx: Context,
+        caps: BridgeCapabilities,
+        typeTag: String? = null,
+    ): JSObject {
+        val supportedAbisArr = JSArray().apply {
+            for (abi in Build.SUPPORTED_ABIS) {
+                put(abi)
+            }
+        }
+        return JSObject().apply {
+            if (typeTag != null) {
+                put("type", typeTag)
+            }
+            put("ytdlpReady", caps.ytdlpReady)
+            put("ffmpegReady", caps.ffmpegReady)
+            put("ffprobeReady", caps.ffprobeReady)
+            put("quickjsReady", caps.quickjsReady)
+            put("extractNativeLibs", caps.extractNativeLibs)
+            put("apiLevel", caps.apiLevel)
+            put("primaryAbi", Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
+            put("supportedAbis", supportedAbisArr)
+            put("isPlayStoreInstall", isPlayStoreInstall(appCtx))
+            if (caps.ytdlpError != null) put("ytdlpError", caps.ytdlpError)
+            if (caps.ffmpegError != null) put("ffmpegError", caps.ffmpegError)
+            if (caps.ytdlpVersion != null) put("ytdlpVersion", caps.ytdlpVersion)
+            if (caps.ffmpegVersion != null) put("ffmpegVersion", caps.ffmpegVersion)
+        }
+    }
+
     @Command
     fun getRuntimeCapabilities(invoke: Invoke) {
         scope.launch {
             val appCtx = activity.applicationContext
             val caps = ProcessRunner.capabilities(appCtx)
-            val supportedAbisArr = JSArray().apply {
-                for (abi in Build.SUPPORTED_ABIS) {
-                    put(abi)
-                }
+            lastRuntimeCaps = caps
+            invoke.resolve(buildCapabilitiesJson(appCtx, caps))
+        }
+    }
+
+    @Command
+    fun updateYtdlp(invoke: Invoke) {
+        val args = invoke.parseArgs(UpdateYtdlpArgs::class.java)
+        scope.launch {
+            val appCtx = activity.applicationContext
+            val res = ProcessRunner.updateYtdlp(appCtx, args.channel)
+            val caps = ProcessRunner.capabilities(appCtx)
+            lastRuntimeCaps = caps
+            eventChannel?.let { ch ->
+                ch.send(buildCapabilitiesJson(appCtx, caps, typeTag = "runtimeInitialized"))
             }
             val ret = JSObject().apply {
-                put("ytdlpReady", caps.ytdlpReady)
-                put("ffmpegReady", caps.ffmpegReady)
-                put("ffprobeReady", caps.ffprobeReady)
-                put("extractNativeLibs", caps.extractNativeLibs)
-                put("apiLevel", caps.apiLevel)
-                put("primaryAbi", Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
-                put("supportedAbis", supportedAbisArr)
-                put("isPlayStoreInstall", isPlayStoreInstall(appCtx))
+                put("status", res.status)
+                put("updated", res.updated)
+                if (res.version != null) put("version", res.version)
+                if (res.error != null) put("error", res.error)
             }
             invoke.resolve(ret)
         }
@@ -436,24 +488,6 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    private fun extractUrl(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.startsWith("magnet:") || trimmed.startsWith("p2p:")) {
-            return trimmed
-        }
-        val trimChars = charArrayOf('<', '>', '"', '\'', '(', ')', ',', ';')
-        for (token in trimmed.split(Regex("\\s+"))) {
-            val candidate = token.trim(*trimChars)
-            if (
-                candidate.startsWith("https://") ||
-                candidate.startsWith("http://") ||
-                candidate.startsWith("libreget://") ||
-                candidate.startsWith("magnet:")
-            ) {
-                return candidate
-            }
-        }
-        return null
-    }
+    private fun extractUrl(raw: String?): String? =
+        ProcessCommandUtils.extractUrlFromShareText(raw)
 }

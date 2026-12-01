@@ -74,7 +74,7 @@
   $effect(() => {
     const dep = name;
     untrack(() => {
-      if (!dep) return;
+      if (!dep || android) return;
       void loadVariants();
       void loadInstallDir();
       void loadArchived();
@@ -231,11 +231,25 @@
         <span class="deps-source deps-source-managed">{$t("settings.dependencies.source_managed")}</span>
       {:else if source === "flatpak"}
         <span class="deps-source deps-source-flatpak">Flatpak</span>
+      {:else if source === "bundled"}
+        <span class="deps-source deps-source-bundled">Bundled</span>
       {/if}
     </div>
   </td>
   <td class="deps-cell-action">
-    {#if !android}
+    {#if android}
+      {#if name === "yt-dlp"}
+        <div class="deps-actions">
+          {#if busy}
+            <span class="dep-spinner" aria-hidden="true"></span>
+          {:else}
+            <button class="button dep-btn" onclick={handleInstall}>
+              {installed ? $t("settings.dependencies.update") : $t("settings.dependencies.install")}
+            </button>
+          {/if}
+        </div>
+      {/if}
+    {:else}
     <div class="deps-actions">
       {#if variants.length > 0}
         <select
@@ -398,6 +412,10 @@
   .deps-source-flatpak {
     background: color-mix(in srgb, var(--warning) 15%, transparent);
     color: var(--warning);
+  }
+  .deps-source-bundled {
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+    color: var(--accent);
   }
   .deps-actions {
     display: flex;

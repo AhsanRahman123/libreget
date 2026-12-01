@@ -7,7 +7,7 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{
     plugin::{PluginApi, PluginHandle},
-    AppHandle, Runtime,
+    AppHandle, Emitter, Runtime,
 };
 
 use crate::models::{
@@ -15,7 +15,7 @@ use crate::models::{
     ExecuteProcessArgs, ExecuteProcessResult, ForegroundServiceArgs, InstallApkArgs,
     InstallApkResult, MediaStoreExportArgs, MediaStoreExportResult, PendingSharesResult,
     RuntimeCapabilities, ToolAvailabilityResult, ToolQueryArgs, ToolVersionResult, UdemyApiGetArgs,
-    UdemyApiGetResult,
+    UdemyApiGetResult, UpdateYtdlpArgs, UpdateYtdlpResult,
 };
 use libreget_core::core::external_runner::LineCallback;
 
@@ -103,7 +103,7 @@ pub struct LibreGetAndroid<R: Runtime> {
 }
 
 pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
-    _app: &AppHandle<R>,
+    app: &AppHandle<R>,
     api: PluginApi<R, C>,
 ) -> anyhow::Result<LibreGetAndroid<R>> {
     let handle = api
@@ -112,6 +112,7 @@ pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
 
     let share_state = Arc::new(Mutex::new(ShareState::default()));
     let share_state_cb = Arc::clone(&share_state);
+    let event_app = app.clone();
 
     let channel = Channel::new(move |event| {
         if let InvokeResponseBody::Json(payload) = event {
@@ -139,6 +140,15 @@ pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
                 }
                 Ok(BridgeChannelEvent::Share { url }) => {
                     dispatch_or_buffer_share(&share_state_cb, url);
+                }
+                Ok(BridgeChannelEvent::RuntimeInitialized(caps)) => {
+                    update_capability_cache(&caps);
+                    libreget_core::core::ytdlp::reset_ytdlp_cache();
+                    libreget_core::core::ytdlp::reset_ffmpeg_location_cache();
+                    libreget_core::core::ytdlp::reset_js_runtime_cache();
+                    libreget_core::core::ffmpeg::reset_ffmpeg_available_cache();
+                    libreget_core::core::dependencies::clear_version_cache();
+                    let _ = event_app.emit("deps-status-changed", caps);
                 }
                 Err(err) => {
                     tracing::debug!("Ignoring unrecognized Android bridge event: {}", err);
@@ -384,6 +394,18 @@ impl<R: Runtime> LibreGetAndroid<R> {
                 "installApk",
                 InstallApkArgs {
                     apk_path: apk_path.to_string(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn update_ytdlp(&self, channel: Option<&str>) -> Result<UpdateYtdlpResult, String> {
+        self.handle
+            .run_mobile_plugin_async::<UpdateYtdlpResult>(
+                "updateYtdlp",
+                UpdateYtdlpArgs {
+                    channel: channel.map(str::to_string),
                 },
             )
             .await

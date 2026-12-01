@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
   import { isAndroid } from "$lib/platform";
   import { t, locale, loadTranslations } from "$lib/i18n";
@@ -84,8 +85,26 @@
 
   $effect(() => {
     if (settings) {
-      loadDeps();
+      void loadDeps();
     }
+  });
+
+  $effect(() => {
+    if (!android || typeof window === "undefined") return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listen("deps-status-changed", () => {
+      if (active) void loadDeps();
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
   });
 
   async function handleUpdate() {

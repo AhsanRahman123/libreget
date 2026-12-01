@@ -773,19 +773,20 @@ async fn run_livechat_fetch(
     out_template: &std::path::Path,
     tmp: &std::path::Path,
 ) -> Result<LiveChatResult, String> {
-    let output = libreget_core::core::ytdlp::ytdlp_command(ytdlp_path)
-        .arg("--skip-download")
-        .arg("--write-subs")
-        .arg("--sub-langs")
-        .arg("live_chat")
-        .arg("--no-warnings")
-        .arg("-o")
-        .arg(out_template)
-        .arg(url)
-        .output()
+    let args = vec![
+        "--skip-download".to_string(),
+        "--write-subs".to_string(),
+        "--sub-langs".to_string(),
+        "live_chat".to_string(),
+        "--no-warnings".to_string(),
+        "-o".to_string(),
+        out_template.to_string_lossy().to_string(),
+        url.to_string(),
+    ];
+    let output = ytdlp::run_ytdlp_captured(ytdlp_path, &args, 60, "yt-dlp live chat timed out")
         .await
         .map_err(|e| e.to_string())?;
-    if !output.status.success() {
+    if !output.success {
         let err = String::from_utf8_lossy(&output.stderr);
         let line = err
             .lines()

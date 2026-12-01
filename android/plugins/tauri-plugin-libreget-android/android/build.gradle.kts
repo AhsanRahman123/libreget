@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.openselena.libreget.androidbridge"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 24
@@ -36,4 +36,5 @@ dependencies {
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     implementation(project(":tauri-android"))
+    testImplementation("junit:junit:4.13.2")
 }

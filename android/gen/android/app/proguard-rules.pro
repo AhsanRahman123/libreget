@@ -17,6 +17,14 @@
 -keep class com.openselena.libreget.** { *; }
 -keep class app.tauri.** { *; }
 -keep class com.yausername.** { *; }
+-keep class io.github.junkfood02.** { *; }
+-keep class org.apache.commons.compress.** { *; }
+-keep class org.tukaani.xz.** { *; }
+-dontwarn org.apache.commons.compress.**
+-dontwarn org.tukaani.xz.**
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
 -keep @app.tauri.annotation.TauriPlugin class * { *; }
 -keep @app.tauri.annotation.InvokeArg class * { *; }
 

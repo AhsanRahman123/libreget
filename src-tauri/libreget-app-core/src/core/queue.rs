@@ -755,50 +755,82 @@ impl DownloadQueue {
         }
     }
 
-    pub fn pause(&mut self, id: u64) -> bool {
-        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            if item.status == QueueStatus::Active {
-                if item.platform != "magnet"
-                    && !libreget_core::core::ytdlp::pause_download_process(id)
-                {
-                    return false;
-                }
-                item.status = QueueStatus::Paused;
-                item.speed_bytes_per_sec = 0.0;
-                item.eta_seconds = None;
-                return true;
+    fn pause_item_at(
+        item: &mut QueueItem,
+        has_external_runner: bool,
+        suspend_native_process: impl FnOnce(u64) -> bool,
+    ) -> bool {
+        if item.status != QueueStatus::Active {
+            return false;
+        }
+        if item.platform != "magnet" && !suspend_native_process(item.id) {
+            if !has_external_runner {
+                return false;
             }
+            libreget_core::core::ytdlp::mark_external_download_paused(item.id);
+            item.cancel_token.cancel();
+        }
+        item.status = QueueStatus::Paused;
+        item.speed_bytes_per_sec = 0.0;
+        item.eta_seconds = None;
+        true
+    }
+
+    fn resume_item_at(
+        item: &mut QueueItem,
+        has_external_runner: bool,
+        resume_native_process: impl FnOnce(u64) -> bool,
+    ) -> bool {
+        if item.status != QueueStatus::Paused {
+            return false;
+        }
+        if item.platform != "magnet" && !resume_native_process(item.id) {
+            let was_external_pause =
+                libreget_core::core::ytdlp::clear_external_download_paused(item.id);
+            if !has_external_runner && !was_external_pause {
+                return false;
+            }
+            item.cancel_token = CancellationToken::new();
+            item.status = QueueStatus::Queued;
+            return true;
+        }
+        item.status = QueueStatus::Active;
+        true
+    }
+
+    pub fn pause(&mut self, id: u64) -> bool {
+        let has_external = libreget_core::core::external_runner::external_runner().is_some();
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            return Self::pause_item_at(
+                item,
+                has_external,
+                libreget_core::core::ytdlp::pause_download_process,
+            );
         }
         false
     }
 
     pub fn resume(&mut self, id: u64) -> bool {
+        let has_external = libreget_core::core::external_runner::external_runner().is_some();
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            if item.status == QueueStatus::Paused {
-                if item.platform != "magnet"
-                    && !libreget_core::core::ytdlp::resume_download_process(id)
-                {
-                    return false;
-                }
-                item.status = QueueStatus::Active;
-                return true;
-            }
+            return Self::resume_item_at(
+                item,
+                has_external,
+                libreget_core::core::ytdlp::resume_download_process,
+            );
         }
         false
     }
 
     pub fn pause_all(&mut self) -> Vec<(u64, Option<usize>)> {
+        let has_external = libreget_core::core::external_runner::external_runner().is_some();
         let mut paused = Vec::new();
         for item in self.items.iter_mut() {
-            if item.status == QueueStatus::Active {
-                if item.platform != "magnet"
-                    && !libreget_core::core::ytdlp::pause_download_process(item.id)
-                {
-                    continue;
-                }
-                item.status = QueueStatus::Paused;
-                item.speed_bytes_per_sec = 0.0;
-                item.eta_seconds = None;
+            if Self::pause_item_at(
+                item,
+                has_external,
+                libreget_core::core::ytdlp::pause_download_process,
+            ) {
                 paused.push((item.id, item.torrent_id));
             }
         }
@@ -806,16 +838,15 @@ impl DownloadQueue {
     }
 
     pub fn resume_all(&mut self) -> Vec<(u64, Option<usize>)> {
+        let has_external = libreget_core::core::external_runner::external_runner().is_some();
         let mut resumed = Vec::new();
         for item in self.items.iter_mut() {
-            if item.status == QueueStatus::Paused {
-                let tid = item.torrent_id;
-                if item.platform != "magnet"
-                    && !libreget_core::core::ytdlp::resume_download_process(item.id)
-                {
-                    continue;
-                }
-                item.status = QueueStatus::Active;
+            let tid = item.torrent_id;
+            if Self::resume_item_at(
+                item,
+                has_external,
+                libreget_core::core::ytdlp::resume_download_process,
+            ) {
                 resumed.push((item.id, tid));
             }
         }
@@ -2500,5 +2531,48 @@ mod id_tests {
         let b = q.next_available_id(1_700_000_005_000);
         assert_eq!(a, 1_700_000_000_000);
         assert_eq!(b, 1_700_000_005_000);
+    }
+
+    #[test]
+    fn external_runner_pause_and_resume_requeues_with_fresh_token() {
+        let mut q = DownloadQueue::new(2);
+        let id = 9_999_001;
+        q.enqueue(
+            id,
+            "https://example.com/video.mp4".to_string(),
+            "youtube".to_string(),
+            "Sample Video".to_string(),
+            "/tmp".to_string(),
+            Some("video".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            std::sync::Arc::new(libreget_core::platforms::GenericYtdlpDownloader::new()),
+            Some(std::path::PathBuf::from("yt-dlp")),
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        q.items[0].status = super::QueueStatus::Active;
+        let ok_pause = DownloadQueue::pause_item_at(&mut q.items[0], true, |_| false);
+        assert!(ok_pause);
+        assert_eq!(q.items[0].status, super::QueueStatus::Paused);
+        assert!(q.items[0].cancel_token.is_cancelled());
+        assert!(libreget_core::core::ytdlp::take_external_download_paused(id));
+
+        libreget_core::core::ytdlp::mark_external_download_paused(id);
+        let ok_resume = DownloadQueue::resume_item_at(&mut q.items[0], true, |_| false);
+        assert!(ok_resume);
+        assert_eq!(q.items[0].status, super::QueueStatus::Queued);
+        assert!(!q.items[0].cancel_token.is_cancelled());
     }
 }

@@ -6,6 +6,8 @@ pub struct RuntimeCapabilities {
     pub ytdlp_ready: bool,
     pub ffmpeg_ready: bool,
     pub ffprobe_ready: bool,
+    #[serde(default)]
+    pub quickjs_ready: bool,
     pub extract_native_libs: bool,
     pub api_level: u32,
     #[serde(default)]
@@ -14,6 +16,33 @@ pub struct RuntimeCapabilities {
     pub supported_abis: Vec<String>,
     #[serde(default)]
     pub is_play_store_install: bool,
+    #[serde(default)]
+    pub ytdlp_error: Option<String>,
+    #[serde(default)]
+    pub ffmpeg_error: Option<String>,
+    #[serde(default)]
+    pub ytdlp_version: Option<String>,
+    #[serde(default)]
+    pub ffmpeg_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateYtdlpArgs {
+    pub channel: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateYtdlpResult {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub updated: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -168,4 +197,38 @@ pub enum BridgeChannelEvent {
     },
     #[serde(rename_all = "camelCase")]
     Share { url: String },
+    #[serde(rename_all = "camelCase")]
+    RuntimeInitialized(RuntimeCapabilities),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BridgeChannelEvent;
+
+    #[test]
+    fn parses_runtime_initialized_event_payload() {
+        let json = r#"{
+            "type": "runtimeInitialized",
+            "ytdlpReady": true,
+            "ffmpegReady": true,
+            "ffprobeReady": true,
+            "quickjsReady": true,
+            "extractNativeLibs": true,
+            "apiLevel": 35,
+            "primaryAbi": "arm64-v8a",
+            "supportedAbis": ["arm64-v8a"],
+            "isPlayStoreInstall": false,
+            "ytdlpVersion": "2026.03.17"
+        }"#;
+        let parsed: BridgeChannelEvent = serde_json::from_str(json).expect("valid payload");
+        match parsed {
+            BridgeChannelEvent::RuntimeInitialized(caps) => {
+                assert!(caps.ytdlp_ready);
+                assert!(caps.ffmpeg_ready);
+                assert!(caps.quickjs_ready);
+                assert_eq!(caps.ytdlp_version.as_deref(), Some("2026.03.17"));
+            }
+            _ => panic!("expected RuntimeInitialized variant"),
+        }
+    }
 }

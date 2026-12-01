@@ -25,6 +25,14 @@ pub trait ExternalRunner: Send + Sync {
         None
     }
 
+    async fn update_tool(
+        &self,
+        _tool: &str,
+        _channel: Option<&str>,
+    ) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+
     async fn run(
         &self,
         tool: &str,

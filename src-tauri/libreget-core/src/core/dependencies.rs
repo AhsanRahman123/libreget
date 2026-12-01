@@ -313,6 +313,12 @@ fn version_cache() -> &'static std::sync::Mutex<std::collections::HashMap<Versio
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+pub fn clear_version_cache() {
+    if let Ok(mut cache) = version_cache().lock() {
+        cache.clear();
+    }
+}
+
 fn parse_tool_version_output(tool: &str, stdout: &str) -> Option<String> {
     let first_line = stdout.lines().next().unwrap_or("");
     if tool == "ffmpeg" || tool == "ffprobe" || tool == "aria2c" {
