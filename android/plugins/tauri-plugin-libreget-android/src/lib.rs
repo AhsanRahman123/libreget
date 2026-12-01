@@ -23,7 +23,7 @@ pub use desktop::LibreGetAndroid;
 #[cfg(target_os = "android")]
 pub use mobile::LibreGetAndroid;
 
-use libreget_app_core::core::queue::{QueueItemInfo, QueueObserver};
+use libreget_app_core::core::queue::{QueueItemInfo, QueueObserver, QueueStatus};
 use libreget_core::core::external_runner::{ExternalRunner, LineCallback, RunnerOutput};
 use libreget_plugin_courses::auth_bridge::AuthWebviewProvider;
 pub use models::{
