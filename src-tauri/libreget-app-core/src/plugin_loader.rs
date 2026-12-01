@@ -95,7 +95,12 @@ impl PluginManager {
                         self.load_errors.remove(&entry.id);
                     }
                     Err(e) => {
-                        tracing::warn!("Plugin {} not loaded ({}): {}", entry.id, e.kind, e.message);
+                        tracing::warn!(
+                            "Plugin {} not loaded ({}): {}",
+                            entry.id,
+                            e.kind,
+                            e.message
+                        );
                         self.load_errors.insert(entry.id.clone(), e);
                     }
                 }
