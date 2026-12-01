@@ -12,9 +12,10 @@ use tauri::{
 
 use crate::models::{
     AuthWebViewRequest, AuthWebViewResult, BridgeChannelEvent, CancelProcessArgs,
-    ExecuteProcessArgs, ExecuteProcessResult, ForegroundServiceArgs, MediaStoreExportArgs,
-    MediaStoreExportResult, PendingSharesResult, RuntimeCapabilities, ToolAvailabilityResult,
-    ToolQueryArgs, ToolVersionResult, UdemyApiGetArgs, UdemyApiGetResult,
+    ExecuteProcessArgs, ExecuteProcessResult, ForegroundServiceArgs, InstallApkArgs,
+    InstallApkResult, MediaStoreExportArgs, MediaStoreExportResult, PendingSharesResult,
+    RuntimeCapabilities, ToolAvailabilityResult, ToolQueryArgs, ToolVersionResult, UdemyApiGetArgs,
+    UdemyApiGetResult,
 };
 use libreget_core::core::external_runner::LineCallback;
 
@@ -375,6 +376,18 @@ impl<R: Runtime> LibreGetAndroid<R> {
             .await
             .map_err(|e| anyhow!("Android Udemy WebView API failed: {}", e))?;
         Ok(res.body)
+    }
+
+    pub async fn install_apk(&self, apk_path: &str) -> Result<InstallApkResult, String> {
+        self.handle
+            .run_mobile_plugin_async::<InstallApkResult>(
+                "installApk",
+                InstallApkArgs {
+                    apk_path: apk_path.to_string(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
     }
 
     pub async fn activate_share_handler<F>(&self, on_share: F)

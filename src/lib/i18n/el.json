@@ -3830,6 +3830,7 @@
     "update_available": "Η έκδοση {{version}} του LibreGet είναι διαθέσιμη",
     "update_button": "ενημέρωση τώρα",
     "update_downloading": "μεταφόρτωση ενημέρωσης...",
+    "update_install_permission": "Επιτρέψτε την εγκατάσταση εφαρμογών από αυτήν την πηγή και πατήστε ξανά Ενημέρωση.",
     "telegram": {
       "concurrent_downloads": "Ταυτόχρονες λήψεις",
       "concurrent_downloads_desc": "Μέγιστες ταυτόχρονες λήψεις αρχείων",

@@ -26,6 +26,7 @@
     getIsUpdating,
     performUpdate,
   } from "$lib/stores/update-store.svelte";
+  import { getUpdateErrorMessage } from "$lib/updater";
   import { startClipboardMonitor, stopClipboardMonitor, onClipboardUrl } from "$lib/stores/clipboard-monitor";
   import { readText } from "@tauri-apps/plugin-clipboard-manager";
   import { initChangelog } from "$lib/stores/changelog-store.svelte";
@@ -116,6 +117,15 @@
         buildCommandPaletteItems();
       })
       .catch(() => {});
+  }
+
+  async function handleUpdate() {
+    try {
+      await performUpdate();
+    } catch (e) {
+      const { level, message } = getUpdateErrorMessage(e, (k) => $t(k) as string);
+      showToast(level, message);
+    }
   }
 
   onMount(() => {
@@ -408,7 +418,7 @@
           <button
             type="button"
             class="global-update-btn"
-            onclick={performUpdate}
+            onclick={handleUpdate}
             disabled={isUpdating}
           >
             {#if isUpdating}

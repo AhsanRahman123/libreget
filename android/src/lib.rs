@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod updater;
+
 use libreget_app_core::plugin_host::PluginHostImpl;
 use libreget_app_core::plugin_loader::PluginManager;
 use libreget_app_core::AppState;
@@ -79,7 +81,7 @@ async fn android_runtime_status(
     Ok(AndroidRuntimeStatus {
         platform: "android",
         version: env!("CARGO_PKG_VERSION"),
-        phase: 4,
+        phase: 6,
         paths_initialized: libreget_core::fs_paths::has_custom_paths(),
         ytdlp_ready: caps.ytdlp_ready,
         ffmpeg_ready: caps.ffmpeg_ready,
@@ -385,6 +387,8 @@ fn handle_mobile_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             android_runtime_status,
             invoke_embedded_plugin,
             open_auth_webview,
+            updater::check_android_update,
+            updater::install_android_update,
         ],
     )
 }

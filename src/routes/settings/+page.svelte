@@ -7,6 +7,7 @@
   import { syncTrayLabels } from "$lib/tray-labels";
   import { getSettings, updateSettings, resetSettings } from "$lib/stores/settings-store.svelte";
   import { getUpdateInfo, getIsUpdating, performUpdate } from "$lib/stores/update-store.svelte";
+  import { getUpdateErrorMessage } from "$lib/updater";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { refreshYtdlpStatus } from "$lib/stores/dependency-store.svelte";
   import { isDebugEnabled, setDebugEnabled, setDebugPanelOpen } from "$lib/stores/debug-store.svelte";
@@ -88,7 +89,12 @@
   });
 
   async function handleUpdate() {
-    await performUpdate();
+    try {
+      await performUpdate();
+    } catch (e) {
+      const { level, message } = getUpdateErrorMessage(e, (k) => $t(k) as string);
+      showToast(level, message);
+    }
   }
 
   async function changeTheme(value: string) {

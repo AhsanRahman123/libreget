@@ -413,3 +413,133 @@ jobs:
           gh release upload "$TAG" latest.json --repo "$REPO" --clobber
 
           rm -rf "$TMPDIR"
+
+  android-release:
+    needs: publish-tauri
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check Android signing secrets
+        id: check_signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Android signing secrets not configured; skipping Android release build."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.check_signing.outputs.enabled == 'true'
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.check_signing.outputs.enabled == 'true'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.check_signing.outputs.enabled == 'true'
+        with:
+          node-version: lts/*
+          cache: 'pnpm'
+
+      - name: Setup JDK 17
+        if: steps.check_signing.outputs.enabled == 'true'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        if: steps.check_signing.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Install Rust 1.97.0 + Android targets
+        if: steps.check_signing.outputs.enabled == 'true'
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.97.0
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Rust cache (android)
+        if: steps.check_signing.outputs.enabled == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: './android'
+          key: android
+
+      - name: Gradle cache
+        if: steps.check_signing.outputs.enabled == 'true'
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+
+      - name: Install frontend dependencies & build frontend
+        if: steps.check_signing.outputs.enabled == 'true'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build, sign & upload Android release APKs and AAB
+        if: steps.check_signing.outputs.enabled == 'true'
+        working-directory: android
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="${RUNNER_TEMP}/libreget-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+          export ANDROID_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+
+          ../node_modules/.bin/tauri android build --apk --split-per-abi --target aarch64 armv7
+          ../node_modules/.bin/tauri android build --apk --target aarch64 armv7
+          ../node_modules/.bin/tauri android build --aab --target aarch64 armv7
+
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#v}"
+
+          ARM64_APK="$(find gen/android/app/build/outputs/apk/arm64/release -maxdepth 1 -name '*.apk' | head -n 1)"
+          ARMV7_APK="$(find gen/android/app/build/outputs/apk/arm/release -maxdepth 1 -name '*.apk' | head -n 1)"
+          UNIVERSAL_APK="$(find gen/android/app/build/outputs/apk/universal/release -maxdepth 1 -name '*.apk' | head -n 1)"
+          AAB_FILE="$(find gen/android/app/build/outputs/bundle -name '*.aab' | head -n 1)"
+
+          test -n "$ARM64_APK" && test -f "$ARM64_APK"
+          test -n "$ARMV7_APK" && test -f "$ARMV7_APK"
+          test -n "$UNIVERSAL_APK" && test -f "$UNIVERSAL_APK"
+          test -n "$AAB_FILE" && test -f "$AAB_FILE"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$ARM64_APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$ARMV7_APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$UNIVERSAL_APK"
+
+          cp "$ARM64_APK" "LibreGet_${VERSION}_android-arm64-v8a.apk"
+          cp "$ARMV7_APK" "LibreGet_${VERSION}_android-armeabi-v7a.apk"
+          cp "$UNIVERSAL_APK" "LibreGet_${VERSION}_android-universal.apk"
+          cp "$AAB_FILE" "LibreGet_${VERSION}_android.aab"
+
+          gh release upload "$TAG" \
+            "LibreGet_${VERSION}_android-arm64-v8a.apk" \
+            "LibreGet_${VERSION}_android-armeabi-v7a.apk" \
+            "LibreGet_${VERSION}_android-universal.apk" \
+            "LibreGet_${VERSION}_android.aab" \
+            --repo "${{ github.repository }}" --clobber
+
+          rm -f "$KEYSTORE_FILE"

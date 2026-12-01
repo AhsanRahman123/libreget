@@ -3830,6 +3830,7 @@
     "update_available": "LibreGet {{version}} が利用可能です",
     "update_button": "今すぐ更新",
     "update_downloading": "更新をダウンロード中...",
+    "update_install_permission": "この提供元からのアプリのインストールを許可してから、もう一度「更新」をタップしてください。",
     "telegram": {
       "concurrent_downloads": "同時ダウンロード数",
       "concurrent_downloads_desc": "ファイルの最大同時ダウンロード数",

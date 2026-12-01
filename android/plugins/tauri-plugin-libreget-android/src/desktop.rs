@@ -4,7 +4,8 @@ use anyhow::anyhow;
 use tauri::{plugin::PluginApi, AppHandle, Runtime};
 
 use crate::models::{
-    AuthWebViewRequest, AuthWebViewResult, MediaStoreExportResult, RuntimeCapabilities,
+    AuthWebViewRequest, AuthWebViewResult, InstallApkResult, MediaStoreExportResult,
+    RuntimeCapabilities,
 };
 use libreget_core::core::external_runner::LineCallback;
 
@@ -86,6 +87,10 @@ impl<R: Runtime> LibreGetAndroid<R> {
         Err(anyhow!(
             "Android udemy API webview is only available on Android"
         ))
+    }
+
+    pub async fn install_apk(&self, _apk_path: &str) -> Result<InstallApkResult, String> {
+        Err("Android APK installer is only available on Android".to_string())
     }
 
     pub async fn activate_share_handler<F>(&self, _on_share: F)

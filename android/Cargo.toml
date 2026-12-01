@@ -27,6 +27,8 @@ tauri-plugin-clipboard-manager = "2.5"
 tauri-plugin-deep-link = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "stream", "http2", "gzip", "brotli", "deflate", "rustls-tls", "socks"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 anyhow = "1"
@@ -44,3 +46,10 @@ tauri-plugin-libreget-android = { path = "plugins/tauri-plugin-libreget-android"
 
 [patch.crates-io]
 grammers-session = { path = "../src-tauri/plugins/grammers-session" }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+strip = true

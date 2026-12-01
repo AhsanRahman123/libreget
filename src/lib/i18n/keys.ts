@@ -1515,6 +1515,7 @@ export type TranslationKeys =
   | 'settings.update_available'
   | 'settings.update_button'
   | 'settings.update_downloading'
+  | 'settings.update_install_permission'
   | 'settings.ytdlp_flags.embed_subs'
   | 'settings.ytdlp_flags.force_ipv4'
   | 'settings.ytdlp_flags.geo_bypass'

@@ -8,6 +8,27 @@ pub struct RuntimeCapabilities {
     pub ffprobe_ready: bool,
     pub extract_native_libs: bool,
     pub api_level: u32,
+    #[serde(default)]
+    pub primary_abi: String,
+    #[serde(default)]
+    pub supported_abis: Vec<String>,
+    #[serde(default)]
+    pub is_play_store_install: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallApkArgs {
+    pub apk_path: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallApkResult {
+    #[serde(default)]
+    pub launched: bool,
+    #[serde(default)]
+    pub needs_install_permission: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

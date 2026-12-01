@@ -3830,6 +3830,7 @@
     "update_available": "LibreGet {{version}} ພ້ອມໃຫ້ອັບເດດແລ້ວ",
     "update_button": "ອັບເດດດຽວນີ້",
     "update_downloading": "ກຳລັງດາວໂຫຼດອັບເດດ...",
+    "update_install_permission": "ອະນຸຍາດການຕິດຕັ້ງແອັບຈາກແຫຼ່ງນີ້ ແລ້ວແຕະອັບເດດອີກຄັ້ງ.",
     "telegram": {
       "concurrent_downloads": "ການດາວໂຫຼດພ້ອມກັນ",
       "concurrent_downloads_desc": "ຈຳນວນໄຟລ໌ສູງສຸດທີ່ດາວໂຫຼດພ້ອມກັນ",

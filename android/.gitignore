@@ -2,8 +2,14 @@
 /gen/schemas
 /gen/android/.gradle/
 /gen/android/local.properties
+/gen/android/keystore.properties
+/keystore.properties
 /gen/android/build/
 /gen/android/app/build/
 /gen/android/app/src/main/jniLibs/
 /gen/android/app/src/main/assets/
 /gen/android/**/cxx/
+*.jks
+*.keystore
+*.p12
+*.pem

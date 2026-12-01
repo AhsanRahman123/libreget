@@ -1,9 +1,14 @@
 package com.openselena.libreget.androidbridge
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
+import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -13,6 +18,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +82,11 @@ class UdemyApiGetArgs {
     var url: String = ""
 }
 
+@InvokeArg
+class InstallApkArgs {
+    var apkPath: String = ""
+}
+
 @TauriPlugin
 class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -119,13 +130,22 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun getRuntimeCapabilities(invoke: Invoke) {
         scope.launch {
-            val caps = ProcessRunner.capabilities(activity.applicationContext)
+            val appCtx = activity.applicationContext
+            val caps = ProcessRunner.capabilities(appCtx)
+            val supportedAbisArr = JSArray().apply {
+                for (abi in Build.SUPPORTED_ABIS) {
+                    put(abi)
+                }
+            }
             val ret = JSObject().apply {
                 put("ytdlpReady", caps.ytdlpReady)
                 put("ffmpegReady", caps.ffmpegReady)
                 put("ffprobeReady", caps.ffprobeReady)
                 put("extractNativeLibs", caps.extractNativeLibs)
                 put("apiLevel", caps.apiLevel)
+                put("primaryAbi", Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
+                put("supportedAbis", supportedAbisArr)
+                put("isPlayStoreInstall", isPlayStoreInstall(appCtx))
             }
             invoke.resolve(ret)
         }
@@ -283,6 +303,98 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             } catch (e: Throwable) {
                 invoke.reject(e.message ?: "Udemy WebView request failed")
             }
+        }
+    }
+
+    @Command
+    fun installApk(invoke: Invoke) {
+        val args = invoke.parseArgs(InstallApkArgs::class.java)
+        val appCtx = activity.applicationContext
+        if (isPlayStoreInstall(appCtx)) {
+            invoke.reject("In-app APK updates are disabled for Google Play installs.")
+            return
+        }
+
+        val rawPath = args.apkPath.trim()
+        if (rawPath.isEmpty()) {
+            invoke.reject("Missing APK path")
+            return
+        }
+
+        val apkFile = try {
+            File(rawPath).canonicalFile
+        } catch (e: Throwable) {
+            invoke.reject("Invalid APK path: ${e.message}")
+            return
+        }
+        val cacheRoot = appCtx.cacheDir.canonicalFile
+        if (
+            !apkFile.path.startsWith(cacheRoot.path + File.separator) ||
+            !apkFile.isFile ||
+            !apkFile.name.endsWith(".apk", ignoreCase = true)
+        ) {
+            invoke.reject("APK path must point to a valid cached .apk file")
+            return
+        }
+
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !appCtx.packageManager.canRequestPackageInstalls()
+        ) {
+            try {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${appCtx.packageName}"),
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(settingsIntent)
+                invoke.resolve(
+                    JSObject().apply {
+                        put("launched", false)
+                        put("needsInstallPermission", true)
+                    },
+                )
+            } catch (e: Throwable) {
+                invoke.reject("Failed to open unknown app install settings: ${e.message}")
+            }
+            return
+        }
+
+        try {
+            val apkUri = FileProvider.getUriForFile(
+                appCtx,
+                "${appCtx.packageName}.fileprovider",
+                apkFile,
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(installIntent)
+            invoke.resolve(
+                JSObject().apply {
+                    put("launched", true)
+                    put("needsInstallPermission", false)
+                },
+            )
+        } catch (e: Throwable) {
+            invoke.reject("Failed to launch APK installer: ${e.message}")
+        }
+    }
+
+    private fun isPlayStoreInstall(context: Context): Boolean {
+        return try {
+            val pm = context.packageManager
+            val installer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                pm.getInstallSourceInfo(context.packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstallerPackageName(context.packageName)
+            }
+            installer == "com.android.vending"
+        } catch (_: Throwable) {
+            false
         }
     }
 
