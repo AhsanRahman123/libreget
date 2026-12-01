@@ -10,6 +10,7 @@ import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -73,7 +74,12 @@ internal object UriContentUtils {
         if (!trimmed.startsWith("content://", ignoreCase = true)) return null
         val treeSeg = trimmed.substringAfter("/tree/", "")
         if (treeSeg.isNotEmpty()) {
-            val decoded = Uri.decode(treeSeg).substringBefore("/document/")
+            val decoded = try {
+                URLDecoder.decode(treeSeg.replace("+", "%2B"), "UTF-8")
+                    .substringBefore("/document/")
+            } catch (_: Throwable) {
+                treeSeg.substringBefore("/document/")
+            }
             val afterColon = decoded.substringAfter(':', decoded).trim('/')
             if (afterColon.isNotEmpty()) return afterColon
             if (decoded.endsWith(":")) return "Internal storage"
@@ -84,25 +90,46 @@ internal object UriContentUtils {
     fun buildMimeTypesForFilters(extensions: List<String>?): Array<String> {
         if (extensions.isNullOrEmpty()) return arrayOf("*/*")
         val mimeSet = LinkedHashSet<String>()
-        val mimeMap = MimeTypeMap.getSingleton()
         for (rawExt in extensions) {
             val ext = rawExt.trim().trimStart('.').lowercase(Locale.ROOT)
             if (ext.isEmpty() || ext == "*") {
                 return arrayOf("*/*")
             }
-            val mapped = mimeMap.getMimeTypeFromExtension(ext)
+            val known = when (ext) {
+                "srt" -> "application/x-subrip"
+                "vtt" -> "text/vtt"
+                "ass" -> "text/x-ssa"
+                "json" -> "application/json"
+                "cookies", "txt" -> "text/plain"
+                "mp4" -> "video/mp4"
+                "m4v" -> "video/x-m4v"
+                "mkv" -> "video/x-matroska"
+                "webm" -> "video/webm"
+                "mov" -> "video/quicktime"
+                "avi" -> "video/x-msvideo"
+                "flv" -> "video/x-flv"
+                "mp3" -> "audio/mpeg"
+                "m4a" -> "audio/mp4"
+                "flac" -> "audio/flac"
+                "wav" -> "audio/wav"
+                "aac" -> "audio/aac"
+                "ogg", "opus" -> "audio/ogg"
+                "jpg", "jpeg" -> "image/jpeg"
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                "bmp" -> "image/bmp"
+                "pdf" -> "application/pdf"
+                "torrent" -> "application/x-bittorrent"
+                else -> null
+            }
+            val mapped = known ?: try {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            } catch (_: Throwable) {
+                null
+            }
             if (!mapped.isNullOrBlank()) {
                 mimeSet.add(mapped)
-            } else {
-                when (ext) {
-                    "srt" -> mimeSet.add("application/x-subrip")
-                    "vtt" -> mimeSet.add("text/vtt")
-                    "ass" -> mimeSet.add("text/x-ssa")
-                    "json" -> mimeSet.add("application/json")
-                    "cookies", "txt" -> mimeSet.add("text/plain")
-                    "mkv" -> mimeSet.add("video/x-matroska")
-                    "opus" -> mimeSet.add("audio/ogg")
-                }
             }
         }
         return if (mimeSet.isEmpty()) arrayOf("*/*") else mimeSet.toTypedArray()

@@ -22,7 +22,11 @@ class UriContentUtilsTest {
     @Test
     fun sanitizesImportedFileNamesAndAppendsFallbackExt() {
         assertEquals(
-            "video_clip.mp4",
+            "weird_clip_.mp4",
+            UriContentUtils.sanitizeImportedFileName("../../weird:clip?.mp4", null),
+        )
+        assertEquals(
+            "clip_.mp4",
             UriContentUtils.sanitizeImportedFileName("../../weird:video/clip?.mp4", null),
         )
         assertEquals(
