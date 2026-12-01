@@ -1076,17 +1076,36 @@ pub fn find_candidate_cookie(
     }
 
     // Check LibreGet's unified Managed Cookie Store (populated by WebView login or Settings -> Cookies).
+    use crate::cookies::storage::{account_path_for_consumer, is_domain_enabled, load_registry};
+
     let managed_domains: &[&str] = match platform.to_lowercase().as_str() {
         "instagram" => &["instagram.com"],
         "tiktok" => &["tiktok.com"],
-        "facebook" => &["facebook.com"],
+        "facebook" => &["facebook.com", "fb.com"],
         "x" | "twitter" => &["x.com", "twitter.com"],
         _ => &[],
     };
+    let registry = load_registry();
     for domain in managed_domains {
-        if let Some(path) = crate::cookies::storage::account_path_for_consumer(domain, None) {
+        if let Some(path) = account_path_for_consumer(domain, None) {
             if path.exists() && fs::metadata(&path).map(|m| m.len() > 10).unwrap_or(false) {
                 return Some(path);
+            }
+        }
+        if is_domain_enabled(&registry, domain) {
+            if let Some(bucket) = registry.buckets.get(*domain) {
+                let mut accounts: Vec<_> =
+                    bucket.accounts.iter().filter(|a| a.cookie_count > 0).collect();
+                accounts.sort_by(|a, b| b.captured_at_ms.cmp(&a.captured_at_ms));
+                for acct in accounts {
+                    if let Some(path) = account_path_for_consumer(domain, Some(&acct.slug)) {
+                        let valid = path.exists()
+                            && fs::metadata(&path).map(|m| m.len() > 10).unwrap_or(false);
+                        if valid {
+                            return Some(path);
+                        }
+                    }
+                }
             }
         }
     }

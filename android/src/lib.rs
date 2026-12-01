@@ -176,6 +176,11 @@ fn build_mobile_registry(
     torrent_session: Arc<tokio::sync::Mutex<Option<Arc<librqbit::Session>>>>,
 ) -> PlatformRegistry {
     let mut registry = PlatformRegistry::new();
+    // gallery-dl first: it claims bulk-listing URLs (profiles, subreddits)
+    // that the single-post Twitter/Reddit downloaders would otherwise match
+    registry.register(Arc::new(
+        libreget_core::platforms::GalleryDlDownloader::new(),
+    ));
     registry.register(Arc::new(
         libreget_core::platforms::InstagramDownloader::new(),
     ));
@@ -492,5 +497,31 @@ mod tests {
             .find_platform("https://www.twitch.tv/videos/123456789")
             .expect("generic yt-dlp fallback must handle non-explicit video sites");
         assert_eq!(generic.name(), "generic");
+    }
+
+    #[test]
+    fn mobile_registry_matches_gallery_and_bulk_urls() {
+        let torrent_session = Arc::new(Mutex::new(None));
+        let registry = super::build_mobile_registry(torrent_session);
+
+        let pixiv = registry
+            .find_platform("https://www.pixiv.net/en/users/12345")
+            .expect("gallery-dl should handle pixiv galleries");
+        assert_eq!(pixiv.name(), "gallery");
+
+        let subreddit = registry
+            .find_platform("https://www.reddit.com/r/pics")
+            .expect("gallery-dl should claim bulk subreddit URLs before reddit");
+        assert_eq!(subreddit.name(), "gallery");
+
+        let x_profile = registry
+            .find_platform("https://x.com/nasa/media")
+            .expect("gallery-dl should claim X profile media before twitter");
+        assert_eq!(x_profile.name(), "gallery");
+
+        let x_post = registry
+            .find_platform("https://x.com/nasa/status/123456")
+            .expect("single post should fall through to twitter");
+        assert_eq!(x_post.name(), "twitter");
     }
 }

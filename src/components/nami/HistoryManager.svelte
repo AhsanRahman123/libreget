@@ -107,8 +107,15 @@
 
   function isImageFile(path: string): boolean {
     return (
-      /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(path) ||
+      /\.(jpe?g|png|webp|gif|bmp|avif)(?:[?#]|$)/i.test(path) ||
       path.startsWith('content://media/external/images/')
+    );
+  }
+
+  function isVideoFile(path: string): boolean {
+    return (
+      /\.(mp4|mov|webm|mkv|m4v|avi)(?:[?#]|$)/i.test(path) ||
+      path.startsWith('content://media/external/video/')
     );
   }
 
@@ -247,7 +254,7 @@
                   failedImages[record.id] = true;
                 }}
               />
-            {:else if record.file_path.endsWith('.mp4') || record.file_path.endsWith('.mov')}
+            {:else if isVideoFile(record.file_path)}
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                 <polygon points="5 3 19 12 5 21 5 3" />
               </svg>

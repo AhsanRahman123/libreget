@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 
 // Mock Tauri invoke
 vi.mock("@tauri-apps/api/core", () => ({
@@ -50,7 +51,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (cmd === "nami_delete_history_record") {
       return true;
     }
-    if (cmd === "open_path_default") {
+    if (cmd === "open_path_default" || cmd === "reveal_file") {
       return undefined;
     }
     return null;
@@ -135,5 +136,25 @@ describe("nami_history_store", () => {
     const success = await store.deleteRecord("ig_123");
     expect(success).toBe(true);
     expect(store.getRecords().some((r) => r.id === "ig_123")).toBe(false);
+  });
+
+  it("opens local parent folders via open_path_default and virtual URIs via reveal_file", async () => {
+    const mockInvoke = vi.mocked(invoke);
+    mockInvoke.mockClear();
+
+    await store.openFolder("/downloads/Nami/instagram/nature/123.jpg");
+    expect(mockInvoke).toHaveBeenCalledWith("open_path_default", {
+      path: "/downloads/Nami/instagram/nature",
+    });
+
+    await store.openFolder("content://media/external/video/media/42");
+    expect(mockInvoke).toHaveBeenCalledWith("reveal_file", {
+      path: "content://media/external/video/media/42",
+    });
+
+    await store.openFolder("media://Downloads/LibreGet");
+    expect(mockInvoke).toHaveBeenCalledWith("reveal_file", {
+      path: "media://Downloads/LibreGet",
+    });
   });
 });

@@ -131,8 +131,13 @@ export async function openFile(filePath: string): Promise<void> {
 
 export async function openFolder(filePath: string): Promise<void> {
   try {
-    const lastSlash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
-    const dir = lastSlash > 0 ? filePath.substring(0, lastSlash) : filePath;
+    const normalized = filePath.trim();
+    if (/^(content|media):\/\//i.test(normalized)) {
+      await invoke("reveal_file", { path: normalized });
+      return;
+    }
+    const lastSlash = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+    const dir = lastSlash > 0 ? normalized.substring(0, lastSlash) : normalized;
     await invoke("open_path_default", { path: dir });
   } catch (err) {
     error = typeof err === "string" ? err : err instanceof Error ? err.message : "Failed to open directory";

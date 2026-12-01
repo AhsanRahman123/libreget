@@ -7,11 +7,9 @@ use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
-use libreget_core::models::media::{
-    DownloadOptions, DownloadResult, MediaInfo, MediaType, VideoQuality,
-};
-use libreget_core::models::progress::ProgressUpdate;
-use libreget_core::platforms::traits::PlatformDownloader;
+use crate::models::media::{DownloadOptions, DownloadResult, MediaInfo, MediaType, VideoQuality};
+use crate::models::progress::ProgressUpdate;
+use crate::platforms::traits::PlatformDownloader;
 
 const GALLERY_HOSTS: &[&str] = &[
     "deviantart.com",
@@ -98,10 +96,8 @@ pub fn is_bulk_media_url(url: &str) -> bool {
 
     if host == "reddit.com" || host.ends_with(".reddit.com") {
         return match segments.as_slice() {
-            // subreddit root or its listing sorts, but never a post
             ["r", _] => true,
             ["r", _, sort] => matches!(*sort, "hot" | "new" | "top" | "rising" | "best"),
-            // user profile / submitted media
             ["user" | "u", _] => true,
             ["user" | "u", _, tail] => matches!(*tail, "submitted" | "posts"),
             _ => false,
@@ -155,6 +151,46 @@ fn title_from_url(url: &str) -> String {
     }
 }
 
+fn resolve_gallery_cookie_file(url: &str) -> Option<PathBuf> {
+    if let Ok(parsed) = url::Url::parse(url) {
+        if let Some(host) = parsed.host_str() {
+            let normalized = host.trim_start_matches("www.").to_lowercase();
+            if let Some(path) = crate::platforms::cookie_provider::cookie_path_for(&normalized) {
+                let valid = std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false);
+                if valid {
+                    return Some(path);
+                }
+            }
+        }
+    }
+
+    let ext_cookies = crate::core::paths::app_data_dir()?.join("chrome-extension-cookies.txt");
+    let valid = std::fs::metadata(&ext_cookies)
+        .map(|m| m.len() > 0)
+        .unwrap_or(false);
+    valid.then_some(ext_cookies)
+}
+
+fn extract_gallery_error_detail(stderr_content: &str) -> String {
+    stderr_content
+        .lines()
+        .rev()
+        .find(|l| {
+            let l = l.to_lowercase();
+            l.contains("error")
+                || l.contains("forbidden")
+                || l.contains("not found")
+                || l.contains("unsupported")
+        })
+        .unwrap_or("gallery-dl failed")
+        .trim()
+        .to_string()
+}
+
+fn gallery_progress_percent(count: u64) -> f64 {
+    ((count as f64 / (count as f64 + 4.0)) * 100.0).min(95.0)
+}
+
 #[async_trait]
 impl PlatformDownloader for GalleryDlDownloader {
     fn name(&self) -> &str {
@@ -197,7 +233,7 @@ impl PlatformDownloader for GalleryDlDownloader {
             .map(|q| q.url.clone())
             .ok_or_else(|| anyhow!("No gallery URL available"))?;
 
-        let bin = libreget_core::core::dependencies::ensure_gallerydl()
+        let bin = crate::core::dependencies::ensure_gallerydl()
             .await
             .ok_or_else(|| {
                 anyhow!(
@@ -208,104 +244,132 @@ impl PlatformDownloader for GalleryDlDownloader {
         std::fs::create_dir_all(&opts.output_dir)?;
         let _ = progress.send(ProgressUpdate::percent(-2.0)).await;
 
-        let mut cmd = libreget_core::core::process::command(&bin);
-        cmd.arg("--no-colors")
-            .arg("-D")
-            .arg(&opts.output_dir)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut args = vec![
+            "--no-colors".to_string(),
+            "-D".to_string(),
+            opts.output_dir.to_string_lossy().to_string(),
+        ];
 
-        if let Some(data_dir) = libreget_core::core::paths::app_data_dir() {
+        if let Some(data_dir) = crate::core::paths::app_data_dir() {
             let archive_dir = data_dir.join("archive");
             if std::fs::create_dir_all(&archive_dir).is_ok() {
-                cmd.arg("--download-archive")
-                    .arg(archive_dir.join("gallery-dl.txt"));
-            }
-            let cookie_file = data_dir.join("chrome-extension-cookies.txt");
-            if std::fs::metadata(&cookie_file)
-                .map(|m| m.len() > 0)
-                .unwrap_or(false)
-            {
-                cmd.arg("--cookies").arg(&cookie_file);
+                let archive_file = archive_dir.join("gallery-dl.txt");
+                args.push("--download-archive".to_string());
+                args.push(archive_file.to_string_lossy().to_string());
             }
         }
 
-        cmd.arg("--").arg(&url);
+        if let Some(cookie_file) = resolve_gallery_cookie_file(&url) {
+            args.push("--cookies".to_string());
+            args.push(cookie_file.to_string_lossy().to_string());
+        }
 
-        cmd.kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| anyhow!("Failed to start gallery-dl: {}", e))?;
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| anyhow!("No stdout from gallery-dl"))?;
-        let stderr_pipe = child
-            .stderr
-            .take()
-            .ok_or_else(|| anyhow!("No stderr from gallery-dl"))?;
+        args.push("--".to_string());
+        args.push(url);
 
         let started_at = SystemTime::now();
 
-        let progress_tx = progress.clone();
-        let reader_task = tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+        if let Some(runner) = crate::core::external_runner::external_runner() {
+            let progress_tx = progress.clone();
             let mut count: u64 = 0;
             let mut last_emit = std::time::Instant::now();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let on_stdout: crate::core::external_runner::LineCallback = Box::new(move |line| {
                 let trimmed = line.trim();
                 if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-                    continue;
+                    return;
                 }
                 count += 1;
                 if last_emit.elapsed() >= std::time::Duration::from_millis(250) {
-                    let pct = ((count as f64 / (count as f64 + 4.0)) * 100.0).min(95.0);
-                    let _ = progress_tx.send(ProgressUpdate::percent(pct)).await;
+                    let pct = gallery_progress_percent(count);
+                    let _ = progress_tx.try_send(ProgressUpdate::percent(pct));
                     last_emit = std::time::Instant::now();
                 }
-            }
-            count
-        });
+            });
+            let on_stderr: crate::core::external_runner::LineCallback = Box::new(|_| {});
 
-        let stderr_task = tokio::spawn(async move {
-            let mut buf = String::new();
-            let mut lines = BufReader::new(stderr_pipe).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                buf.push_str(&line);
-                buf.push('\n');
-            }
-            buf
-        });
+            let output = runner
+                .run_streaming(
+                    "gallery-dl",
+                    &args,
+                    opts.cancel_token.clone(),
+                    on_stdout,
+                    on_stderr,
+                )
+                .await?;
 
-        let status = tokio::select! {
-            s = child.wait() => s.map_err(|e| anyhow!("gallery-dl process failed: {}", e))?,
-            _ = opts.cancel_token.cancelled() => {
-                let _ = child.kill().await;
-                let _ = reader_task.await;
-                let _ = stderr_task.await;
+            if opts.cancel_token.is_cancelled() {
                 anyhow::bail!("Download cancelled");
             }
-        };
+            if !output.success {
+                let stderr_content = String::from_utf8_lossy(&output.stderr);
+                return Err(anyhow!(extract_gallery_error_detail(&stderr_content)));
+            }
+        } else {
+            let mut cmd = crate::core::process::command(&bin);
+            cmd.args(&args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
 
-        let _ = reader_task.await;
-        let stderr_content = stderr_task.await.unwrap_or_default();
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| anyhow!("Failed to start gallery-dl: {}", e))?;
 
-        if !status.success() {
-            let detail = stderr_content
-                .lines()
-                .rev()
-                .find(|l| {
-                    let l = l.to_lowercase();
-                    l.contains("error")
-                        || l.contains("forbidden")
-                        || l.contains("not found")
-                        || l.contains("unsupported")
-                })
-                .unwrap_or("gallery-dl failed")
-                .trim()
-                .to_string();
-            return Err(anyhow!(detail));
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| anyhow!("No stdout from gallery-dl"))?;
+            let stderr_pipe = child
+                .stderr
+                .take()
+                .ok_or_else(|| anyhow!("No stderr from gallery-dl"))?;
+
+            let progress_tx = progress.clone();
+            let reader_task = tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout).lines();
+                let mut count: u64 = 0;
+                let mut last_emit = std::time::Instant::now();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+                        continue;
+                    }
+                    count += 1;
+                    if last_emit.elapsed() >= std::time::Duration::from_millis(250) {
+                        let pct = gallery_progress_percent(count);
+                        let _ = progress_tx.send(ProgressUpdate::percent(pct)).await;
+                        last_emit = std::time::Instant::now();
+                    }
+                }
+                count
+            });
+
+            let stderr_task = tokio::spawn(async move {
+                let mut buf = String::new();
+                let mut lines = BufReader::new(stderr_pipe).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    buf.push_str(&line);
+                    buf.push('\n');
+                }
+                buf
+            });
+
+            let status = tokio::select! {
+                s = child.wait() => s.map_err(|e| anyhow!("gallery-dl process failed: {}", e))?,
+                _ = opts.cancel_token.cancelled() => {
+                    let _ = child.kill().await;
+                    let _ = reader_task.await;
+                    let _ = stderr_task.await;
+                    anyhow::bail!("Download cancelled");
+                }
+            };
+
+            let _ = reader_task.await;
+            let stderr_content = stderr_task.await.unwrap_or_default();
+
+            if !status.success() {
+                return Err(anyhow!(extract_gallery_error_detail(&stderr_content)));
+            }
         }
 
         let (file_path, total_bytes) = collect_new_files(&opts.output_dir, started_at);
@@ -328,7 +392,6 @@ impl PlatformDownloader for GalleryDlDownloader {
 
 fn collect_new_files(dir: &Path, since: SystemTime) -> (PathBuf, u64) {
     let mut total: u64 = 0;
-    let mut newest: Option<(SystemTime, PathBuf)> = None;
     let mut new_count = 0usize;
     let mut single: Option<PathBuf> = None;
 
@@ -347,10 +410,7 @@ fn collect_new_files(dir: &Path, since: SystemTime) -> (PathBuf, u64) {
             }
             total += meta.len();
             new_count += 1;
-            single = Some(path.clone());
-            if newest.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
-                newest = Some((modified, path));
-            }
+            single = Some(path);
         }
     }
 

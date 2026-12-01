@@ -31,6 +31,7 @@ static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static YTDLP_READY_CACHE: AtomicBool = AtomicBool::new(false);
 static FFMPEG_READY_CACHE: AtomicBool = AtomicBool::new(false);
 static FFPROBE_READY_CACHE: AtomicBool = AtomicBool::new(false);
+static GALLERYDL_READY_CACHE: AtomicBool = AtomicBool::new(false);
 
 struct ProcessStreamSink {
     on_stdout: Option<LineCallback>,
@@ -211,6 +212,7 @@ fn update_capability_cache(caps: &RuntimeCapabilities) {
     YTDLP_READY_CACHE.store(caps.ytdlp_ready, Ordering::Relaxed);
     FFMPEG_READY_CACHE.store(caps.ffmpeg_ready, Ordering::Relaxed);
     FFPROBE_READY_CACHE.store(caps.ffprobe_ready, Ordering::Relaxed);
+    GALLERYDL_READY_CACHE.store(caps.gallerydl_ready, Ordering::Relaxed);
 }
 
 fn update_single_tool_cache(tool: &str, available: bool) {
@@ -218,6 +220,7 @@ fn update_single_tool_cache(tool: &str, available: bool) {
         "yt-dlp" => YTDLP_READY_CACHE.store(available, Ordering::Relaxed),
         "ffmpeg" => FFMPEG_READY_CACHE.store(available, Ordering::Relaxed),
         "ffprobe" => FFPROBE_READY_CACHE.store(available, Ordering::Relaxed),
+        "gallery-dl" => GALLERYDL_READY_CACHE.store(available, Ordering::Relaxed),
         _ => {}
     }
 }
@@ -263,6 +266,7 @@ impl<R: Runtime> LibreGetAndroid<R> {
             "yt-dlp" => YTDLP_READY_CACHE.load(Ordering::Relaxed),
             "ffmpeg" => FFMPEG_READY_CACHE.load(Ordering::Relaxed),
             "ffprobe" => FFPROBE_READY_CACHE.load(Ordering::Relaxed),
+            "gallery-dl" => GALLERYDL_READY_CACHE.load(Ordering::Relaxed),
             _ => false,
         }
     }

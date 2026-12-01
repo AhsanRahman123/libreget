@@ -48,14 +48,32 @@ object MediaStoreExporter {
         }
 
         if (source.isDirectory) {
+            val staging = isStagingPath(appCtx, source)
             var count = 0
+            var allExported = true
+            var firstResult: ExportResult? = null
             source.walkTopDown().maxDepth(3).filter { it.isFile && !it.name.startsWith(".") }.forEach { f ->
                 if (count < 256) {
-                    exportSingleFileMediaStore(appCtx, f, platformDir, deleteStagedOnSuccess = false)
+                    val res = exportSingleFileMediaStore(
+                        appCtx,
+                        f,
+                        platformDir,
+                        deleteStagedOnSuccess = staging,
+                    )
+                    if (res.contentUri != null) {
+                        if (firstResult == null) {
+                            firstResult = res
+                        }
+                    } else {
+                        allExported = false
+                    }
                     count++
                 }
             }
-            return ExportResult(source.absolutePath, null, null)
+            if (staging && allExported) {
+                pruneEmptyDirs(source)
+            }
+            return firstResult ?: ExportResult(source.absolutePath, null, null)
         }
 
         return exportSingleFileMediaStore(

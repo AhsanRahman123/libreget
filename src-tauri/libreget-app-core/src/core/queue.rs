@@ -1568,6 +1568,9 @@ async fn spawn_download_inner(
     if settings.download.organize_by_platform && !is_virtual_dest {
         final_output_dir = final_output_dir.join(&platform_name);
     }
+    if is_virtual_dest && platform_name == "gallery" {
+        final_output_dir = final_output_dir.join(format!("gallery_{}", item_id));
+    }
     let torrent_id_slot = Arc::new(tokio::sync::Mutex::new(None));
     let raw_quality = quality.or_else(|| Some(settings.download.video_quality.clone()));
     let (effective_quality, download_mode) = if raw_quality.as_deref() == Some("audio") {
