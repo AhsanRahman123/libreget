@@ -724,6 +724,7 @@ impl DownloadQueue {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_progress(
         &mut self,
         id: u64,
@@ -1667,7 +1668,7 @@ async fn spawn_download_inner(
             let now = std::time::Instant::now();
             let resolved_total = update.total_bytes.or(total_bytes);
             let mut clamped = percent.clamp(0.0, 100.0);
-            if percent >= 0.0 && percent < 100.0 {
+            if (0.0..100.0).contains(&percent) {
                 if clamped < last_percent {
                     clamped = last_percent;
                 }
