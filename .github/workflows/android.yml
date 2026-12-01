@@ -449,17 +449,36 @@ jobs:
             echo "WARNING: Android emulator KVM acceleration is unavailable on this runner; skipping slow software emulator boot"
             exit 0
           fi
+          rm -rf /tmp/android-*/emu-crash-*.db "$HOME/.android/avd"/*.lock || true
+          adb kill-server >/dev/null 2>&1 || true
           adb start-server
           unset XDG_CONFIG_HOME ANDROID_SDK_HOME ANDROID_USER_HOME
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | avdmanager create avd --force --name ci-api35 --package "system-images;android-35;google_apis;x86_64" --abi x86_64 --path "$ANDROID_AVD_HOME/ci-api35.avd"
+          python3 - "$ANDROID_AVD_HOME/ci-api35.avd/config.ini" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          kv = {}
+          if p.exists():
+              for line in p.read_text().splitlines():
+                  if "=" in line:
+                      k, v = line.split("=", 1)
+                      kv[k.strip()] = v.strip()
+          kv["hw.ramSize"] = "4096"
+          kv["vm.heapSize"] = "576"
+          kv["disk.dataPartition.size"] = "4096M"
+          kv["hw.cpu.ncore"] = "4"
+          p.write_text("\n".join(f"{k}={v}" for k, v in kv.items()) + "\n")
+          PY
           ls -la "$ANDROID_AVD_HOME"
           "$ANDROID_HOME/emulator/emulator" -list-avds
-          nohup "$ANDROID_HOME/emulator/emulator" -avd ci-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data > "${RUNNER_TEMP}/emulator.log" 2>&1 &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd ci-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -no-snapshot-save -no-metrics -memory 4096 -wipe-data > "${RUNNER_TEMP}/emulator.log" 2>&1 &
           EMU_PID=$!
+          LOGCAT_PID=""
           cleanup() {
+            [ -n "${LOGCAT_PID:-}" ] && kill "$LOGCAT_PID" >/dev/null 2>&1 || true
             timeout 10s adb emu kill >/dev/null 2>&1 || true
             kill "$EMU_PID" >/dev/null 2>&1 || true
           }
@@ -504,53 +523,100 @@ jobs:
             exit 1
           fi
 
-          # Allow post-boot `logcat -G 2M` resize to settle before capturing logs.
+          # Allow post-boot `logcat -G 2M` resize to settle before streaming logs.
           sleep 3
-
-          capture_logcat() {
-            local remote_path="$1"
-            local local_path="$2"
-            shift 2
-            if timeout 25s adb shell "rm -f '$remote_path' && logcat $* -d -v time -f '$remote_path'" </dev/null \
-              && timeout 25s adb pull "$remote_path" "$local_path" </dev/null >/dev/null 2>&1; then
-              return 0
-            fi
-            echo "WARN: device logcat -f/pull failed; reconnecting adb and retrying bounded dump..." >&2
-            timeout 10s adb reconnect offline </dev/null >/dev/null 2>&1 || true
-            timeout 15s adb wait-for-device </dev/null >/dev/null 2>&1 || true
-            timeout 25s adb shell "logcat $* -d -v time -t 3000" </dev/null > "$local_path" || true
-          }
 
           SMOKE_APK="$(find android/gen/android/app/build/outputs/apk -path '*/release/*.apk' ! -name '*-unsigned.apk' | head -n 1)"
           test -n "$SMOKE_APK"
-          timeout 15s adb shell "logcat -b main,crash -c" </dev/null || true
+          timeout 15s adb logcat -b main,crash -c </dev/null || true
+          rm -f "${RUNNER_TEMP}/android-smoke-logcat.txt"
+          ( python3 - "${RUNNER_TEMP}/android-smoke-logcat.txt" <<'PY'
+          import os, pty, select, signal, subprocess, sys
+          out_path = sys.argv[1]
+          master_fd, slave_fd = pty.openpty()
+          proc = subprocess.Popen(
+              ["adb", "logcat", "-b", "main,crash", "-v", "time"],
+              stdin=subprocess.DEVNULL,
+              stdout=slave_fd,
+              stderr=slave_fd,
+              close_fds=True,
+          )
+          os.close(slave_fd)
+          stop = False
+          def handle_sig(_s, _f):
+              global stop
+              stop = True
+              if proc.poll() is None:
+                  proc.terminate()
+          signal.signal(signal.SIGTERM, handle_sig)
+          signal.signal(signal.SIGINT, handle_sig)
+          with open(out_path, "wb") as f:
+              while True:
+                  r, _, _ = select.select([master_fd], [], [], 0.2)
+                  if r:
+                      try:
+                          chunk = os.read(master_fd, 65536)
+                      except OSError:
+                          break
+                      if not chunk:
+                          break
+                      f.write(chunk.replace(b"\r\n", b"\n"))
+                      f.flush()
+                  elif stop or proc.poll() is not None:
+                      break
+          os.close(master_fd)
+          if proc.poll() is None:
+              proc.terminate()
+              try:
+                  proc.wait(timeout=3)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+          PY
+          ) &
+          LOGCAT_PID=$!
+
           timeout 60s adb install -r "$SMOKE_APK" </dev/null
           timeout 30s adb shell am start -W -n com.openselena.libreget/.MainActivity </dev/null
-          sleep 18
-          if ! kill -0 "$EMU_PID" 2>/dev/null; then
-            echo "Emulator process exited unexpectedly during app cold start:"
-            tail -n 100 "${RUNNER_TEMP}/emulator.log" || true
-            exit 1
-          fi
-          capture_logcat "/data/local/tmp/smoke-logcat.txt" "${RUNNER_TEMP}/android-smoke-logcat.txt" -b main,crash
+          LAST_PID=""
+          for tick in $(seq 1 9); do
+            sleep 2
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then
+              echo "Emulator process exited unexpectedly at +$((tick * 2))s during app cold start:"
+              tail -n 100 "${RUNNER_TEMP}/emulator.log" || true
+              exit 1
+            fi
+            PID_NOW="$(timeout 5s adb shell pidof -s com.openselena.libreget </dev/null | tr -d '\r' || true)"
+            if [ -n "$PID_NOW" ]; then
+              LAST_PID="$PID_NOW"
+            fi
+          done
+          APP_PID="$(timeout 10s adb shell pidof -s com.openselena.libreget </dev/null | tr -d '\r' || true)"
+          kill -TERM "$LOGCAT_PID" >/dev/null 2>&1 || true
+          wait "$LOGCAT_PID" 2>/dev/null || true
+          LOGCAT_PID=""
+
           if [ ! -s "${RUNNER_TEMP}/android-smoke-logcat.txt" ]; then
             echo "Failed to capture non-empty smoke logcat from emulator!"
             tail -n 100 "${RUNNER_TEMP}/emulator.log" || true
             exit 1
           fi
           echo "Captured smoke logcat ($(wc -c < "${RUNNER_TEMP}/android-smoke-logcat.txt") bytes)"
-          APP_PID="$(timeout 20s adb shell pidof -s com.openselena.libreget </dev/null | tr -d '\r' || true)"
           if grep -E "Process: com\.openselena\.libreget|LibreGetProcessRunner:.*failed|LibreGetAndroidPlugin:.*failed" "${RUNNER_TEMP}/android-smoke-logcat.txt"; then
             echo "App crash or runtime init failure detected in logcat!"
             exit 1
           fi
           if [ -z "$APP_PID" ]; then
-            echo "App process com.openselena.libreget is not running after cold start!"
+            echo "App process com.openselena.libreget is not running after cold start! (last seen PID: ${LAST_PID:-none}, adb state=$(adb get-state 2>/dev/null || true))"
             tail -n 80 "${RUNNER_TEMP}/android-smoke-logcat.txt" || true
             exit 1
           fi
-          capture_logcat "/data/local/tmp/smoke-app-logcat.txt" "${RUNNER_TEMP}/android-smoke-app-logcat.txt" -b main,crash --pid="$APP_PID"
+          grep -E "\([[:space:]]*${APP_PID}\):" "${RUNNER_TEMP}/android-smoke-logcat.txt" > "${RUNNER_TEMP}/android-smoke-app-logcat.txt" || true
           echo "Captured app process logcat for PID $APP_PID ($(wc -c < "${RUNNER_TEMP}/android-smoke-app-logcat.txt") bytes)"
+          if [ ! -s "${RUNNER_TEMP}/android-smoke-app-logcat.txt" ]; then
+            echo "No logcat lines recorded for com.openselena.libreget PID $APP_PID!"
+            tail -n 80 "${RUNNER_TEMP}/android-smoke-logcat.txt" || true
+            exit 1
+          fi
           if grep -E "FATAL EXCEPTION|ClassNotFoundException|UnsatisfiedLinkError|YoutubeDL\.init failed|FFmpeg\.init failed" "${RUNNER_TEMP}/android-smoke-app-logcat.txt"; then
             echo "Critical runtime error detected in LibreGet process logcat!"
             exit 1
