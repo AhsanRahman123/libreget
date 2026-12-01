@@ -196,7 +196,9 @@ pub enum BridgeChannelEvent {
         line: String,
     },
     #[serde(rename_all = "camelCase")]
-    Share { url: String },
+    Share {
+        url: String,
+    },
     RuntimeInitialized(RuntimeCapabilities),
 }
 

@@ -84,7 +84,9 @@ impl<R: Runtime> ExternalRunner for AndroidExternalRunner<R> {
             .await
             .map_err(|e| anyhow::anyhow!("{}", e))?;
         if res.status == "ERROR" {
-            let msg = res.error.unwrap_or_else(|| "yt-dlp update failed".to_string());
+            let msg = res
+                .error
+                .unwrap_or_else(|| "yt-dlp update failed".to_string());
             anyhow::bail!("{}", msg);
         }
         Ok(res.version)
