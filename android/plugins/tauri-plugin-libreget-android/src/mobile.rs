@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::anyhow;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{
     plugin::{PluginApi, PluginHandle},
@@ -93,7 +93,7 @@ struct SetEventHandlerArgs {
     handler: Channel,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize)]
 struct EmptyPayload {}
 
 pub struct LibreGetAndroid<R: Runtime> {
