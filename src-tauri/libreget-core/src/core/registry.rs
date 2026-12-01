@@ -27,7 +27,7 @@ impl PlatformRegistry {
         self.platforms.iter().find(|p| p.name() == name).cloned()
     }
 
-    pub fn names(&self) -> Vec<&'static str> {
+    pub fn names(&self) -> Vec<&str> {
         self.platforms.iter().map(|p| p.name()).collect()
     }
 }

@@ -464,7 +464,7 @@ fn output_path(opts: &RepairOptions, inp: &Path) -> anyhow::Result<PathBuf> {
 }
 
 pub async fn run(opts: RepairOptions, progress: super::ProgressFn) -> anyhow::Result<RepairResult> {
-    let gs = if opts.mode == "rebuild" {
+    let gs: Option<PathBuf> = if opts.mode == "rebuild" {
         None
     } else {
         #[cfg(feature = "desktop")]

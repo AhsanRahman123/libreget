@@ -25,7 +25,7 @@ pub struct AndroidRuntimeStatus {
     pub version: &'static str,
     pub phase: u8,
     pub paths_initialized: bool,
-    pub registered_platforms: Vec<&'static str>,
+    pub registered_platforms: Vec<String>,
     pub embedded_plugins: Vec<String>,
 }
 
@@ -35,12 +35,14 @@ async fn android_runtime_status(
 ) -> Result<AndroidRuntimeStatus, String> {
     let mut embedded_plugins: Vec<String> = state.plugins.read().await.keys().cloned().collect();
     embedded_plugins.sort();
+    let names = state.registry.names();
+    let registered_platforms: Vec<String> = names.into_iter().map(str::to_string).collect();
     Ok(AndroidRuntimeStatus {
         platform: "android",
         version: env!("CARGO_PKG_VERSION"),
         phase: 2,
         paths_initialized: libreget_core::fs_paths::has_custom_paths(),
-        registered_platforms: state.registry.names(),
+        registered_platforms,
         embedded_plugins,
     })
 }
