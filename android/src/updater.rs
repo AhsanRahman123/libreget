@@ -423,6 +423,9 @@ mod tests {
             sanitize_apk_filename("../../evil/LibreGet 1.1.apk"),
             "LibreGet_1.1.apk"
         );
-        assert_eq!(sanitize_apk_filename("not-an-apk.txt"), "libreget-update.apk");
+        assert_eq!(
+            sanitize_apk_filename("not-an-apk.txt"),
+            "libreget-update.apk"
+        );
     }
 }
