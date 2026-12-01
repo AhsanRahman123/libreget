@@ -17,7 +17,11 @@
   import MobileBottomNav from "$components/shell/MobileBottomNav.svelte";
   import CommandPalette from "$components/shell/CommandPalette.svelte";
   import GlobalDownloadBar from "$components/download/GlobalDownloadBar.svelte";
-  import { setCommandPaletteItems } from "$lib/stores/command-palette-store.svelte";
+  import {
+    closeCommandPalette,
+    isCommandPaletteOpen,
+    setCommandPaletteItems,
+  } from "$lib/stores/command-palette-store.svelte";
   import {
     refreshUpdateInfo,
     getUpdateInfo,
@@ -184,6 +188,17 @@
 
     refreshYtdlpStatus();
     if (isAndroid()) {
+      void invoke<{ top: number; bottom: number; imeBottom: number }>(
+        "plugin:libreget-android|get_viewport_insets",
+      )
+        .then((insets) => {
+          const root = document.documentElement;
+          root.style.setProperty("--android-top-inset", `${insets.top}px`);
+          root.style.setProperty("--android-bottom-inset", `${insets.bottom}px`);
+          root.style.setProperty("--android-ime-bottom", `${insets.imeBottom}px`);
+        })
+        .catch(() => {});
+
       setTimeout(() => {
         void refreshYtdlpStatus().finally(() => {
           androidRuntimeSettled = true;
@@ -199,6 +214,7 @@
 
     let unlistenExternalUrl: (() => void) | null = null;
     let unlistenPlugins: (() => void) | null = null;
+    let unlistenServiceAction: (() => void) | null = null;
 
     listen<Omit<ExternalUrlEvent, "id">>("external-url-event", (event) => {
       handleExternalUrlEvent(event.payload);
@@ -212,9 +228,65 @@
       unlistenPlugins = un;
     });
 
+    listen<{ action: string }>("android-service-action", (event) => {
+      if (event.payload?.action === "timeout") {
+        showToast("info", $t("toast.android_service_timeout"));
+      }
+    }).then((un) => {
+      unlistenServiceAction = un;
+    });
+
+    const win = window as unknown as {
+      __LIBREGET_HANDLE_ANDROID_BACK__?: () => boolean;
+    };
+    win.__LIBREGET_HANDLE_ANDROID_BACK__ = () => {
+      if (isCommandPaletteOpen()) {
+        closeCommandPalette();
+        return true;
+      }
+
+      const openDialog = document.querySelector<HTMLElement>(
+        'dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"]',
+      );
+      if (openDialog) {
+        if (openDialog.classList.contains("onboarding-dialog")) {
+          return true;
+        }
+        const escEvent = new KeyboardEvent("keydown", {
+          key: "Escape",
+          code: "Escape",
+          bubbles: true,
+          cancelable: true,
+        });
+        openDialog.dispatchEvent(escEvent);
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            code: "Escape",
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        return true;
+      }
+
+      if (page.url.pathname !== "/") {
+        if (window.history.length > 1) {
+          window.history.back();
+        } else {
+          void goto("/");
+        }
+        return true;
+      }
+
+      return false;
+    };
+
     return () => {
+      delete win.__LIBREGET_HANDLE_ANDROID_BACK__;
       if (unlistenExternalUrl) unlistenExternalUrl();
       if (unlistenPlugins) unlistenPlugins();
+      if (unlistenServiceAction) unlistenServiceAction();
     };
   });
 

@@ -1,7 +1,7 @@
 ﻿<script lang="ts">
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { pickDirectory } from "$lib/platform-picker";
   import { t } from "$lib/i18n";
   import { getSettings } from "$lib/stores/settings-store.svelte";
   import { showToast } from "$lib/stores/toast-store.svelte";
@@ -129,12 +129,11 @@
     const settings = getSettings();
     let outputDir = settings?.download.default_output_dir ?? "";
     if (!outputDir || settings?.download.always_ask_path) {
-      const picked = await open({
-        directory: true,
-        title: $t("settings.download.default_output_dir"),
+      const picked = await pickDirectory({
+        title: $t("settings.download.default_output_dir") as string,
       });
       if (!picked) return;
-      outputDir = picked as string;
+      outputDir = picked;
     }
     const parsedArgs = parseArgs(argsText);
     const check = validateYtdlpArgs(parsedArgs);

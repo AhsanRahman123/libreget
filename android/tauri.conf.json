@@ -28,6 +28,10 @@
             "$DATA/**",
             "$LOCALDATA/**",
             "$DOWNLOAD/**",
+            "$VIDEO/**",
+            "$AUDIO/**",
+            "$PICTURE/**",
+            "$DOCUMENT/**",
             "$TEMP/**"
           ],
           "deny": [

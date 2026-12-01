@@ -3283,7 +3283,8 @@
     "channel_new_auto": "{{channel}}：新着動画 {{count}} 件をダウンロード中",
     "file_copied_to_clipboard": "ファイルをクリップボードにコピーしました",
     "drm_skipped": "{{count}} 本の動画をスキップしました — DRM保護（FairPlay/SAMPLE-AES）",
-    "generic_download_complete": "{{name}} — ダウンロード完了！"
+    "generic_download_complete": "{{name}} — ダウンロード完了！",
+    "android_service_timeout": "Androidのバックグラウンド時間制限に達したためダウンロードを一時停止しました。再開してください。"
   },
   "reencode": {
     "title": "動画を再エンコード",
@@ -3825,7 +3826,9 @@
       "filename_template": "ファイル名テンプレート",
       "filename_template_desc": "ダウンロードファイルのyt-dlp出力テンプレート",
       "filename_template_preview": "プレビュー: {{preview}}",
-      "remove_saved_dir": "Remove"
+      "remove_saved_dir": "Remove",
+      "android_default_location": "Downloads / LibreGet (MediaStore)",
+      "reset_default": "デフォルトに戻す"
     },
     "update_available": "LibreGet {{version}} が利用可能です",
     "update_button": "今すぐ更新",
@@ -4583,7 +4586,19 @@
     "folder_current": "現在のフォルダ：",
     "folder_change": "フォルダを変更",
     "folder_title": "ダウンロードの保存先は？",
-    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them."
+    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them.",
+    "android_title": "通知とストレージ",
+    "android_desc": "最初のダウンロードの前に、バックグラウンド進捗通知とストレージ権限を確認します。",
+    "notifications_title": "ダウンロード通知",
+    "notifications_desc": "通知シェードに進捗を表示し、一時停止やキャンセルを直接操作できます。",
+    "allow_notifications": "通知を許可",
+    "permission_granted": "許可済み",
+    "open_app_settings": "アプリ設定を開く",
+    "storage_permission_title": "レガシーストレージ権限",
+    "storage_permission_desc": "Android 9以前で共有フォルダに保存するために必要です。",
+    "allow_storage": "ストレージを許可",
+    "output_default_android": "Downloads / LibreGet",
+    "use_default_folder": "デフォルトを使用"
   },
   "hints": {
     "librebox": "ダウンロードしたい動画やメディアのURLをここに貼り付けてください。",

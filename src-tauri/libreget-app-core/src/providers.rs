@@ -381,7 +381,40 @@ pub trait AppHooks: Send + Sync {
         _file_path: &std::path::Path,
         _title: &str,
         _platform: &str,
+        _destination_uri: &str,
+        _organize_by_platform: bool,
     ) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    async fn reveal_file(&self, _app: &tauri::AppHandle, _path: &str) -> Result<(), String> {
+        Err("reveal_file is not supported on mobile".to_string())
+    }
+
+    async fn open_path_default(&self, _app: &tauri::AppHandle, _path: &str) -> Result<(), String> {
+        Err("open_path_default is not supported on mobile".to_string())
+    }
+
+    async fn write_content_uri(
+        &self,
+        _app: &tauri::AppHandle,
+        _uri: &str,
+        _data: &[u8],
+    ) -> Result<(), String> {
+        Err("Writing content URIs is not supported on this platform".to_string())
+    }
+
+    fn content_uri_stat(&self, _app: &tauri::AppHandle, _uri: &str) -> Option<(u64, String)> {
+        None
+    }
+
+    fn content_uri_read_chunk(
+        &self,
+        _app: &tauri::AppHandle,
+        _uri: &str,
+        _offset: u64,
+        _len: usize,
+    ) -> Option<Vec<u8>> {
         None
     }
 }

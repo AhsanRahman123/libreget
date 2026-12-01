@@ -207,7 +207,7 @@ pub fn resolve_telegram_download_dir(
     base_dir: &str,
     chat_title: Option<&str>,
 ) -> std::path::PathBuf {
-    let base = std::path::PathBuf::from(base_dir);
+    let base = libreget_core::fs_paths::resolve_local_output_dir(base_dir);
     let is_already_folder = base
         .file_name()
         .and_then(|n| n.to_str())

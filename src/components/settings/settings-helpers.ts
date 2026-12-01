@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickDirectory, pickFile } from "$lib/platform-picker";
 import { updateSettings, getSettings } from "$lib/stores/settings-store.svelte";
 import { loadTranslations, locale, t } from "$lib/i18n";
 import { syncTrayLabels } from "$lib/tray-labels";
@@ -7,10 +7,9 @@ import { showToast } from "$lib/stores/toast-store.svelte";
 import { get } from "svelte/store";
 
 export async function chooseCookieFile() {
-  const selected = await open({
+  const selected = await pickFile({
     title: "Select cookies.txt file",
     filters: [{ name: "Cookies", extensions: ["txt"] }],
-    multiple: false,
   });
   if (selected && typeof selected === "string") {
     await updateSettings({ download: { cookie_file: selected } });
@@ -19,8 +18,7 @@ export async function chooseCookieFile() {
 
 export async function chooseFolder() {
   const tt = get(t);
-  const selected = await open({
-    directory: true,
+  const selected = await pickDirectory({
     title: tt("settings.download.default_output_dir") as string,
   });
   if (selected) {

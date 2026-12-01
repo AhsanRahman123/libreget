@@ -1,7 +1,16 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { open } from "@tauri-apps/plugin-dialog";
   import { isAndroid } from "$lib/platform";
+  import {
+    ANDROID_MEDIA_DEFAULT_URI,
+    checkAndroidPermissions,
+    formatOutputDisplayPath,
+    openAndroidAppSettings,
+    pickDirectory,
+    requestAndroidNotificationPermission,
+    requestAndroidStoragePermission,
+    type AndroidPermissionsStatus,
+  } from "$lib/platform-picker";
   import { t, locale, loadTranslations } from "$lib/i18n";
   import { syncTrayLabels } from "$lib/tray-labels";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
@@ -16,7 +25,7 @@
   };
 
   const android = isAndroid();
-  const TOTAL_STEPS = android ? 2 : 3;
+  const TOTAL_STEPS = 3;
   const ENGINE_DEPS = new Set(["yt-dlp", "ffmpeg"]);
 
   const LANGUAGES: [string, string][] = [
@@ -39,6 +48,8 @@
   let deps = $state<DependencyStatus[]>([]);
   let depsLoaded = $state(false);
   let installingDep = $state<string | null>(null);
+  let androidPerms = $state<AndroidPermissionsStatus | null>(null);
+  let permBusy = $state(false);
   let settings = $derived(getSettings());
 
   let missingDeps = $derived(deps.filter((d) => !d.installed));
@@ -54,8 +65,40 @@
   $effect(() => {
     if (!android && step === 2) {
       loadDeps();
+    } else if (android && (step === 2 || step === 3)) {
+      loadAndroidPermissions();
     }
   });
+
+  async function loadAndroidPermissions() {
+    try {
+      androidPerms = await checkAndroidPermissions();
+    } catch {}
+  }
+
+  async function handleRequestNotifications() {
+    permBusy = true;
+    try {
+      androidPerms = await requestAndroidNotificationPermission();
+    } catch {} finally {
+      permBusy = false;
+    }
+  }
+
+  async function handleRequestStorage() {
+    permBusy = true;
+    try {
+      androidPerms = await requestAndroidStoragePermission();
+    } catch {} finally {
+      permBusy = false;
+    }
+  }
+
+  async function handleOpenAppSettings() {
+    try {
+      await openAndroidAppSettings();
+    } catch {}
+  }
 
   async function loadDeps() {
     try {
@@ -91,9 +134,8 @@
   }
 
   async function chooseFolder() {
-    const selected = await open({
-      directory: true,
-      title: $t("onboarding.folder_title"),
+    const selected = await pickDirectory({
+      title: $t("onboarding.folder_title") as string,
     });
     if (selected) {
       await updateSettings({ download: { default_output_dir: selected } });
@@ -172,6 +214,56 @@
             </div>
           </div>
         </div>
+      {:else if android && step === 2}
+        <div class="step step-deps">
+          <h2>{$t("onboarding.android_title")}</h2>
+          <p class="step-desc">{$t("onboarding.android_desc")}</p>
+          <div class="pref-list">
+            <div class="pref-row">
+              <div class="pref-copy">
+                <span class="pref-label">{$t("onboarding.notifications_title")}</span>
+                <span class="pref-hint">{$t("onboarding.notifications_desc")}</span>
+              </div>
+              {#if androidPerms?.notifications === "granted"}
+                <span class="dep-version">{$t("onboarding.permission_granted")}</span>
+              {:else if androidPerms?.notifications === "denied"}
+                <div class="perm-actions">
+                  <button class="btn btn-secondary btn-sm" onclick={handleOpenAppSettings}>
+                    {$t("onboarding.open_app_settings")}
+                  </button>
+                </div>
+              {:else}
+                <button
+                  class="btn btn-secondary btn-sm"
+                  disabled={permBusy}
+                  onclick={handleRequestNotifications}
+                >
+                  {$t("onboarding.allow_notifications")}
+                </button>
+              {/if}
+            </div>
+
+            {#if androidPerms?.needsLegacyStorage}
+              <div class="pref-row">
+                <div class="pref-copy">
+                  <span class="pref-label">{$t("onboarding.storage_permission_title")}</span>
+                  <span class="pref-hint">{$t("onboarding.storage_permission_desc")}</span>
+                </div>
+                {#if androidPerms.legacyStorage === "granted"}
+                  <span class="dep-version">{$t("onboarding.permission_granted")}</span>
+                {:else}
+                  <button
+                    class="btn btn-secondary btn-sm"
+                    disabled={permBusy}
+                    onclick={handleRequestStorage}
+                  >
+                    {$t("onboarding.allow_storage")}
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        </div>
       {:else if !android && step === 2}
         <div class="step step-deps">
           <h2>{$t("onboarding.deps_title")}</h2>
@@ -209,13 +301,28 @@
           <Mascot emotion="complete" />
           <h2>{$t("onboarding.done_title")}</h2>
           <p class="step-desc">{$t("onboarding.done_desc")}</p>
-          {#if settings && !android}
+          {#if settings}
             <div class="folder-row">
               <span class="folder-label">{$t("onboarding.folder_current")}</span>
-              <span class="folder-path" title={settings.download.default_output_dir}>{settings.download.default_output_dir}</span>
+              <span class="folder-path" title={settings.download.default_output_dir}>
+                {android
+                  ? formatOutputDisplayPath(
+                      settings.download.default_output_dir,
+                      $t("onboarding.output_default_android") as string,
+                    )
+                  : settings.download.default_output_dir}
+              </span>
               <button class="btn btn-ghost btn-sm" onclick={chooseFolder}>
                 {$t("onboarding.folder_change")}
               </button>
+              {#if android && settings.download.default_output_dir !== ANDROID_MEDIA_DEFAULT_URI}
+                <button
+                  class="btn btn-ghost btn-sm"
+                  onclick={() => updateSettings({ download: { default_output_dir: ANDROID_MEDIA_DEFAULT_URI } })}
+                >
+                  {$t("onboarding.use_default_folder")}
+                </button>
+              {/if}
             </div>
           {/if}
           <p class="step-note">{$t("onboarding.more_later")}</p>
@@ -232,7 +339,7 @@
         <span></span>
       {/if}
       {#if step < TOTAL_STEPS}
-        <button class="btn btn-lg" class:btn-primary={!(step === 2 && missingDeps.length > 0)} class:btn-secondary={step === 2 && missingDeps.length > 0} onclick={next}>
+        <button class="btn btn-lg" class:btn-primary={android || !(step === 2 && missingDeps.length > 0)} class:btn-secondary={!android && step === 2 && missingDeps.length > 0} onclick={next}>
           {$t("onboarding.next")}
         </button>
       {:else}
@@ -418,6 +525,28 @@
     right: 0;
     height: var(--hairline);
     background: var(--separator);
+  }
+
+  .pref-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    text-align: left;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .pref-hint {
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+    line-height: var(--leading-sm);
+  }
+
+  .perm-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    flex-shrink: 0;
   }
 
   .pref-label {

@@ -86,11 +86,12 @@
   --padding: var(--space-3);
   --border-radius: var(--radius-sm);
   --bottom-nav-height: 44px;
-  --mobile-nav-clearance: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px) + var(--padding));
-  --safe-area-top: env(safe-area-inset-top, 0px);
+  --mobile-nav-clearance: calc(var(--bottom-nav-height) + var(--safe-area-bottom) + var(--padding));
+  --safe-area-top: max(env(safe-area-inset-top, 0px), var(--android-top-inset, 0px));
   --safe-area-right: env(safe-area-inset-right, 0px);
-  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-area-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-bottom-inset, 0px));
   --safe-area-left: env(safe-area-inset-left, 0px);
+  --keyboard-inset-bottom: var(--android-ime-bottom, 0px);
 
   font-family: var(--font-body);
   font-size: var(--text-base);

@@ -4,7 +4,7 @@
 
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { open as openDialog } from "@tauri-apps/plugin-dialog";
+  import { pickDirectory } from "$lib/platform-picker";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { getSettings } from "$lib/stores/settings-store.svelte";
@@ -26,8 +26,7 @@
     const settings = getSettings();
     let dir = settings?.download.default_output_dir ?? "";
     if (!dir) {
-      const sel = await openDialog({
-        directory: true,
+      const sel = await pickDirectory({
         title: $t("settings.download.default_output_dir") as string,
       });
       if (!sel || typeof sel !== "string") return null;

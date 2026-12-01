@@ -1,5 +1,6 @@
 <script lang="ts">
   import { convertFileSrc } from "@tauri-apps/api/core";
+  import { mediaSrc } from "$lib/media-src";
   import type { ThumbnailSlice } from "$lib/player-types";
 
   type Props = {
@@ -12,16 +13,31 @@
   let visible = $state(false);
   let leftPx = $state(0);
   let timeMs = $state(0);
+  let contentSprites = $state<Record<string, string>>({});
 
   const slice = $derived.by(() => {
     if (!visible || thumbnails.length === 0) return null;
     return thumbnails.find((t) => timeMs >= t.start_ms && timeMs < t.end_ms) ?? null;
   });
 
+  $effect(() => {
+    const raw = slice?.sprite_url;
+    if (!raw || !raw.startsWith("content://") || raw in contentSprites) return;
+    contentSprites = { ...contentSprites, [raw]: "" };
+    void mediaSrc(raw).then((resolved) => {
+      if (resolved) {
+        contentSprites = { ...contentSprites, [raw]: resolved };
+      }
+    });
+  });
+
   const spriteUrl = $derived.by(() => {
     if (!slice) return null;
     if (slice.sprite_url.startsWith("http://") || slice.sprite_url.startsWith("https://")) {
       return slice.sprite_url;
+    }
+    if (slice.sprite_url.startsWith("content://")) {
+      return contentSprites[slice.sprite_url] || null;
     }
     try {
       return convertFileSrc(slice.sprite_url);

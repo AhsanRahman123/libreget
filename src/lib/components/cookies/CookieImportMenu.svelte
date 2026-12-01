@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
-  import { open as openDialog } from "@tauri-apps/plugin-dialog";
+  import { pickFile } from "$lib/platform-picker";
 
   type Props = {
     onImportFile: (path: string) => void;
@@ -14,13 +14,12 @@
   async function chooseFile() {
     pickerOpen = false;
     try {
-      const selected = await openDialog({
+      const selected = await pickFile({
         title: $t("settings.cookies.import_file_dialog_title") as string,
         filters: [
           { name: "Cookies", extensions: ["txt", "json"] },
           { name: "All", extensions: ["*"] },
         ],
-        multiple: false,
       });
       if (selected && typeof selected === "string") {
         onImportFile(selected);

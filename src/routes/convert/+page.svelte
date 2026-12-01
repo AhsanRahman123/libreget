@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { pickDirectory, pickFiles } from "$lib/platform-picker";
   import { onMount } from "svelte";
   import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
@@ -99,9 +99,8 @@
   let converting = $state(false);
 
   async function selectFiles() {
-    const selected = await open({
-      multiple: true,
-      title: $t("convert.select_files"),
+    const paths = await pickFiles({
+      title: $t("convert.select_files") as string,
       filters: [
         {
           name: "Media",
@@ -112,8 +111,7 @@
         },
       ],
     });
-    if (selected) {
-      const paths = Array.isArray(selected) ? selected : [selected];
+    if (paths.length > 0) {
       addFiles(paths);
       for (const path of paths) {
         const file = getFiles().find((f) => f.path === path);
@@ -125,9 +123,8 @@
   }
 
   async function selectFolder() {
-    const selected = await open({
-      directory: true,
-      title: $t("convert.select_folder"),
+    const selected = await pickDirectory({
+      title: $t("convert.select_folder") as string,
     });
     if (selected) {
       addFiles([selected]);

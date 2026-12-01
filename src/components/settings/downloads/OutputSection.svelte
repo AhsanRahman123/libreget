@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { isAndroid } from "$lib/platform";
+  import { ANDROID_MEDIA_DEFAULT_URI, formatOutputDisplayPath } from "$lib/platform-picker";
   import { t } from "$lib/i18n";
   import {
     getSettings,
@@ -82,7 +83,14 @@
     <div class="setting-row">
       <div class="setting-col">
         <span class="setting-label">{$t('settings.download.default_output_dir')}</span>
-        <span class="setting-path">{settings.download.default_output_dir}</span>
+        <span class="setting-path" title={settings.download.default_output_dir}>
+          {android
+            ? formatOutputDisplayPath(
+                settings.download.default_output_dir,
+                $t('settings.download.android_default_location') as string,
+              )
+            : settings.download.default_output_dir}
+        </span>
         {#if pathInfo && !pathInfo.ok}
           <span class="path-warning" role="status">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -94,9 +102,15 @@
           </span>
         {/if}
       </div>
-      {#if !android}
+      <div class="setting-actions">
+        {#if android && settings.download.default_output_dir !== ANDROID_MEDIA_DEFAULT_URI}
+          <button
+            class="button"
+            onclick={() => updateSettings({ download: { default_output_dir: ANDROID_MEDIA_DEFAULT_URI } })}
+          >{$t('settings.download.reset_default')}</button>
+        {/if}
         <button class="button" onclick={chooseFolder}>{$t('settings.download.choose_folder')}</button>
-      {/if}
+      </div>
     </div>
     <div class="divider"></div>
     <div class="setting-row">
@@ -129,3 +143,13 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  .setting-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+</style>

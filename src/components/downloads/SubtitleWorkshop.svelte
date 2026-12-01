@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+  import { pickFile, saveFilePath } from "$lib/platform-picker";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
 
@@ -57,8 +57,7 @@
   }
 
   async function loadFile() {
-    const sel = await openDialog({
-      multiple: false,
+    const sel = await pickFile({
       filters: [{ name: "Subtitles", extensions: ["srt", "vtt", "ass"] }],
     });
     if (!sel || typeof sel !== "string") return;
@@ -76,7 +75,7 @@
   }
 
   async function loadMedia() {
-    const sel = await openDialog({ multiple: false });
+    const sel = await pickFile();
     if (!sel || typeof sel !== "string") return;
     busy = true;
     try {
@@ -248,7 +247,7 @@
 
   async function saveAs(format: "srt" | "vtt" | "ass") {
     if (!cues.length) return;
-    const path = await saveDialog({
+    const path = await saveFilePath({
       filters: [{ name: format.toUpperCase(), extensions: [format] }],
     });
     if (!path) return;

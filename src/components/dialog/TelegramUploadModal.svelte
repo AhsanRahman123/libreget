@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+  import { pickFile } from "$lib/platform-picker";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { formatBytes } from "$lib/stores/download-store.svelte";
@@ -100,10 +100,9 @@
 
   async function pickThumbnail() {
     try {
-      const selected = await openFileDialog({
+      const selected = await pickFile({
         title: $t("telegram.pick_thumbnail") as string,
         filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp"] }],
-        multiple: false,
       });
       if (selected && typeof selected === "string") {
         customThumbPath = selected;

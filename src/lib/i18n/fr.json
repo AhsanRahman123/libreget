@@ -3283,7 +3283,8 @@
     "channel_new_auto": "{{channel}} : téléchargement de {{count}} nouvelle(s) vidéo(s)",
     "file_copied_to_clipboard": "Fichier copié dans le presse-papiers",
     "drm_skipped": "{{count}} vidéo(s) ignorée(s) — protégée(s) par DRM (FairPlay/SAMPLE-AES)",
-    "generic_download_complete": "{{name}} — téléchargement terminé !"
+    "generic_download_complete": "{{name}} — téléchargement terminé !",
+    "android_service_timeout": "Téléchargements mis en pause suite à la limite d'exécution en arrière-plan d'Android."
   },
   "reencode": {
     "title": "Réencoder la vidéo",
@@ -3825,7 +3826,9 @@
       "filename_template": "Modèle de nom de fichier",
       "filename_template_desc": "Modèle de sortie yt-dlp pour les fichiers téléchargés",
       "filename_template_preview": "Aperçu : {{preview}}",
-      "remove_saved_dir": "Remove"
+      "remove_saved_dir": "Remove",
+      "android_default_location": "Downloads / LibreGet (MediaStore)",
+      "reset_default": "Réinitialiser par défaut"
     },
     "update_available": "LibreGet {{version}} est disponible",
     "update_button": "mettre à jour",
@@ -4583,7 +4586,19 @@
     "folder_current": "Dossier actuel :",
     "folder_change": "Changer de dossier",
     "folder_title": "Ou enregistrer vos telechargements ?",
-    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them."
+    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them.",
+    "android_title": "Notifications et stockage",
+    "android_desc": "Autorisez les notifications de progression en arrière-plan et vérifiez l'accès au stockage avant votre premier téléchargement.",
+    "notifications_title": "Notifications de téléchargement",
+    "notifications_desc": "Affiche la progression et permet de mettre en pause ou d'annuler depuis le volet de notifications.",
+    "allow_notifications": "Autoriser les notifications",
+    "permission_granted": "Autorisé",
+    "open_app_settings": "Ouvrir les paramètres",
+    "storage_permission_title": "Accès stockage hérité",
+    "storage_permission_desc": "Requis sous Android 9 et versions antérieures pour enregistrer dans les dossiers partagés.",
+    "allow_storage": "Autoriser le stockage",
+    "output_default_android": "Downloads / LibreGet",
+    "use_default_folder": "Par défaut"
   },
   "hints": {
     "librebox": "Collez ici l'URL de la vidéo ou du média que vous souhaitez télécharger.",

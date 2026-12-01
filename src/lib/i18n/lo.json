@@ -3283,7 +3283,8 @@
     "channel_new_auto": "{{channel}}: ກຳລັງດາວໂຫຼດ {{count}} ວິດີໂອໃໝ່",
     "file_copied_to_clipboard": "ສຳເນົາໄຟລ໌ໄປຄລິບບອດແລ້ວ",
     "drm_skipped": "ຂ້າມ {{count}} ວິດີໂອ — ຖືກປ້ອງກັນດ້ວຍ DRM (FairPlay/SAMPLE-AES)",
-    "generic_download_complete": "{{name}} — ດາວໂຫຼດສຳເລັດ!"
+    "generic_download_complete": "{{name}} — ດາວໂຫຼດສຳເລັດ!",
+    "android_service_timeout": "ຢຸດການດາວໂຫຼດຊົ່ວຄາວເນື່ອງຈາກຂີດຈຳກັດເວລາພື້ນຫຼັງຂອງ Android ແລ້ວ."
   },
   "reencode": {
     "title": "ເຂົ້າລະຫັດວິດີໂອໃໝ່",
@@ -3825,7 +3826,9 @@
       "filename_template": "ແມ່ແບບຊື່ໄຟລ໌",
       "filename_template_desc": "ແມ່ແບບຜົນລັບ yt-dlp ສຳລັບໄຟລ໌ທີ່ດາວໂຫຼດ",
       "filename_template_preview": "ຕົວຢ່າງ: {{preview}}",
-      "remove_saved_dir": "Remove"
+      "remove_saved_dir": "Remove",
+      "android_default_location": "Downloads / LibreGet (MediaStore)",
+      "reset_default": "ຣີເຊັດເປັນຄ່າເລີ່ມຕົ້ນ"
     },
     "update_available": "LibreGet {{version}} ພ້ອມໃຫ້ອັບເດດແລ້ວ",
     "update_button": "ອັບເດດດຽວນີ້",
@@ -4583,7 +4586,19 @@
     "folder_current": "ການດາວໂຫຼດຈະໄປທີ່",
     "folder_change": "ປ່ຽນໂຟລເດີ",
     "folder_title": "ບັນທຶກການດາວໂຫຼດຂອງທ່ານໄວ້ໃສ?",
-    "more_later": "ປລັກອິນສຳລັບຄອສຮຽນ ແລະ Telegram, ປຸ່ມລັດທົ່ວລະບົບ ແລະ ສະຖານະ Discord ຢູ່ໃນການຕັ້ງຄ່າ ເມື່ອໃດທີ່ທ່ານຕ້ອງການ."
+    "more_later": "ປລັກອິນສຳລັບຄອສຮຽນ ແລະ Telegram, ປຸ່ມລັດທົ່ວລະບົບ ແລະ ສະຖານະ Discord ຢູ່ໃນການຕັ້ງຄ່າ ເມື່ອໃດທີ່ທ່ານຕ້ອງການ.",
+    "android_title": "ການແຈ້ງເຕືອນ ແລະ ບ່ອນຈັດເກັບ",
+    "android_desc": "ອະນຸຍາດການແຈ້ງເຕືອນຄວາມຄືບໜ້າ ແລະ ກວດສອບສິດບ່ອນຈັດເກັບກ່ອນການດາວໂຫຼດຄັ້ງທຳອິດ.",
+    "notifications_title": "ການແຈ້ງເຕືອນການດາວໂຫຼດ",
+    "notifications_desc": "ສະແດງຄວາມຄືບໜ້າ ແລະ ຊ່ວຍໃຫ້ຢຸດຊົ່ວຄາວ ຫຼື ຍົກເລີກໄດ້ຈາກແຖບແຈ້ງເຕືອນ.",
+    "allow_notifications": "ອະນຸຍາດການແຈ້ງເຕືອນ",
+    "permission_granted": "ອະນຸຍາດແລ້ວ",
+    "open_app_settings": "ເປີດການຕັ້ງຄ່າແອັບ",
+    "storage_permission_title": "ການເຂົ້າເຖິງບ່ອນຈັດເກັບແບບເກົ່າ",
+    "storage_permission_desc": "ຈຳເປັນສຳລັບ Android 9 ລົງມາເພື່ອບັນທຶກໄຟລ໌ລົງໃນໂຟນເດີຮ່ວມ.",
+    "allow_storage": "ອະນຸຍາດບ່ອນຈັດເກັບ",
+    "output_default_android": "Downloads / LibreGet",
+    "use_default_folder": "ໃຊ້ຄ່າເລີ່ມຕົ້ນ"
   },
   "hints": {
     "librebox": "ວາງ URL ຂອງວິດີໂອ ຫຼື ມີເດຍທີ່ທ່ານຕ້ອງການດາວໂຫຼດຢູ່ນີ້.",

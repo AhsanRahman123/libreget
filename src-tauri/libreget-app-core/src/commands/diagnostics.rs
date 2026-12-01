@@ -42,7 +42,8 @@ pub async fn preflight_batch(
     let checks = classificar_lote(urls, |u| state.registry.find_platform(u).is_some());
 
     let livre = output_dir
-        .map(std::path::PathBuf::from)
+        .as_deref()
+        .map(libreget_core::fs_paths::resolve_local_output_dir)
         .as_deref()
         .and_then(crate::core::preflight::available_space);
 

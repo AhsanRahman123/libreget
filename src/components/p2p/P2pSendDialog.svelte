@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { pickFile } from "$lib/platform-picker";
   import { onMount } from "svelte";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
@@ -51,9 +51,8 @@
   });
 
   async function selectAndSend() {
-    const selected = await open({
-      multiple: false,
-      title: $t("p2p.select_file"),
+    const selected = await pickFile({
+      title: $t("p2p.select_file") as string,
     });
     if (!selected) return;
 

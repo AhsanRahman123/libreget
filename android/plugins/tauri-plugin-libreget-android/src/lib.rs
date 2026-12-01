@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{
     plugin::{Builder, TauriPlugin},
-    AppHandle, Manager, Runtime,
+    AppHandle, Emitter, Manager, Runtime,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -25,7 +27,10 @@ use libreget_app_core::core::queue::{QueueItemInfo, QueueObserver, QueueStatus};
 use libreget_core::core::external_runner::{ExternalRunner, LineCallback, RunnerOutput};
 use libreget_plugin_courses::auth_bridge::AuthWebviewProvider;
 pub use models::{
-    AuthCookieEntry, AuthWebViewRequest, AuthWebViewResult, InstallApkResult, RuntimeCapabilities,
+    AndroidPermissionsStatus, AuthCookieEntry, AuthWebViewRequest, AuthWebViewResult,
+    ImportPickedFileRequest, ImportPickedFileResult, ImportedFileEntry, InstallApkResult,
+    RuntimeCapabilities, SafDirectoryResult, SaveDocumentRequest, SaveDocumentResult,
+    ViewportInsets,
 };
 
 #[tauri::command]
@@ -33,6 +38,89 @@ async fn get_runtime_capabilities<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<RuntimeCapabilities, String> {
     app.libreget_android().get_runtime_capabilities().await
+}
+
+#[tauri::command]
+async fn check_permissions<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<AndroidPermissionsStatus, String> {
+    app.libreget_android().check_permissions().await
+}
+
+#[tauri::command]
+async fn request_notification_permission<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<AndroidPermissionsStatus, String> {
+    app.libreget_android().request_notification_permission().await
+}
+
+#[tauri::command]
+async fn request_storage_permission<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<AndroidPermissionsStatus, String> {
+    app.libreget_android().request_storage_permission().await
+}
+
+#[tauri::command]
+async fn open_app_settings<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    app.libreget_android().open_app_settings().await
+}
+
+#[tauri::command]
+async fn pick_saf_directory<R: Runtime>(app: AppHandle<R>) -> Result<SafDirectoryResult, String> {
+    app.libreget_android().pick_saf_directory().await
+}
+
+#[tauri::command]
+async fn import_picked_file<R: Runtime>(
+    app: AppHandle<R>,
+    request: Option<ImportPickedFileRequest>,
+) -> Result<ImportPickedFileResult, String> {
+    app.libreget_android()
+        .import_picked_file(request.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+async fn save_document<R: Runtime>(
+    app: AppHandle<R>,
+    request: SaveDocumentRequest,
+) -> Result<SaveDocumentResult, String> {
+    app.libreget_android().save_document(request).await
+}
+
+#[tauri::command]
+async fn open_path_default<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), String> {
+    app.libreget_android().open_path_default(&path).await
+}
+
+#[tauri::command]
+async fn reveal_file<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), String> {
+    app.libreget_android().reveal_file(&path).await
+}
+
+#[tauri::command]
+async fn write_content_uri<R: Runtime>(
+    app: AppHandle<R>,
+    uri: String,
+    text: Option<String>,
+    data_base64: Option<String>,
+) -> Result<(), String> {
+    let bytes = if let Some(b64) = data_base64 {
+        STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|e| format!("Invalid base64 payload: {}", e))?
+    } else if let Some(raw_text) = text {
+        raw_text.into_bytes()
+    } else {
+        return Err("Missing text or dataBase64 payload".to_string());
+    };
+    app.libreget_android().write_content_uri(&uri, &bytes).await
+}
+
+#[tauri::command]
+async fn get_viewport_insets<R: Runtime>(app: AppHandle<R>) -> Result<ViewportInsets, String> {
+    app.libreget_android().get_viewport_insets().await
 }
 
 pub trait LibreGetAndroidExt<R: Runtime> {
@@ -321,6 +409,8 @@ impl QueueObserver for AndroidQueueObserver {
         };
         let total_speed: f64 = active_items.iter().map(|i| i.speed_bytes_per_sec).sum();
         let active_title = active_items.first().map(|i| i.title.clone());
+        let prevent_sleep =
+            libreget_app_core::storage::config::load_settings(app).advanced.prevent_sleep;
 
         let gen_id = FG_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         let handle = app.clone();
@@ -330,7 +420,13 @@ impl QueueObserver for AndroidQueueObserver {
             }
             if let Err(err) = handle
                 .libreget_android()
-                .update_foreground_service(active_count, avg_percent, total_speed, active_title)
+                .update_foreground_service(
+                    active_count,
+                    avg_percent,
+                    total_speed,
+                    active_title,
+                    prevent_sleep,
+                )
                 .await
             {
                 tracing::debug!("Foreground service update skipped: {}", err);
@@ -379,18 +475,28 @@ pub async fn export_download_to_media_store<R: Runtime>(
     file_path: &Path,
     title: &str,
     platform: &str,
+    destination_uri: &str,
+    organize_by_platform: bool,
 ) -> Option<PathBuf> {
     let source = file_path.to_string_lossy().to_string();
+    let trimmed_dest = destination_uri.trim();
+    let dest_opt = (!trimmed_dest.is_empty()).then_some(trimmed_dest);
     match app
         .libreget_android()
-        .export_to_media_store(&source, title, platform)
+        .export_to_media_store(&source, title, platform, dest_opt, organize_by_platform)
         .await
     {
         Ok(res) => res
             .exported_path
             .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .filter(|p| p.exists()),
+            .and_then(|p| {
+                if p.starts_with("content://") {
+                    Some(PathBuf::from(p))
+                } else {
+                    let pb = PathBuf::from(p);
+                    pb.exists().then_some(pb)
+                }
+            }),
         Err(err) => {
             tracing::warn!("MediaStore export failed for '{}': {}", source, err);
             None
@@ -420,6 +526,73 @@ pub async fn warm_runtime_and_register_shares(app: AppHandle) {
         }
     });
 
+    let action_app = app.clone();
+    app.libreget_android()
+        .activate_service_action_handler(move |action| {
+            let handle = action_app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = handle.state::<libreget_app_core::AppState>();
+                match action.as_str() {
+                    "pauseAll" | "timeout" => {
+                        let _ = libreget_app_core::commands::downloads::pause_all_downloads(
+                            handle.clone(),
+                            state,
+                        )
+                        .await;
+                        let _ = handle.emit(
+                            "android-service-action",
+                            serde_json::json!({ "action": action }),
+                        );
+                    }
+                    "cancelAll" => {
+                        let (snapshot, torrents) = {
+                            let mut q = state.download_queue.lock().await;
+                            let ids: Vec<u64> = q
+                                .get_state()
+                                .into_iter()
+                                .filter(|item| {
+                                    matches!(
+                                        item.status,
+                                        QueueStatus::Active | QueueStatus::Waiting
+                                    )
+                                })
+                                .map(|item| item.id)
+                                .collect();
+                            let mut tids = Vec::new();
+                            for id in ids {
+                                let (_, tid) = q.cancel(id);
+                                if let Some(tid) = tid {
+                                    tids.push(tid);
+                                }
+                            }
+                            (q.get_state(), tids)
+                        };
+                        if !torrents.is_empty() {
+                            if let Some(session) = state.torrent_session.lock().await.as_ref() {
+                                for tid in torrents {
+                                    let _ = session
+                                        .delete(librqbit::api::TorrentIdOrHash::Id(tid), false)
+                                        .await;
+                                }
+                            }
+                        }
+                        libreget_app_core::core::queue::emit_queue_state_from_state(
+                            &handle, snapshot,
+                        );
+                        let _ = handle
+                            .libreget_android()
+                            .update_foreground_service(0, 0.0, 0.0, None, false)
+                            .await;
+                        let _ = handle.emit(
+                            "android-service-action",
+                            serde_json::json!({ "action": "cancelAll" }),
+                        );
+                    }
+                    _ => {}
+                }
+            });
+        });
+
     let share_app = app.clone();
     app.libreget_android()
         .activate_share_handler(move |shared_url| {
@@ -441,7 +614,20 @@ pub async fn warm_runtime_and_register_shares(app: AppHandle) {
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("libreget-android")
-        .invoke_handler(tauri::generate_handler![get_runtime_capabilities])
+        .invoke_handler(tauri::generate_handler![
+            get_runtime_capabilities,
+            check_permissions,
+            request_notification_permission,
+            request_storage_permission,
+            open_app_settings,
+            pick_saf_directory,
+            import_picked_file,
+            save_document,
+            open_path_default,
+            reveal_file,
+            write_content_uri,
+            get_viewport_insets,
+        ])
         .setup(|app, api| {
             #[cfg(target_os = "android")]
             let bridge = mobile::init(app, api)?;

@@ -1,4 +1,5 @@
-import { invoke, convertFileSrc } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
+import { mediaSrc } from '$lib/media-src';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 export interface CachedAvatar {
@@ -36,7 +37,7 @@ export async function cacheAvatar(url: string): Promise<string> {
       return res.data_url;
     }
     if (res?.file_path) {
-      return convertFileSrc(res.file_path);
+      return await mediaSrc(res.file_path);
     }
   } catch (err) {
     console.warn('[nami] Avatar caching failed, falling back to remote URL:', err);

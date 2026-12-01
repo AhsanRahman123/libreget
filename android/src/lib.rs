@@ -34,11 +34,53 @@ impl libreget_app_core::providers::AppHooks for AndroidAppHooks {
         file_path: &Path,
         title: &str,
         platform: &str,
+        destination_uri: &str,
+        organize_by_platform: bool,
     ) -> Option<PathBuf> {
+        let trimmed = destination_uri.trim();
+        if !trimmed.is_empty() && !libreget_core::fs_paths::is_virtual_output_uri(trimmed) {
+            return None;
+        }
         tauri_plugin_libreget_android::export_download_to_media_store(
-            app, file_path, title, platform,
+            app,
+            file_path,
+            title,
+            platform,
+            destination_uri,
+            organize_by_platform,
         )
         .await
+    }
+
+    async fn reveal_file(&self, app: &tauri::AppHandle, path: &str) -> Result<(), String> {
+        app.libreget_android().reveal_file(path).await
+    }
+
+    async fn open_path_default(&self, app: &tauri::AppHandle, path: &str) -> Result<(), String> {
+        app.libreget_android().open_path_default(path).await
+    }
+
+    async fn write_content_uri(
+        &self,
+        app: &tauri::AppHandle,
+        uri: &str,
+        data: &[u8],
+    ) -> Result<(), String> {
+        app.libreget_android().write_content_uri(uri, data).await
+    }
+
+    fn content_uri_stat(&self, app: &tauri::AppHandle, uri: &str) -> Option<(u64, String)> {
+        app.libreget_android().stat_content_uri(uri)
+    }
+
+    fn content_uri_read_chunk(
+        &self,
+        app: &tauri::AppHandle,
+        uri: &str,
+        offset: u64,
+        len: usize,
+    ) -> Option<Vec<u8>> {
+        app.libreget_android().read_content_uri_chunk(uri, offset, len)
     }
 }
 
@@ -236,16 +278,13 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
-            let downloads_dir = app
-                .path()
-                .download_dir()
-                .unwrap_or_else(|_| data_dir.join("downloads"));
+            let staging_dir = data_dir.join("downloads_staging");
 
             let _ = libreget_core::fs_paths::set_app_paths(Arc::new(
                 libreget_core::fs_paths::AndroidPaths::new(
                     data_dir.clone(),
                     cache_dir,
-                    downloads_dir,
+                    staging_dir.clone(),
                 ),
             ));
 
@@ -281,7 +320,27 @@ pub fn run() {
                 }));
             }
 
-            let settings = libreget_app_core::storage::config::load_settings(app.handle());
+            let mut settings = libreget_app_core::storage::config::load_settings(app.handle());
+            let raw_out = settings.download.default_output_dir.trim();
+            let legacy_download_dir = app.path().download_dir().ok();
+            let should_reset_default = raw_out.is_empty()
+                || raw_out == "/storage/emulated/0/Download"
+                || raw_out == "/storage/emulated/0/Downloads"
+                || raw_out == "/sdcard/Download"
+                || Path::new(raw_out) == data_dir.join("downloads")
+                || Path::new(raw_out) == staging_dir
+                || legacy_download_dir
+                    .as_ref()
+                    .is_some_and(|d| Path::new(raw_out) == d.as_path());
+            if should_reset_default {
+                settings.download.default_output_dir =
+                    libreget_core::fs_paths::ANDROID_MEDIA_DEFAULT_URI.to_string();
+                if let Err(err) =
+                    libreget_app_core::storage::config::save_settings(app.handle(), &settings)
+                {
+                    tracing::warn!("Failed to normalize Android default_output_dir: {}", err);
+                }
+            }
             libreget_core::core::http_client::init_proxy(settings.proxy.clone());
             libreget_core::core::http_fetcher::set_global_max_concurrent_segments(
                 settings.advanced.max_concurrent_segments as usize,

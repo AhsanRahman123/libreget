@@ -83,8 +83,19 @@ static BOUND_PORT: AtomicU16 = AtomicU16::new(0);
 /// probing the port finds nothing to name.
 static MEDIA_GRANTS: OnceLock<Mutex<HashMap<String, MediaGrant>>> = OnceLock::new();
 
+#[derive(Clone)]
+enum MediaSource {
+    File(PathBuf),
+    ContentUri {
+        uri: String,
+        size: u64,
+        mime: String,
+        app: AppHandle,
+    },
+}
+
 struct MediaGrant {
-    path: PathBuf,
+    source: MediaSource,
     expires_ms: i64,
 }
 
@@ -142,18 +153,31 @@ fn is_media_extension(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Mints a playback URL for one local media file, for [`media_stream_url`].
-fn mint_media_grant(path: &str) -> Result<String, String> {
-    let p = Path::new(path);
-    if !p.is_file() {
-        return Err(format!("media: not a file: {path}"));
-    }
-    if !is_media_extension(p) {
-        return Err("media: unauthorized or unsupported file type".to_string());
-    }
-    let canonical = p
-        .canonicalize()
-        .map_err(|e| format!("media: invalid path: {e}"))?;
+/// Mints a playback URL for one local media file or Android `content://` URI, for [`media_stream_url`].
+fn mint_media_grant(app: &AppHandle, path: &str) -> Result<String, String> {
+    let source = if path.starts_with("content://") {
+        let (size, mime) = crate::providers::app_hooks()
+            .content_uri_stat(app, path)
+            .ok_or_else(|| format!("media: cannot inspect content URI: {path}"))?;
+        MediaSource::ContentUri {
+            uri: path.to_string(),
+            size,
+            mime,
+            app: app.clone(),
+        }
+    } else {
+        let p = Path::new(path);
+        if !p.is_file() {
+            return Err(format!("media: not a file: {path}"));
+        }
+        if !is_media_extension(p) {
+            return Err("media: unauthorized or unsupported file type".to_string());
+        }
+        let canonical = p
+            .canonicalize()
+            .map_err(|e| format!("media: invalid path: {e}"))?;
+        MediaSource::File(canonical)
+    };
     let port = BOUND_PORT.load(Ordering::SeqCst);
     if port == 0 {
         return Err("media: the local bridge is not running".to_string());
@@ -166,7 +190,7 @@ fn mint_media_grant(path: &str) -> Result<String, String> {
     map.insert(
         token.clone(),
         MediaGrant {
-            path: canonical,
+            source,
             expires_ms: now_ms() + MEDIA_GRANT_TTL_MS,
         },
     );
@@ -184,7 +208,7 @@ fn media_grant_lookup(token: &str) -> Option<MediaGrant> {
         return None;
     }
     Some(MediaGrant {
-        path: grant.path.clone(),
+        source: grant.source.clone(),
         expires_ms: grant.expires_ms,
     })
 }
@@ -193,8 +217,8 @@ fn media_grant_lookup(token: &str) -> Option<MediaGrant> {
 /// purpose: it only stats the file and mints a token, and keeping it off the
 /// async runtime means it can never trip the nested-runtime class of bugs.
 #[tauri::command]
-pub fn media_stream_url(path: String) -> Result<String, String> {
-    mint_media_grant(&path)
+pub fn media_stream_url(app: AppHandle, path: String) -> Result<String, String> {
+    mint_media_grant(&app, &path)
 }
 
 /// MIME types the player asks this bridge for. `typefind` sniffs the bytes
@@ -228,15 +252,21 @@ async fn media_stream(AxumPath(token): AxumPath<String>, headers: HeaderMap) -> 
     let Some(grant) = media_grant_lookup(&token) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(mut file) = tokio::fs::File::open(&grant.path).await else {
-        return StatusCode::NOT_FOUND.into_response();
+
+    let (mut file_opt, total, mime): (Option<tokio::fs::File>, u64, String) = match &grant.source {
+        MediaSource::File(path) => {
+            let Ok(file) = tokio::fs::File::open(path).await else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let total = file
+                .metadata()
+                .await
+                .map(|meta| meta.len())
+                .unwrap_or_default();
+            (Some(file), total, media_mime(path).to_string())
+        }
+        MediaSource::ContentUri { size, mime, .. } => (None, *size, mime.clone()),
     };
-    let total = file
-        .metadata()
-        .await
-        .map(|meta| meta.len())
-        .unwrap_or_default();
-    let mime = media_mime(&grant.path);
 
     let range = headers
         .get("range")
@@ -271,12 +301,44 @@ async fn media_stream(AxumPath(token): AxumPath<String>, headers: HeaderMap) -> 
         );
         return (status, headers, Body::empty()).into_response();
     }
-    let length = end - start + 1;
+    let length = if total == 0 { 0 } else { end - start + 1 };
 
-    if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+    let body = if let Some(mut file) = file_opt.take() {
+        if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        Body::from_stream(ReaderStream::new(file.take(length)))
+    } else if let MediaSource::ContentUri { uri, app, .. } = grant.source {
+        let stream = futures::stream::unfold(
+            (uri, app, start, length),
+            move |(uri, app, pos, rem)| async move {
+                if rem == 0 {
+                    return None;
+                }
+                let take = (rem.min(262_144)) as usize;
+                let uri_c = uri.clone();
+                let app_c = app.clone();
+                let chunk = tokio::task::spawn_blocking(move || {
+                    crate::providers::app_hooks().content_uri_read_chunk(&app_c, &uri_c, pos, take)
+                })
+                .await
+                .ok()
+                .flatten()?;
+                if chunk.is_empty() {
+                    return None;
+                }
+                let read = chunk.len() as u64;
+                let next_rem = rem.saturating_sub(read);
+                Some((
+                    Ok::<axum::body::Bytes, std::io::Error>(axum::body::Bytes::from(chunk)),
+                    (uri, app, pos + read, next_rem),
+                ))
+            },
+        );
+        Body::from_stream(stream)
+    } else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-    let stream = ReaderStream::new(file.take(length));
+    };
 
     let mut response_headers = HeaderMap::new();
     response_headers.insert(
@@ -300,7 +362,7 @@ async fn media_stream(AxumPath(token): AxumPath<String>, headers: HeaderMap) -> 
         );
     }
 
-    (status, response_headers, Body::from_stream(stream)).into_response()
+    (status, response_headers, body).into_response()
 }
 
 /// One parsed `Range` header. Multi-range requests are refused (nobody sends
@@ -1121,11 +1183,8 @@ async fn slides_compile(
     let pages = svgs.len();
 
     let settings = config::load_settings(&state.app);
-    let out_dir = if !settings.download.default_output_dir.as_os_str().is_empty() {
-        settings.download.default_output_dir.clone()
-    } else {
-        libreget_core::core::paths::default_downloads_dir()
-    };
+    let raw_out_dir = settings.download.default_output_dir.to_string_lossy();
+    let out_dir = libreget_core::fs_paths::resolve_local_output_dir(&raw_out_dir);
     let _ = std::fs::create_dir_all(&out_dir);
     let safe_title = libreget_core::core::tools::sanitize_name(&title);
     let out_file = out_dir.join(format!("{}.pdf", safe_title));

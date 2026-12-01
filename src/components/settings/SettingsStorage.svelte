@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { pickFile, pickFiles } from "$lib/platform-picker";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
 
@@ -74,11 +74,9 @@
   }
 
   async function runDedupe() {
-    const chosen = await open({
-      multiple: true,
+    const paths = await pickFiles({
       title: $t("settings.storage.pick_files") as string,
     });
-    const paths = Array.isArray(chosen) ? chosen : chosen ? [chosen] : [];
     if (paths.length === 0) return;
 
     running = true;
@@ -116,8 +114,7 @@
   }
 
   async function probeSilence() {
-    const chosen = await open({
-      multiple: false,
+    const chosen = await pickFile({
       title: $t("settings.storage.pick_media") as string,
     });
     if (typeof chosen !== "string") return;

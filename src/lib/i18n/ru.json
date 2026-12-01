@@ -3283,7 +3283,8 @@
     "channel_new_auto": "{{channel}}: скачивание новых видео ({{count}})",
     "file_copied_to_clipboard": "Файл скопирован в буфер обмена",
     "drm_skipped": "Пропущено видео: {{count}} — защита DRM (FairPlay/SAMPLE-AES)",
-    "generic_download_complete": "{{name}} — скачивание завершено!"
+    "generic_download_complete": "{{name}} — скачивание завершено!",
+    "android_service_timeout": "Загрузки приостановлены из-за ограничения фоновой работы Android. Возобновите при готовности."
   },
   "reencode": {
     "title": "Перекодировать видео",
@@ -3825,7 +3826,9 @@
       "filename_template": "Шаблон имени файла",
       "filename_template_desc": "Шаблон вывода yt-dlp для скачиваемых файлов",
       "filename_template_preview": "Предпросмотр: {{preview}}",
-      "remove_saved_dir": "Убрать из списка"
+      "remove_saved_dir": "Убрать из списка",
+      "android_default_location": "Downloads / LibreGet (MediaStore)",
+      "reset_default": "Сбросить по умолчанию"
     },
     "update_available": "Доступен LibreGet {{version}}",
     "update_button": "обновить сейчас",
@@ -4583,7 +4586,19 @@
     "folder_current": "Текущая папка:",
     "folder_change": "Изменить папку",
     "folder_title": "Куда сохранять загрузки?",
-    "more_later": "Плагины для курсов и Telegram, глобальная горячая клавиша и статус в Discord — в настройках, когда захотите."
+    "more_later": "Плагины для курсов и Telegram, глобальная горячая клавиша и статус в Discord — в настройках, когда захотите.",
+    "android_title": "Уведомления и хранилище",
+    "android_desc": "Разрешите фоновые уведомления о загрузке и проверьте права доступа к памяти перед первой загрузкой.",
+    "notifications_title": "Уведомления о загрузках",
+    "notifications_desc": "Показывают прогресс и позволяют приостанавливать или отменять загрузки прямо из шторки.",
+    "allow_notifications": "Разрешить уведомления",
+    "permission_granted": "Разрешено",
+    "open_app_settings": "Открыть настройки",
+    "storage_permission_title": "Доступ к памяти (старый режим)",
+    "storage_permission_desc": "Требуется на Android 9 и ниже для сохранения файлов в общие папки.",
+    "allow_storage": "Разрешить доступ",
+    "output_default_android": "Downloads / LibreGet",
+    "use_default_folder": "По умолчанию"
   },
   "hints": {
     "librebox": "Вставьте сюда URL видео или другого медиа, которое хотите скачать.",

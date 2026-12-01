@@ -3283,7 +3283,8 @@
     "channel_new_auto": "{{channel}}: baixando {{count}} vídeo(s) novo(s)",
     "file_copied_to_clipboard": "Arquivo copiado para o clipboard",
     "drm_skipped": "{{count}} vídeo(s) ignorados — protegidos por DRM (FairPlay/SAMPLE-AES)",
-    "generic_download_complete": "{{name}} — download concluído!"
+    "generic_download_complete": "{{name}} — download concluído!",
+    "android_service_timeout": "Downloads pausados após o limite de tempo em segundo plano do Android. Toque para retomar quando quiser."
   },
   "reencode": {
     "title": "Re-codificar vídeo",
@@ -3825,7 +3826,9 @@
       "filename_template": "Template de nome",
       "filename_template_desc": "Template yt-dlp para nome dos arquivos baixados",
       "filename_template_preview": "Preview: {{preview}}",
-      "remove_saved_dir": "Remove"
+      "remove_saved_dir": "Remove",
+      "android_default_location": "Downloads / LibreGet (MediaStore)",
+      "reset_default": "Restaurar padrão"
     },
     "update_available": "LibreGet {{version}} está disponível",
     "update_button": "atualizar agora",
@@ -4583,7 +4586,19 @@
     "folder_current": "Pasta atual:",
     "folder_change": "Alterar pasta",
     "folder_title": "Onde guardar seus downloads?",
-    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them."
+    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them.",
+    "android_title": "Notificações e Armazenamento",
+    "android_desc": "Permita notificações de progresso em segundo plano e verifique as permissões de armazenamento antes do primeiro download.",
+    "notifications_title": "Notificações de download",
+    "notifications_desc": "Mostra o progresso ativo e permite pausar ou cancelar downloads pela barra de notificações.",
+    "allow_notifications": "Permitir notificações",
+    "permission_granted": "Permitido",
+    "open_app_settings": "Abrir configurações do app",
+    "storage_permission_title": "Acesso ao armazenamento legado",
+    "storage_permission_desc": "Necessário no Android 9 ou anterior para salvar downloads em pastas compartilhadas.",
+    "allow_storage": "Permitir armazenamento",
+    "output_default_android": "Downloads / LibreGet",
+    "use_default_folder": "Usar padrão"
   },
   "hints": {
     "librebox": "Cole aqui a URL do vídeo ou mídia que deseja baixar.",

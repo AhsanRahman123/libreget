@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { pickDirectory, pickFile } from "$lib/platform-picker";
   import { isAndroid } from "$lib/platform";
   import { t, locale, loadTranslations } from "$lib/i18n";
   import { syncTrayLabels } from "$lib/tray-labels";
@@ -52,10 +52,9 @@
   }
 
   async function chooseCookieFile() {
-    const selected = await open({
+    const selected = await pickFile({
       title: "Select cookies.txt file",
       filters: [{ name: "Cookies", extensions: ["txt"] }],
-      multiple: false,
     });
     if (selected && typeof selected === "string") {
       await updateSettings({ download: { cookie_file: selected } });
@@ -151,7 +150,7 @@
   }
 
   async function chooseFolder() {
-    const selected = await open({ directory: true, title: $t("settings.download.default_output_dir") });
+    const selected = await pickDirectory({ title: $t("settings.download.default_output_dir") as string });
     if (selected) {
       await updateSettings({ download: { default_output_dir: selected } });
     }

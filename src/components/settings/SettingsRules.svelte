@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { formatOutputDisplayPath, pickDirectory } from "$lib/platform-picker";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
 
@@ -97,7 +97,7 @@
   }
 
   async function pickFolder(i: number) {
-    const chosen = await open({ directory: true, title: $t("settings.rules.pick_folder") as string });
+    const chosen = await pickDirectory({ title: $t("settings.rules.pick_folder") as string });
     if (typeof chosen !== "string") return;
     rules[i].then.output_dir = chosen;
     void persist();
@@ -205,7 +205,7 @@
             <div class="rule-field">
               <span class="rule-label">{$t("settings.rules.then")}</span>
               <button type="button" class="button ghost" onclick={() => pickFolder(i)}>
-                {rule.then.output_dir ?? $t("settings.rules.choose_folder")}
+                {rule.then.output_dir ? formatOutputDisplayPath(rule.then.output_dir) : $t("settings.rules.choose_folder")}
               </button>
               <input
                 class="rule-quality"

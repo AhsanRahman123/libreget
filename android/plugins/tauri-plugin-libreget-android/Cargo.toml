@@ -12,6 +12,7 @@ tauri-plugin = { version = "~2.7", features = ["build"] }
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
+base64 = "0.22"
 libreget-app-core = { path = "../../../src-tauri/libreget-app-core", default-features = false, features = ["mobile"] }
 libreget-core = { path = "../../../src-tauri/libreget-core", default-features = false, features = ["mobile"] }
 libreget-plugin-courses = { path = "../../../src-tauri/plugins/courses", default-features = false, features = ["mobile"] }

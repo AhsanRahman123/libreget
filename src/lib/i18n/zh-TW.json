@@ -3283,7 +3283,8 @@
     "channel_new_auto": "{{channel}}：正在下載 {{count}} 個新影片",
     "file_copied_to_clipboard": "檔案已複製到剪貼簿",
     "drm_skipped": "已略過 {{count}} 部影片 — 受 DRM (FairPlay/SAMPLE-AES) 保護",
-    "generic_download_complete": "{{name}} — 下載完成！"
+    "generic_download_complete": "{{name}} — 下載完成！",
+    "android_service_timeout": "已達 Android 背景執行時間上限，下載已暫停。準備好時可手動繼續。"
   },
   "reencode": {
     "title": "重新編碼影片",
@@ -3825,7 +3826,9 @@
       "filename_template": "檔名範本",
       "filename_template_desc": "下載檔案使用的 yt-dlp 輸出範本",
       "filename_template_preview": "預覽: {{preview}}",
-      "remove_saved_dir": "Remove"
+      "remove_saved_dir": "Remove",
+      "android_default_location": "Downloads / LibreGet (MediaStore)",
+      "reset_default": "重設為預設值"
     },
     "update_available": "LibreGet {{version}} 可供更新",
     "update_button": "立即更新",
@@ -4583,7 +4586,19 @@
     "folder_current": "目前資料夾:",
     "folder_change": "變更資料夾",
     "folder_title": "下載資料夾",
-    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them."
+    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them.",
+    "android_title": "通知與儲存空間權限",
+    "android_desc": "在第一次下載前允許背景進度通知並確認儲存權限。",
+    "notifications_title": "下載通知",
+    "notifications_desc": "於通知列顯示即時進度，並可直接暫停或取消下載。",
+    "allow_notifications": "允許通知",
+    "permission_granted": "已允許",
+    "open_app_settings": "開啟應用程式設定",
+    "storage_permission_title": "舊版儲存存取權限",
+    "storage_permission_desc": "Android 9 及更舊版本需要此權限才能儲存檔案至共用資料夾。",
+    "allow_storage": "允許儲存",
+    "output_default_android": "Downloads / LibreGet",
+    "use_default_folder": "使用預設值"
   },
   "hints": {
     "librebox": "在此貼上您要下載的影片或媒體 URL。",

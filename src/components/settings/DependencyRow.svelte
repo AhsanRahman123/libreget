@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { open as openDialog } from "@tauri-apps/plugin-dialog";
+  import { pickFile } from "$lib/platform-picker";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { isAndroid } from "$lib/platform";
   import { t } from "$lib/i18n";
@@ -94,10 +94,8 @@
     }
     filters.push({ name: $t("settings.dependencies.filter_all_files") as string, extensions: ["*"] });
     try {
-      const selected = await openDialog({
+      const selected = await pickFile({
         title: $t("settings.dependencies.pick_dialog_title", { name }) as string,
-        multiple: false,
-        directory: false,
         filters,
       });
       if (!selected || typeof selected !== "string") return;

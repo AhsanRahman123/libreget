@@ -3283,7 +3283,8 @@
     "channel_new_auto": "{{channel}}: download di {{count}} nuovo/i video",
     "file_copied_to_clipboard": "File copiato negli appunti",
     "drm_skipped": "{{count}} video ignorati — protetti da DRM (FairPlay/SAMPLE-AES)",
-    "generic_download_complete": "{{name}} — download completato!"
+    "generic_download_complete": "{{name}} — download completato!",
+    "android_service_timeout": "Download in pausa per il limite di tempo in background di Android. Riprendi quando sei pronto."
   },
   "reencode": {
     "title": "Ricodifica video",
@@ -3825,7 +3826,9 @@
       "filename_template": "Modello nome file",
       "filename_template_desc": "Modello di output yt-dlp per i file scaricati",
       "filename_template_preview": "Anteprima: {{preview}}",
-      "remove_saved_dir": "Remove"
+      "remove_saved_dir": "Remove",
+      "android_default_location": "Downloads / LibreGet (MediaStore)",
+      "reset_default": "Ripristina predefinita"
     },
     "update_available": "LibreGet {{version}} è disponibile",
     "update_button": "aggiorna ora",
@@ -4583,7 +4586,19 @@
     "folder_current": "Cartella attuale:",
     "folder_change": "Cambia cartella",
     "folder_title": "Dove salvare i download?",
-    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them."
+    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them.",
+    "android_title": "Notifiche e Archiviazione",
+    "android_desc": "Consenti le notifiche di avanzamento in background e verifica i permessi di archiviazione prima del primo download.",
+    "notifications_title": "Notifiche di download",
+    "notifications_desc": "Mostra l'avanzamento attivo e ti consente di mettere in pausa o annullare i download dalla tendina delle notifiche.",
+    "allow_notifications": "Consenti notifiche",
+    "permission_granted": "Consentito",
+    "open_app_settings": "Apri impostazioni app",
+    "storage_permission_title": "Accesso archiviazione legacy",
+    "storage_permission_desc": "Richiesto su Android 9 e precedenti per salvare i file nelle cartelle condivise.",
+    "allow_storage": "Consenti archiviazione",
+    "output_default_android": "Downloads / LibreGet",
+    "use_default_folder": "Usa predefinita"
   },
   "hints": {
     "librebox": "Incolla qui l'URL del video o del media che vuoi scaricare.",

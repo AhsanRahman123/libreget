@@ -60,11 +60,22 @@ impl LibregetPlugin for ConvertPlugin {
                 }
 
                 "convert_file" => {
-                    let options: libreget_core::core::ffmpeg::ConversionOptions =
+                    let mut options: libreget_core::core::ffmpeg::ConversionOptions =
                         serde_json::from_value(
                             args.get("options").cloned().ok_or("missing 'options'")?,
                         )
                         .map_err(|e| e.to_string())?;
+                    if libreget_core::fs_paths::is_virtual_output_uri(&options.output_path) {
+                        let trimmed = options.output_path.trim();
+                        let (base_uri, file_name) = match trimmed.rsplit_once('/') {
+                            Some((dir, name)) if !name.is_empty() => (dir, name),
+                            _ => (trimmed, "converted.mp4"),
+                        };
+                        let local_dir = libreget_core::fs_paths::resolve_local_output_dir(base_uri);
+                        let _ = std::fs::create_dir_all(&local_dir);
+                        options.output_path =
+                            local_dir.join(file_name).to_string_lossy().into_owned();
+                    }
 
                     let conversion_id = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)

@@ -360,11 +360,20 @@ pub async fn cookies_add_account(request: AddAccountRequest) -> Result<AddAccoun
 }
 
 #[tauri::command]
-pub async fn cookies_export_to(request: ExportToRequest) -> Result<OkResponse, String> {
+pub async fn cookies_export_to(
+    app: tauri::AppHandle,
+    request: ExportToRequest,
+) -> Result<OkResponse, String> {
     let slug = request.slug.as_deref().unwrap_or(DEFAULT_SLUG);
     let content = storage::read_account_file(&request.domain, slug).map_err(|e| e.to_string())?;
-    std::fs::write(&request.destination_path, content)
-        .map_err(|e| format!("Failed to write {}: {e}", request.destination_path))?;
+    if request.destination_path.starts_with("content://") {
+        crate::providers::app_hooks()
+            .write_content_uri(&app, &request.destination_path, content.as_bytes())
+            .await?;
+    } else {
+        std::fs::write(&request.destination_path, content)
+            .map_err(|e| format!("Failed to write {}: {e}", request.destination_path))?;
+    }
     Ok(OkResponse { ok: true })
 }
 

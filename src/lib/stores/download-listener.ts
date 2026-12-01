@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { get } from "svelte/store";
 import { t } from "$lib/i18n";
+import { isAndroid } from "$lib/platform";
 import {
   upsertProgress,
   markComplete,
@@ -25,7 +26,7 @@ async function notifyComplete(title: string) {
   try {
     const n = await import("@tauri-apps/plugin-notification");
     let granted = await n.isPermissionGranted();
-    if (!granted) {
+    if (!granted && !isAndroid()) {
       granted = (await n.requestPermission()) === "granted";
     }
     if (granted) {

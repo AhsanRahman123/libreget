@@ -113,6 +113,7 @@ pub struct ForegroundServiceArgs {
     pub avg_percent: f64,
     pub total_speed_bytes_per_sec: f64,
     pub active_title: Option<String>,
+    pub prevent_sleep: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +122,8 @@ pub struct MediaStoreExportArgs {
     pub source_path: String,
     pub title: String,
     pub platform: String,
+    pub destination_uri: Option<String>,
+    pub organize_by_platform: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -186,6 +189,131 @@ pub struct PendingSharesResult {
     pub urls: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidPermissionsStatus {
+    #[serde(default)]
+    pub notifications: String,
+    #[serde(default)]
+    pub legacy_storage: String,
+    #[serde(default)]
+    pub needs_notifications_permission: bool,
+    #[serde(default)]
+    pub needs_legacy_storage: bool,
+    #[serde(default)]
+    pub notifications_enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafDirectoryResult {
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub uri: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPickedFileRequest {
+    #[serde(default)]
+    pub multiple: bool,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedFileEntry {
+    pub path: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPickedFileResult {
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub files: Vec<ImportedFileEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveDocumentRequest {
+    pub default_name: String,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveDocumentResult {
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub uri: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathOrUriArgs {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteContentUriArgs {
+    pub uri: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentUriArgs {
+    pub uri: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentUriStatResult {
+    #[serde(default)]
+    pub found: bool,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadContentUriChunkArgs {
+    pub uri: String,
+    pub offset: u64,
+    pub length: usize,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadContentUriChunkResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportInsets {
+    pub top: f64,
+    pub bottom: f64,
+    pub ime_bottom: f64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BridgeChannelEvent {
@@ -196,9 +324,9 @@ pub enum BridgeChannelEvent {
         line: String,
     },
     #[serde(rename_all = "camelCase")]
-    Share {
-        url: String,
-    },
+    Share { url: String },
+    #[serde(rename_all = "camelCase")]
+    ServiceAction { action: String },
     RuntimeInitialized(RuntimeCapabilities),
 }
 

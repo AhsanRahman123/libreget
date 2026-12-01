@@ -3,7 +3,15 @@
  * arquivo, progresso (`tool-progress`), formatação e erros. Cada tool é um
  * componente pequeno; o que se repete mora aqui.
  */
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { isAndroid } from "$lib/platform";
+import {
+  pickDirectory,
+  pickFile as platformPickFile,
+  pickFiles as platformPickFiles,
+  saveFilePath,
+} from "$lib/platform-picker";
 
 export type ToolProgress = {
   id: string;
@@ -30,36 +38,35 @@ export const FILTERS = {
 } satisfies Record<string, Filter[]>;
 
 export async function pickFile(filters?: Filter[]): Promise<string | null> {
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const r = await open({ multiple: false, directory: false, filters });
-  return typeof r === "string" ? r : null;
+  return platformPickFile({ filters });
 }
 
 export async function pickFiles(filters?: Filter[]): Promise<string[]> {
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const r = await open({ multiple: true, directory: false, filters });
-  if (Array.isArray(r)) return r;
-  return typeof r === "string" ? [r] : [];
+  return platformPickFiles({ filters });
 }
 
 export async function pickDir(): Promise<string | null> {
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const r = await open({ multiple: false, directory: true });
-  return typeof r === "string" ? r : null;
+  return pickDirectory();
 }
 
 export async function saveAs(defaultPath?: string, filters?: Filter[]): Promise<string | null> {
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  const r = await save({ defaultPath, filters });
-  return typeof r === "string" ? r : null;
+  return saveFilePath({ defaultPath, filters });
 }
 
 export async function reveal(path: string): Promise<void> {
+  if (isAndroid()) {
+    await invoke("reveal_file", { path });
+    return;
+  }
   const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
   await revealItemInDir(path);
 }
 
 export async function openPath(path: string): Promise<void> {
+  if (isAndroid()) {
+    await invoke("open_path_default", { path });
+    return;
+  }
   const { openPath: op } = await import("@tauri-apps/plugin-opener");
   await op(path);
 }

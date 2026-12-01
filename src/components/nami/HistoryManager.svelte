@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { convertFileSrc } from '@tauri-apps/api/core';
+  import { mediaSrc } from '$lib/media-src';
   import {
     getRecords,
     getFilteredRecords,
@@ -45,6 +46,28 @@
   let visibleRecords = $derived(filteredRecords.slice(0, visibleCount));
   let sentinelEl = $state<HTMLElement | null>(null);
   let failedImages = $state<Record<string, boolean>>({});
+  let resolvedContentUrls = $state<Record<string, string>>({});
+
+  $effect(() => {
+    for (const record of visibleRecords) {
+      if (record.file_path.startsWith('content://') && !(record.file_path in resolvedContentUrls)) {
+        const path = record.file_path;
+        resolvedContentUrls = { ...resolvedContentUrls, [path]: '' };
+        void mediaSrc(path).then((url) => {
+          if (url) {
+            resolvedContentUrls = { ...resolvedContentUrls, [path]: url };
+          }
+        });
+      }
+    }
+  });
+
+  function thumbSrc(path: string): string {
+    if (path.startsWith('content://')) {
+      return resolvedContentUrls[path] ?? '';
+    }
+    return convertFileSrc(path);
+  }
 
   $effect(() => {
     getPlatformFilter();
@@ -211,9 +234,9 @@
           }}
         >
           <div class="hm-media-icon" data-platform={record.platform}>
-            {#if isImageFile(record.file_path) && !failedImages[record.id]}
+            {#if isImageFile(record.file_path) && !failedImages[record.id] && thumbSrc(record.file_path)}
               <img
-                src={convertFileSrc(record.file_path)}
+                src={thumbSrc(record.file_path)}
                 alt={record.author || record.post_id}
                 class="hm-media-thumb"
                 loading="lazy"

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { pickDirectory, pickFile } from "$lib/platform-picker";
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
   import BilibiliPreviewExtras from "$components/librebox/BilibiliPreviewExtras.svelte";
@@ -754,12 +754,11 @@
         !settings?.download.auto_download_on_paste) ||
       !outputDir
     ) {
-      const selected = await open({
-        directory: true,
-        title: $t("settings.download.default_output_dir"),
+      const selected = await pickDirectory({
+        title: $t("settings.download.default_output_dir") as string,
       });
       if (!selected) return;
-      outputDir = selected as string;
+      outputDir = selected;
     }
 
     const currentUrl = url.trim();
@@ -862,12 +861,11 @@
         !settings?.download.auto_download_on_paste) ||
       !outputDir
     ) {
-      const selected = await open({
-        directory: true,
-        title: $t("settings.download.default_output_dir"),
+      const selected = await pickDirectory({
+        title: $t("settings.download.default_output_dir") as string,
       });
       if (!selected) return;
-      outputDir = selected as string;
+      outputDir = selected;
     }
 
     // B34: conferir antes de enfileirar. Sem isto, uma URL sem suporte ou
@@ -940,12 +938,11 @@
         !settings?.download.auto_download_on_paste) ||
       !outputDir
     ) {
-      const selected = await open({
-        directory: true,
-        title: $t("settings.download.default_output_dir"),
+      const selected = await pickDirectory({
+        title: $t("settings.download.default_output_dir") as string,
       });
       if (!selected) return;
-      outputDir = selected as string;
+      outputDir = selected;
     }
 
     libreState = { kind: "preparing", platform: "p2p" };
@@ -974,10 +971,9 @@
   }
 
   async function openTorrentFile() {
-    const selected = await open({
+    const selected = await pickFile({
       title: "Select .torrent file",
       filters: [{ name: "Torrent", extensions: ["torrent"] }],
-      multiple: false,
     });
     if (selected && typeof selected === "string") {
       url = selected;
@@ -986,10 +982,9 @@
   }
 
   async function openBatchFile() {
-    const selected = await open({
-      title: $t("librebox.batch_file_title"),
+    const selected = await pickFile({
+      title: $t("librebox.batch_file_title") as string,
       filters: [{ name: "Text", extensions: ["txt"] }],
-      multiple: false,
     });
     if (!selected || typeof selected !== "string") return;
     try {

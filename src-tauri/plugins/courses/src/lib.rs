@@ -40,11 +40,18 @@ fn extract_payload(args: &serde_json::Value) -> Result<String, String> {
 }
 
 fn extract_output_dir(args: &serde_json::Value) -> String {
-    args.get("output_dir")
+    let raw = args
+        .get("output_dir")
         .or(args.get("outputDir"))
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string()
+        .unwrap_or("");
+    if raw.trim().is_empty() || libreget_core::fs_paths::is_virtual_output_uri(raw) {
+        libreget_core::fs_paths::resolve_local_output_dir(raw)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        raw.to_string()
+    }
 }
 
 pub struct CoursesPlugin {

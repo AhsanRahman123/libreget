@@ -4,8 +4,9 @@ use anyhow::anyhow;
 use tauri::{plugin::PluginApi, AppHandle, Runtime};
 
 use crate::models::{
-    AuthWebViewRequest, AuthWebViewResult, InstallApkResult, MediaStoreExportResult,
-    RuntimeCapabilities, UpdateYtdlpResult,
+    AndroidPermissionsStatus, AuthWebViewRequest, AuthWebViewResult, ImportPickedFileRequest,
+    ImportPickedFileResult, InstallApkResult, MediaStoreExportResult, RuntimeCapabilities,
+    SafDirectoryResult, SaveDocumentRequest, SaveDocumentResult, UpdateYtdlpResult, ViewportInsets,
 };
 use libreget_core::core::external_runner::LineCallback;
 
@@ -63,6 +64,7 @@ impl<R: Runtime> LibreGetAndroid<R> {
         _avg_percent: f64,
         _total_speed_bytes_per_sec: f64,
         _active_title: Option<String>,
+        _prevent_sleep: bool,
     ) -> Result<(), String> {
         Ok(())
     }
@@ -72,6 +74,8 @@ impl<R: Runtime> LibreGetAndroid<R> {
         _source_path: &str,
         _title: &str,
         _platform: &str,
+        _destination_uri: Option<&str>,
+        _organize_by_platform: bool,
     ) -> Result<MediaStoreExportResult, String> {
         Ok(MediaStoreExportResult::default())
     }
@@ -97,6 +101,82 @@ impl<R: Runtime> LibreGetAndroid<R> {
         Err("Android yt-dlp updater is only available on Android".to_string())
     }
 
+    pub async fn check_permissions(&self) -> Result<AndroidPermissionsStatus, String> {
+        Ok(AndroidPermissionsStatus {
+            notifications: "granted".to_string(),
+            legacy_storage: "granted".to_string(),
+            needs_notifications_permission: false,
+            needs_legacy_storage: false,
+            notifications_enabled: true,
+        })
+    }
+
+    pub async fn request_notification_permission(
+        &self,
+    ) -> Result<AndroidPermissionsStatus, String> {
+        self.check_permissions().await
+    }
+
+    pub async fn request_storage_permission(&self) -> Result<AndroidPermissionsStatus, String> {
+        self.check_permissions().await
+    }
+
+    pub async fn open_app_settings(&self) -> Result<(), String> {
+        Err("Android app settings deep link is only available on Android".to_string())
+    }
+
+    pub async fn pick_saf_directory(&self) -> Result<SafDirectoryResult, String> {
+        Ok(SafDirectoryResult {
+            cancelled: true,
+            uri: None,
+            display_name: None,
+        })
+    }
+
+    pub async fn import_picked_file(
+        &self,
+        _request: ImportPickedFileRequest,
+    ) -> Result<ImportPickedFileResult, String> {
+        Ok(ImportPickedFileResult {
+            cancelled: true,
+            files: Vec::new(),
+        })
+    }
+
+    pub async fn save_document(
+        &self,
+        _request: SaveDocumentRequest,
+    ) -> Result<SaveDocumentResult, String> {
+        Ok(SaveDocumentResult {
+            cancelled: true,
+            uri: None,
+        })
+    }
+
+    pub async fn open_path_default(&self, _path: &str) -> Result<(), String> {
+        Err("Android file opener is only available on Android".to_string())
+    }
+
+    pub async fn reveal_file(&self, _path: &str) -> Result<(), String> {
+        Err("Android share/reveal is only available on Android".to_string())
+    }
+
+    pub async fn write_content_uri(&self, _uri: &str, _data: &[u8]) -> Result<(), String> {
+        Err("Android content URI writer is only available on Android".to_string())
+    }
+
+    pub fn stat_content_uri(&self, _uri: &str) -> Option<(u64, String)> {
+        None
+    }
+
+    pub fn read_content_uri_chunk(&self, _uri: &str, _offset: u64, _len: usize) -> Option<Vec<u8>> {
+        None
+    }
+
+    pub async fn get_viewport_insets(&self) -> Result<ViewportInsets, String> {
+        Ok(ViewportInsets::default())
+    }
+
     pub async fn activate_share_handler<F>(&self, _on_share: F)
     where
         F: Fn(String) + Send + Sync + 'static,
@@ -104,5 +184,11 @@ impl<R: Runtime> LibreGetAndroid<R> {
         if let Ok(mut guard) = self.share_dispatcher.lock() {
             *guard = Some(self.app.clone());
         }
+    }
+
+    pub fn activate_service_action_handler<F>(&self, _on_action: F)
+    where
+        F: Fn(String) + Send + Sync + 'static,
+    {
     }
 }

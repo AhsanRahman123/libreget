@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { open as openDialog } from "@tauri-apps/plugin-dialog";
+  import { pickFile as pickPlatformFile } from "$lib/platform-picker";
   import { emit } from "@tauri-apps/api/event";
   import { mediaSrc } from "$lib/media-src";
 
@@ -26,9 +26,7 @@
 
   async function pickFile() {
     try {
-      const picked = await openDialog({
-        multiple: false,
-        directory: false,
+      const picked = await pickPlatformFile({
         filters: [
           {
             name: "Video",

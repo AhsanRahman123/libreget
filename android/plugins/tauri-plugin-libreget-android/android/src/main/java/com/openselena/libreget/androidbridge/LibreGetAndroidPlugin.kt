@@ -1,17 +1,28 @@
 package com.openselena.libreget.androidbridge
 
+import android.Manifest
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.Settings
+import android.util.Base64
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
@@ -19,6 +30,7 @@ import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +67,7 @@ class ForegroundServiceArgs {
     var avgPercent: Double = 0.0
     var totalSpeedBytesPerSec: Double = 0.0
     var activeTitle: String? = null
+    var preventSleep: Boolean = true
 }
 
 @InvokeArg
@@ -62,6 +75,43 @@ class MediaStoreExportArgs {
     var sourcePath: String = ""
     var title: String = ""
     var platform: String = ""
+    var destinationUri: String? = null
+    var organizeByPlatform: Boolean = false
+}
+
+@InvokeArg
+class ImportPickedFileArgs {
+    var multiple: Boolean = false
+    var extensions: List<String> = emptyList()
+}
+
+@InvokeArg
+class SaveDocumentArgs {
+    var defaultName: String = "export"
+    var mimeType: String? = null
+}
+
+@InvokeArg
+class PathOrUriArgs {
+    var path: String = ""
+}
+
+@InvokeArg
+class WriteContentUriArgs {
+    var uri: String = ""
+    var dataBase64: String = ""
+}
+
+@InvokeArg
+class ContentUriArgs {
+    var uri: String = ""
+}
+
+@InvokeArg
+class ReadContentUriChunkArgs {
+    var uri: String = ""
+    var offset: Long = 0
+    var length: Int = 65536
 }
 
 @InvokeArg
@@ -92,7 +142,18 @@ class UpdateYtdlpArgs {
     var channel: String? = null
 }
 
-@TauriPlugin
+@TauriPlugin(
+    permissions = [
+        Permission(
+            alias = "notifications",
+            strings = [Manifest.permission.POST_NOTIFICATIONS],
+        ),
+        Permission(
+            alias = "legacyStorage",
+            strings = [Manifest.permission.WRITE_EXTERNAL_STORAGE],
+        ),
+    ],
+)
 class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
@@ -100,9 +161,24 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     @Volatile
     private var lastRuntimeCaps: BridgeCapabilities? = null
     private val pendingShareUrls = ConcurrentLinkedQueue<String>()
+    private val pendingServiceActions = ConcurrentLinkedQueue<String>()
 
     override fun load(webView: WebView) {
         super.load(webView)
+        AndroidViewportBridge.attachWebView(webView)
+        ServiceActionBridge.setListener { action ->
+            val ch = eventChannel
+            if (ch != null) {
+                ch.send(
+                    JSObject().apply {
+                        put("type", "serviceAction")
+                        put("action", action)
+                    },
+                )
+            } else {
+                pendingServiceActions.add(action)
+            }
+        }
         scope.launch {
             val appCtx = activity.applicationContext
             val caps = ProcessRunner.capabilities(appCtx)
@@ -126,6 +202,15 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         lastRuntimeCaps?.let { caps ->
             args.handler.send(buildCapabilitiesJson(activity.applicationContext, caps, typeTag = "runtimeInitialized"))
         }
+        while (true) {
+            val action = pendingServiceActions.poll() ?: break
+            args.handler.send(
+                JSObject().apply {
+                    put("type", "serviceAction")
+                    put("action", action)
+                },
+            )
+        }
         invoke.resolve()
     }
 
@@ -140,6 +225,488 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             put("urls", arr)
         }
         invoke.resolve(ret)
+    }
+
+    @Command
+    fun getAppPermissions(invoke: Invoke) {
+        invoke.resolve(buildPermissionsJson())
+    }
+
+    @Command
+    fun requestNotificationPermission(invoke: Invoke) {
+        val appCtx = activity.applicationContext
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            invoke.resolve(buildPermissionsJson())
+            return
+        }
+        if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            invoke.resolve(buildPermissionsJson())
+            return
+        }
+        requestPermissionForAlias("notifications", invoke, "notificationPermissionResult")
+    }
+
+    @PermissionCallback
+    fun notificationPermissionResult(invoke: Invoke) {
+        invoke.resolve(buildPermissionsJson())
+    }
+
+    @Command
+    fun requestStoragePermission(invoke: Invoke) {
+        val appCtx = activity.applicationContext
+        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) {
+            invoke.resolve(buildPermissionsJson())
+            return
+        }
+        if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
+            invoke.resolve(buildPermissionsJson())
+            return
+        }
+        requestPermissionForAlias("legacyStorage", invoke, "storagePermissionResult")
+    }
+
+    @PermissionCallback
+    fun storagePermissionResult(invoke: Invoke) {
+        invoke.resolve(buildPermissionsJson())
+    }
+
+    @Command
+    fun openAppSettings(invoke: Invoke) {
+        val appCtx = activity.applicationContext
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, appCtx.packageName)
+                }
+            } else {
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", appCtx.packageName, null),
+                )
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(intent)
+            invoke.resolve()
+        } catch (_: Throwable) {
+            try {
+                val fallback = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", appCtx.packageName, null),
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                activity.startActivity(fallback)
+                invoke.resolve()
+            } catch (e: Throwable) {
+                invoke.reject("Failed to open app settings: ${e.message}")
+            }
+        }
+    }
+
+    @Command
+    fun pickSafDirectory(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+            )
+        }
+        startActivityForResult(invoke, intent, "safDirectoryResult")
+    }
+
+    @ActivityCallback
+    fun safDirectoryResult(invoke: Invoke, result: ActivityResult) {
+        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+        if (uri == null) {
+            invoke.resolve(
+                JSObject().apply {
+                    put("cancelled", true)
+                },
+            )
+            return
+        }
+
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            activity.contentResolver.takePersistableUriPermission(uri, flags)
+        } catch (_: Throwable) {
+        }
+
+        val displayName = UriContentUtils.resolveTreeDisplayName(activity.applicationContext, uri)
+        invoke.resolve(
+            JSObject().apply {
+                put("cancelled", false)
+                put("uri", uri.toString())
+                put("displayName", displayName)
+            },
+        )
+    }
+
+    @Command
+    fun importPickedFile(invoke: Invoke) {
+        val args = invoke.parseArgs(ImportPickedFileArgs::class.java)
+        val mimeTypes = UriContentUtils.buildMimeTypesForFilters(args.extensions)
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (mimeTypes.size == 1) {
+                type = mimeTypes[0]
+            } else {
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
+            }
+            if (args.multiple) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+        }
+        startActivityForResult(invoke, intent, "importFileResult")
+    }
+
+    @ActivityCallback
+    fun importFileResult(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+            invoke.resolve(
+                JSObject().apply {
+                    put("cancelled", true)
+                    put("files", JSArray())
+                },
+            )
+            return
+        }
+
+        val uris = ArrayList<Uri>()
+        val data = result.data
+        val clip = data?.clipData
+        if (clip != null && clip.itemCount > 0) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { uris.add(it) }
+            }
+        } else {
+            data?.data?.let { uris.add(it) }
+        }
+
+        if (uris.isEmpty()) {
+            invoke.resolve(
+                JSObject().apply {
+                    put("cancelled", true)
+                    put("files", JSArray())
+                },
+            )
+            return
+        }
+
+        scope.launch {
+            val appCtx = activity.applicationContext
+            val arr = JSArray()
+            for (uri in uris) {
+                try {
+                    val entry = UriContentUtils.copyUriToSandbox(appCtx, uri)
+                    if (entry != null) {
+                        arr.put(
+                            JSObject().apply {
+                                put("path", entry.path)
+                                put("displayName", entry.displayName)
+                            },
+                        )
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            invoke.resolve(
+                JSObject().apply {
+                    put("cancelled", false)
+                    put("files", arr)
+                },
+            )
+        }
+    }
+
+    @Command
+    fun saveDocument(invoke: Invoke) {
+        val args = invoke.parseArgs(SaveDocumentArgs::class.java)
+        val fileName = args.defaultName.trim().ifEmpty { "export" }
+        val mime = args.mimeType?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+            val ext = File(fileName).extension.trim()
+            if (ext.isNotEmpty()) {
+                UriContentUtils.buildMimeTypesForFilters(listOf(ext)).firstOrNull() ?: "application/octet-stream"
+            } else {
+                "application/octet-stream"
+            }
+        }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mime
+            putExtra(Intent.EXTRA_TITLE, fileName)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(invoke, intent, "saveDocumentResult")
+    }
+
+    @ActivityCallback
+    fun saveDocumentResult(invoke: Invoke, result: ActivityResult) {
+        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+        if (uri == null) {
+            invoke.resolve(
+                JSObject().apply {
+                    put("cancelled", true)
+                },
+            )
+            return
+        }
+        try {
+            activity.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (_: Throwable) {
+        }
+        invoke.resolve(
+            JSObject().apply {
+                put("cancelled", false)
+                put("uri", uri.toString())
+            },
+        )
+    }
+
+    @Command
+    fun openPathDefault(invoke: Invoke) {
+        val args = invoke.parseArgs(PathOrUriArgs::class.java)
+        val appCtx = activity.applicationContext
+        val raw = args.path.trim()
+        if (raw.startsWith("media://", ignoreCase = true)) {
+            if (launchDownloadsView()) {
+                invoke.resolve()
+            } else {
+                invoke.reject("No file manager available to open Downloads")
+            }
+            return
+        }
+
+        val resolved = UriContentUtils.resolveUriForPathOrContent(appCtx, raw)
+        if (resolved == null) {
+            invoke.reject("Target file or folder no longer exists")
+            return
+        }
+
+        val (uri, mime) = resolved
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            activity.startActivity(viewIntent)
+            invoke.resolve()
+        } catch (_: ActivityNotFoundException) {
+            try {
+                val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "*/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(fallbackIntent)
+                invoke.resolve()
+            } catch (_: Throwable) {
+                invoke.reject("No Android app available to open this item")
+            }
+        } catch (e: Throwable) {
+            invoke.reject("Failed to open item: ${e.message}")
+        }
+    }
+
+    @Command
+    fun revealFile(invoke: Invoke) {
+        val args = invoke.parseArgs(PathOrUriArgs::class.java)
+        val appCtx = activity.applicationContext
+        val raw = args.path.trim()
+        if (raw.startsWith("media://", ignoreCase = true) || raw.isEmpty()) {
+            if (launchDownloadsView()) {
+                invoke.resolve()
+            } else {
+                invoke.reject("No file manager available to open Downloads")
+            }
+            return
+        }
+
+        val resolved = UriContentUtils.resolveUriForPathOrContent(appCtx, raw)
+        if (resolved == null) {
+            invoke.reject("Target file or folder no longer exists")
+            return
+        }
+
+        val (uri, mime) = resolved
+        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+            val viewDirIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                activity.startActivity(viewDirIntent)
+                invoke.resolve()
+                return
+            } catch (_: Throwable) {
+                if (launchDownloadsView()) {
+                    invoke.resolve()
+                    return
+                }
+            }
+        }
+
+        try {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri("", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, null).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(chooser)
+            invoke.resolve()
+        } catch (e: Throwable) {
+            invoke.reject("Failed to share/reveal item: ${e.message}")
+        }
+    }
+
+    @Command
+    fun writeContentUri(invoke: Invoke) {
+        val args = invoke.parseArgs(WriteContentUriArgs::class.java)
+        scope.launch {
+            try {
+                val bytes = Base64.decode(args.dataBase64, Base64.DEFAULT)
+                val ok = UriContentUtils.writeContentUri(activity.applicationContext, args.uri, bytes)
+                if (ok) {
+                    invoke.resolve()
+                } else {
+                    invoke.reject("Failed to open output stream for selected destination")
+                }
+            } catch (e: Throwable) {
+                invoke.reject("Failed to write destination file: ${e.message}")
+            }
+        }
+    }
+
+    @Command
+    fun statContentUri(invoke: Invoke) {
+        val args = invoke.parseArgs(ContentUriArgs::class.java)
+        scope.launch {
+            val stat = UriContentUtils.statContentUri(activity.applicationContext, args.uri)
+            invoke.resolve(
+                JSObject().apply {
+                    put("found", stat != null)
+                    put("size", stat?.size ?: 0L)
+                    put("mimeType", stat?.mimeType ?: "application/octet-stream")
+                    if (stat?.displayName != null) {
+                        put("displayName", stat.displayName)
+                    }
+                },
+            )
+        }
+    }
+
+    @Command
+    fun readContentUriChunk(invoke: Invoke) {
+        val args = invoke.parseArgs(ReadContentUriChunkArgs::class.java)
+        scope.launch {
+            val clampedLen = args.length.coerceIn(0, 1024 * 1024)
+            val bytes = UriContentUtils.readContentUriChunk(
+                activity.applicationContext,
+                args.uri,
+                args.offset,
+                clampedLen,
+            )
+            invoke.resolve(
+                JSObject().apply {
+                    put("ok", bytes != null)
+                    put(
+                        "dataBase64",
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        } else {
+                            ""
+                        },
+                    )
+                },
+            )
+        }
+    }
+
+    @Command
+    fun getViewportInsets(invoke: Invoke) {
+        val insets = AndroidViewportBridge.currentInsets()
+        invoke.resolve(
+            JSObject().apply {
+                put("top", insets.top.toDouble())
+                put("bottom", insets.bottom.toDouble())
+                put("imeBottom", insets.imeBottom.toDouble())
+            },
+        )
+    }
+
+    private fun launchDownloadsView(): Boolean {
+        return try {
+            val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun permissionStateString(alias: String): String {
+        val raw = try {
+            getPermissionState(alias)?.toString()?.trim()?.lowercase(Locale.ROOT)
+        } catch (_: Throwable) {
+            null
+        }
+        return when (raw) {
+            "granted" -> "granted"
+            "denied" -> "denied"
+            "prompt-with-rationale", "prompt_with_rationale" -> "prompt-with-rationale"
+            else -> "prompt"
+        }
+    }
+
+    private fun buildPermissionsJson(): JSObject {
+        val appCtx = activity.applicationContext
+        val needsNotifications = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        val needsLegacyStorage = Build.VERSION.SDK_INT <= Build.VERSION_CODES.P
+        val notificationsEnabled = try {
+            NotificationManagerCompat.from(appCtx).areNotificationsEnabled()
+        } catch (_: Throwable) {
+            true
+        }
+
+        val notifState = if (!needsNotifications) {
+            if (notificationsEnabled) "granted" else "denied"
+        } else if (
+            ContextCompat.checkSelfPermission(appCtx, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            "granted"
+        } else {
+            permissionStateString("notifications")
+        }
+
+        val storageState = if (!needsLegacyStorage) {
+            "granted"
+        } else if (
+            ContextCompat.checkSelfPermission(appCtx, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            "granted"
+        } else {
+            permissionStateString("legacyStorage")
+        }
+
+        return JSObject().apply {
+            put("notifications", notifState)
+            put("legacyStorage", storageState)
+            put("needsNotificationsPermission", needsNotifications)
+            put("needsLegacyStorage", needsLegacyStorage)
+            put("notificationsEnabled", notificationsEnabled)
+        }
     }
 
     private fun buildCapabilitiesJson(
@@ -288,6 +855,7 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             avgPercent = args.avgPercent,
             speedBps = args.totalSpeedBytesPerSec,
             activeTitle = args.activeTitle,
+            preventSleep = args.preventSleep,
         )
         invoke.resolve()
     }
@@ -300,6 +868,9 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 context = activity.applicationContext,
                 sourcePath = args.sourcePath,
                 title = args.title,
+                platform = args.platform,
+                destinationUri = args.destinationUri,
+                organizeByPlatform = args.organizeByPlatform,
             )
             val ret = JSObject().apply {
                 if (exported.exportedPath != null) put("exportedPath", exported.exportedPath)

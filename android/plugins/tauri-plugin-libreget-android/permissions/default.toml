@@ -1,3 +1,16 @@
 [default]
 description = "Default permissions for the LibreGet Android native bridge plugin"
-permissions = ["allow-get-runtime-capabilities"]
+permissions = [
+  "allow-get-runtime-capabilities",
+  "allow-check-permissions",
+  "allow-request-notification-permission",
+  "allow-request-storage-permission",
+  "allow-open-app-settings",
+  "allow-pick-saf-directory",
+  "allow-import-picked-file",
+  "allow-save-document",
+  "allow-open-path-default",
+  "allow-reveal-file",
+  "allow-write-content-uri",
+  "allow-get-viewport-insets",
+]

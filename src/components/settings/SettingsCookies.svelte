@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { open as openShell } from "@tauri-apps/plugin-shell";
-  import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+  import { saveFilePath } from "$lib/platform-picker";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
@@ -234,7 +234,7 @@
 
   async function handleExport(domain: string, slug: string) {
     try {
-      const saved = await saveDialog({
+      const saved = await saveFilePath({
         title: $t("settings.cookies.export_dialog_title") as string,
         defaultPath: `${domain}-cookies.txt`,
         filters: [{ name: "Netscape Cookies", extensions: ["txt"] }],

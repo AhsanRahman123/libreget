@@ -3,7 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { listen } from "@tauri-apps/api/event";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { pickDirectory } from "$lib/platform-picker";
   import CourseCard from "$components/hotmart/CourseCard.svelte";
   import CourseSectionsDialog from "$components/hotmart/CourseSectionsDialog.svelte";
   import { showToast } from "$lib/stores/toast-store.svelte";
@@ -468,12 +468,12 @@
     let outputDir: string | null = null;
 
     if (appSettings?.download.always_ask_path) {
-      outputDir = await open({ directory: true, title: $t("hotmart.choose_folder") }) as string | null;
+      outputDir = await pickDirectory({ title: $t("hotmart.choose_folder") as string });
       if (!outputDir) return;
     } else {
       outputDir = appSettings?.download.default_output_dir ?? null;
       if (!outputDir) {
-        outputDir = await open({ directory: true, title: $t("hotmart.choose_folder") }) as string | null;
+        outputDir = await pickDirectory({ title: $t("hotmart.choose_folder") as string });
         if (!outputDir) return;
       }
     }

@@ -268,8 +268,29 @@ pub async fn torrent_contents(url: String) -> Result<Vec<TorrentFileEntry>, Stri
     Ok(entries)
 }
 
+async fn export_tool_file_if_virtual(
+    app: &tauri::AppHandle,
+    written_path: &std::path::Path,
+    title: &str,
+    raw_output_dir: &str,
+) {
+    if libreget_core::fs_paths::is_virtual_output_uri(raw_output_dir) {
+        let _ = crate::providers::app_hooks()
+            .post_download_export(
+                app,
+                written_path,
+                title,
+                "tools",
+                raw_output_dir,
+                false,
+            )
+            .await;
+    }
+}
+
 #[tauri::command]
 pub async fn metadata_fetch(
+    app: tauri::AppHandle,
     url: String,
     output_dir: String,
 ) -> Result<MetadataFetchResult, String> {
@@ -286,24 +307,28 @@ pub async fn metadata_fetch(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("metadata");
     let title = sanitize_filename::sanitize(raw_title);
-    let dir = std::path::Path::new(&output_dir);
-    tokio::fs::create_dir_all(dir)
+    let dir = libreget_core::fs_paths::resolve_local_output_dir(&output_dir);
+    tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
 
     let mut saved = Vec::new();
 
     let info_name = format!("{title}.info.json");
+    let info_path = dir.join(&info_name);
     let info_body = serde_json::to_vec_pretty(&json).map_err(|e| e.to_string())?;
-    tokio::fs::write(dir.join(&info_name), info_body)
+    tokio::fs::write(&info_path, info_body)
         .await
         .map_err(|e| e.to_string())?;
+    export_tool_file_if_virtual(&app, &info_path, &info_name, &output_dir).await;
     saved.push(info_name);
 
     if let Some(desc) = json.get("description").and_then(|v| v.as_str()) {
         if !desc.trim().is_empty() {
             let dname = format!("{title}.description.txt");
-            if tokio::fs::write(dir.join(&dname), desc).await.is_ok() {
+            let dpath = dir.join(&dname);
+            if tokio::fs::write(&dpath, desc).await.is_ok() {
+                export_tool_file_if_virtual(&app, &dpath, &dname, &output_dir).await;
                 saved.push(dname);
             }
         }
@@ -317,7 +342,9 @@ pub async fn metadata_fetch(
                 if resp.status().is_success() {
                     if let Ok(bytes) = resp.bytes().await {
                         let tname = format!("{title}.jpg");
-                        if tokio::fs::write(dir.join(&tname), &bytes).await.is_ok() {
+                        let tpath = dir.join(&tname);
+                        if tokio::fs::write(&tpath, &bytes).await.is_ok() {
+                            export_tool_file_if_virtual(&app, &tpath, &tname, &output_dir).await;
                             saved.push(tname);
                         }
                     }
@@ -396,6 +423,7 @@ pub async fn thumbnails_list(url: String) -> Result<ThumbnailListResult, String>
 
 #[tauri::command]
 pub async fn thumbnail_save(
+    app: tauri::AppHandle,
     thumb_url: String,
     output_dir: String,
     file_name: String,
@@ -418,13 +446,15 @@ pub async fn thumbnail_save(
     } else {
         format!("{safe}.jpg")
     };
-    let dir = std::path::Path::new(&output_dir);
-    tokio::fs::create_dir_all(dir)
+    let dir = libreget_core::fs_paths::resolve_local_output_dir(&output_dir);
+    tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
-    tokio::fs::write(dir.join(&safe), &bytes)
+    let target = dir.join(&safe);
+    tokio::fs::write(&target, &bytes)
         .await
         .map_err(|e| e.to_string())?;
+    export_tool_file_if_virtual(&app, &target, &safe, &output_dir).await;
     Ok(safe)
 }
 
@@ -532,6 +562,7 @@ fn ensure_ext(name: &str, ext: &str) -> String {
 
 #[tauri::command]
 pub async fn subtitles_save(
+    app: tauri::AppHandle,
     sub_url: String,
     ext: String,
     output_dir: String,
@@ -541,19 +572,22 @@ pub async fn subtitles_save(
         .build()
         .map_err(|e| e.to_string())?;
     let body = fetch_text(&client, &sub_url).await?;
-    let dir = std::path::Path::new(&output_dir);
-    tokio::fs::create_dir_all(dir)
+    let dir = libreget_core::fs_paths::resolve_local_output_dir(&output_dir);
+    tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
     let safe = ensure_ext(&file_name, if ext.is_empty() { "srt" } else { &ext });
-    tokio::fs::write(dir.join(&safe), body)
+    let target = dir.join(&safe);
+    tokio::fs::write(&target, body)
         .await
         .map_err(|e| e.to_string())?;
+    export_tool_file_if_virtual(&app, &target, &safe, &output_dir).await;
     Ok(safe)
 }
 
 #[tauri::command]
 pub async fn subtitles_merge(
+    app: tauri::AppHandle,
     primary_url: String,
     secondary_url: String,
     format: String,
@@ -571,14 +605,16 @@ pub async fn subtitles_merge(
     } else {
         libreget_core::core::subtitle_merge::merge_bilingual_srt(&primary, &secondary)
     };
-    let dir = std::path::Path::new(&output_dir);
-    tokio::fs::create_dir_all(dir)
+    let dir = libreget_core::fs_paths::resolve_local_output_dir(&output_dir);
+    tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
     let safe = ensure_ext(&file_name, if is_vtt { "vtt" } else { "srt" });
-    tokio::fs::write(dir.join(&safe), merged)
+    let target = dir.join(&safe);
+    tokio::fs::write(&target, merged)
         .await
         .map_err(|e| e.to_string())?;
+    export_tool_file_if_virtual(&app, &target, &safe, &output_dir).await;
     Ok(safe)
 }
 
@@ -721,6 +757,7 @@ pub async fn chapters_fetch(url: String) -> Result<ChaptersResult, String> {
 
 #[tauri::command]
 pub async fn tools_save_text(
+    app: tauri::AppHandle,
     output_dir: String,
     file_name: String,
     content: String,
@@ -729,13 +766,15 @@ pub async fn tools_save_text(
     if safe.is_empty() {
         return Err("invalid file name".to_string());
     }
-    let dir = std::path::Path::new(&output_dir);
-    tokio::fs::create_dir_all(dir)
+    let dir = libreget_core::fs_paths::resolve_local_output_dir(&output_dir);
+    tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
-    tokio::fs::write(dir.join(&safe), content)
+    let target = dir.join(&safe);
+    tokio::fs::write(&target, content)
         .await
         .map_err(|e| e.to_string())?;
+    export_tool_file_if_virtual(&app, &target, &safe, &output_dir).await;
     Ok(safe)
 }
 
@@ -1739,8 +1778,8 @@ pub async fn reveal_file(path: String) -> Result<(), String> {
 
 #[cfg(not(feature = "desktop"))]
 #[tauri::command]
-pub async fn reveal_file(_path: String) -> Result<(), String> {
-    Err("reveal_file is not supported on mobile".to_string())
+pub async fn reveal_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    crate::providers::app_hooks().reveal_file(&app, &path).await
 }
 
 #[cfg(feature = "desktop")]
@@ -1754,8 +1793,10 @@ pub async fn open_path_default(path: String) -> Result<(), String> {
 
 #[cfg(not(feature = "desktop"))]
 #[tauri::command]
-pub async fn open_path_default(_path: String) -> Result<(), String> {
-    Err("open_path_default is not supported on mobile".to_string())
+pub async fn open_path_default(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    crate::providers::app_hooks()
+        .open_path_default(&app, &path)
+        .await
 }
 
 pub fn sanitize_explorer_path(path: &str) -> String {

@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.util.Locale
 
@@ -22,24 +23,47 @@ object MediaStoreExporter {
     private val AUDIO_EXTS = setOf("mp3", "m4a", "flac", "opus", "ogg", "wav", "aac", "wma")
     private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif")
 
-    fun export(context: Context, sourcePath: String, title: String): ExportResult {
+    fun export(
+        context: Context,
+        sourcePath: String,
+        title: String,
+        platform: String = "",
+        destinationUri: String? = null,
+        organizeByPlatform: Boolean = false,
+    ): ExportResult {
+        val appCtx = context.applicationContext
         val source = File(sourcePath)
         if (!source.exists()) {
             return ExportResult(null, null, null)
         }
 
+        val platformDir = if (organizeByPlatform) sanitizePlatformDir(platform) else null
+        val normalizedDest = destinationUri?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (normalizedDest != null && normalizedDest.startsWith("content://", ignoreCase = true)) {
+            val safResult = exportToSafTree(appCtx, source, normalizedDest, platformDir)
+            if (safResult != null) {
+                return safResult
+            }
+        }
+
         if (source.isDirectory) {
             var count = 0
             source.walkTopDown().maxDepth(3).filter { it.isFile && !it.name.startsWith(".") }.forEach { f ->
-                if (count < 64) {
-                    exportSingleFile(context.applicationContext, f, deleteStagedOnSuccess = false)
+                if (count < 256) {
+                    exportSingleFileMediaStore(appCtx, f, platformDir, deleteStagedOnSuccess = false)
                     count++
                 }
             }
             return ExportResult(source.absolutePath, null, null)
         }
 
-        return exportSingleFile(context.applicationContext, source, deleteStagedOnSuccess = true)
+        return exportSingleFileMediaStore(
+            appCtx,
+            source,
+            platformDir,
+            deleteStagedOnSuccess = isStagingPath(appCtx, source),
+        )
     }
 
     private enum class MediaKind { Video, Audio, Image, Download }
@@ -63,23 +87,168 @@ object MediaStoreExporter {
         }
     }
 
-    private fun relativeDirFor(kind: MediaKind): String = when (kind) {
-        MediaKind.Video -> "${Environment.DIRECTORY_MOVIES}/LibreGet"
-        MediaKind.Audio -> "${Environment.DIRECTORY_MUSIC}/LibreGet"
-        MediaKind.Image -> "${Environment.DIRECTORY_PICTURES}/LibreGet"
-        MediaKind.Download -> "${Environment.DIRECTORY_DOWNLOADS}/LibreGet"
+    private fun relativeDirFor(kind: MediaKind, platformDir: String?): String {
+        val root = when (kind) {
+            MediaKind.Video -> "${Environment.DIRECTORY_MOVIES}/LibreGet"
+            MediaKind.Audio -> "${Environment.DIRECTORY_MUSIC}/LibreGet"
+            MediaKind.Image -> "${Environment.DIRECTORY_PICTURES}/LibreGet"
+            MediaKind.Download -> "${Environment.DIRECTORY_DOWNLOADS}/LibreGet"
+        }
+        return if (platformDir != null) "$root/$platformDir" else root
     }
 
-    private fun exportSingleFile(
+    private fun sanitizePlatformDir(raw: String): String? {
+        val cleaned = raw.trim()
+            .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            .trim('.', ' ')
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == ".." || cleaned.equals("unknown", ignoreCase = true)) {
+            return null
+        }
+        return cleaned.take(48)
+    }
+
+    private fun isStagingPath(appCtx: Context, file: File): Boolean {
+        return try {
+            val canonical = file.canonicalPath
+            val filesRoot = appCtx.filesDir.canonicalPath + File.separator
+            val cacheRoot = appCtx.cacheDir.canonicalPath + File.separator
+            canonical.startsWith(filesRoot) || canonical.startsWith(cacheRoot)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun exportToSafTree(
         appCtx: Context,
         source: File,
+        treeUriString: String,
+        platformDir: String?,
+    ): ExportResult? {
+        return try {
+            val treeUri = Uri.parse(treeUriString)
+            val rootDoc = DocumentFile.fromTreeUri(appCtx, treeUri) ?: return null
+            if (!rootDoc.canWrite()) return null
+
+            var baseDoc = rootDoc
+            if (platformDir != null) {
+                baseDoc = findOrCreateSubdir(baseDoc, platformDir) ?: return null
+            }
+
+            if (source.isDirectory) {
+                val courseDir = findOrCreateSubdir(baseDoc, source.name) ?: return null
+                val staging = isStagingPath(appCtx, source)
+                var count = 0
+                var allCopied = true
+                source.walkTopDown().maxDepth(4).filter { it.isFile && !it.name.startsWith(".") }.forEach { f ->
+                    if (count < 256) {
+                        val relParent = f.parentFile?.relativeToOrNull(source)?.path?.takeIf { it.isNotBlank() && it != "." }
+                        var parentDoc = courseDir
+                        if (relParent != null) {
+                            for (segment in relParent.split(File.separatorChar)) {
+                                if (segment.isBlank() || segment == "." || segment == "..") continue
+                                parentDoc = findOrCreateSubdir(parentDoc, segment) ?: break
+                            }
+                        }
+                        val mime = resolveMimeType(f, classifyExt(f.extension))
+                        val copiedUri = copyFileToSafDir(appCtx, f, parentDoc, mime)
+                        if (copiedUri != null) {
+                            if (staging) f.delete()
+                        } else {
+                            allCopied = false
+                        }
+                        count++
+                    }
+                }
+                if (staging && allCopied) {
+                    pruneEmptyDirs(source)
+                }
+                val uriStr = courseDir.uri.toString()
+                return ExportResult(exportedPath = uriStr, contentUri = uriStr, mimeType = null)
+            }
+
+            val kind = classifyExt(source.extension)
+            val mime = resolveMimeType(source, kind)
+            val destUri = copyFileToSafDir(appCtx, source, baseDoc, mime) ?: return null
+            if (isStagingPath(appCtx, source)) {
+                source.delete()
+            }
+            val uriStr = destUri.toString()
+            ExportResult(exportedPath = uriStr, contentUri = uriStr, mimeType = mime)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun copyFileToSafDir(
+        appCtx: Context,
+        source: File,
+        targetDir: DocumentFile,
+        mime: String,
+    ): Uri? {
+        val uniqueName = uniqueSafFileName(targetDir, source.name)
+        val created = targetDir.createFile(mime, uniqueName) ?: return null
+        return try {
+            appCtx.contentResolver.openOutputStream(created.uri, "w")?.use { output ->
+                source.inputStream().use { input ->
+                    input.copyTo(output, 65536)
+                }
+                output.flush()
+            } ?: run {
+                created.delete()
+                return null
+            }
+            created.uri
+        } catch (_: Throwable) {
+            try {
+                created.delete()
+            } catch (_: Throwable) {
+            }
+            null
+        }
+    }
+
+    private fun findOrCreateSubdir(parent: DocumentFile, name: String): DocumentFile? {
+        val existing = parent.findFile(name)
+        if (existing != null && existing.isDirectory) return existing
+        return parent.createDirectory(name)
+    }
+
+    private fun uniqueSafFileName(dir: DocumentFile, originalName: String): String {
+        if (dir.findFile(originalName) == null) return originalName
+        val f = File(originalName)
+        val base = f.nameWithoutExtension
+        val ext = f.extension
+        var counter = 1
+        while (counter < 1000) {
+            val candidate = if (ext.isEmpty()) "$base ($counter)" else "$base ($counter).$ext"
+            if (dir.findFile(candidate) == null) return candidate
+            counter++
+        }
+        return "${System.currentTimeMillis()}_$originalName"
+    }
+
+    private fun pruneEmptyDirs(root: File) {
+        try {
+            root.walkBottomUp().forEach { entry ->
+                if (entry.isDirectory && entry.listFiles()?.isEmpty() == true) {
+                    entry.delete()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun exportSingleFileMediaStore(
+        appCtx: Context,
+        source: File,
+        platformDir: String?,
         deleteStagedOnSuccess: Boolean,
     ): ExportResult {
         val kind = classifyExt(source.extension)
         val mime = resolveMimeType(source, kind)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return exportViaMediaStoreQ(appCtx, source, kind, mime, deleteStagedOnSuccess)
+            return exportViaMediaStoreQ(appCtx, source, kind, mime, platformDir, deleteStagedOnSuccess)
         }
 
         val publicBase = when (kind) {
@@ -89,7 +258,8 @@ object MediaStoreExporter {
             MediaKind.Download -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         }
         return try {
-            val destDir = File(publicBase, "LibreGet")
+            val rootDir = File(publicBase, "LibreGet")
+            val destDir = if (platformDir != null) File(rootDir, platformDir) else rootDir
             if (!destDir.exists()) destDir.mkdirs()
             val destFile = uniqueTargetFile(destDir, source.name)
             source.inputStream().use { input ->
@@ -98,7 +268,8 @@ object MediaStoreExporter {
                 }
             }
             MediaScannerConnection.scanFile(appCtx, arrayOf(destFile.absolutePath), arrayOf(mime), null)
-            if (deleteStagedOnSuccess && destFile.length() == source.length()) {
+            val copied = destFile.exists() && destFile.length() == source.length()
+            if (deleteStagedOnSuccess && copied) {
                 source.delete()
             }
             ExportResult(destFile.absolutePath, Uri.fromFile(destFile).toString(), mime)
@@ -113,6 +284,7 @@ object MediaStoreExporter {
         source: File,
         kind: MediaKind,
         mime: String,
+        platformDir: String?,
         deleteStagedOnSuccess: Boolean,
     ): ExportResult {
         val resolver = appCtx.contentResolver
@@ -126,7 +298,7 @@ object MediaStoreExporter {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, source.name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDirFor(kind))
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDirFor(kind, platformDir))
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
 
@@ -134,9 +306,10 @@ object MediaStoreExporter {
             ?: return ExportResult(source.absolutePath, null, mime)
 
         try {
+            var copiedBytes = 0L
             resolver.openOutputStream(itemUri)?.use { output ->
                 source.inputStream().use { input ->
-                    input.copyTo(output, 65536)
+                    copiedBytes = input.copyTo(output, 65536)
                 }
             } ?: run {
                 resolver.delete(itemUri, null, null)
@@ -153,13 +326,14 @@ object MediaStoreExporter {
                 ?.takeIf { it.exists() && it.canRead() && it.length() == source.length() }
                 ?.absolutePath
 
-            if (deleteStagedOnSuccess && usablePublicPath != null && usablePublicPath != source.absolutePath) {
+            val uriStr = itemUri.toString()
+            if (deleteStagedOnSuccess && copiedBytes == source.length() && usablePublicPath != source.absolutePath) {
                 source.delete()
             }
 
             return ExportResult(
-                exportedPath = usablePublicPath ?: source.absolutePath,
-                contentUri = itemUri.toString(),
+                exportedPath = usablePublicPath ?: uriStr,
+                contentUri = uriStr,
                 mimeType = mime,
             )
         } catch (_: Throwable) {

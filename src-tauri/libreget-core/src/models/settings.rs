@@ -498,7 +498,7 @@ impl Default for AppSettings {
                 language: "en".into(),
             },
             download: DownloadSettings {
-                default_output_dir: crate::core::paths::default_downloads_dir(),
+                default_output_dir: crate::core::paths::default_user_output_dir(),
                 saved_output_dirs: Vec::new(),
                 always_ask_path: false,
                 video_quality: "720p".into(),

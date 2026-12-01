@@ -3283,7 +3283,8 @@
     "channel_new_auto": "{{channel}}: downloading {{count}} new video(s)",
     "file_copied_to_clipboard": "File copied to clipboard",
     "drm_skipped": "{{count}} video(s) skipped — protected by DRM (FairPlay/SAMPLE-AES)",
-    "generic_download_complete": "{{name}} — download complete!"
+    "generic_download_complete": "{{name}} — download complete!",
+    "android_service_timeout": "Downloads paused after Android's background time limit. Tap resume when ready."
   },
   "reencode": {
     "title": "Re-encode video",
@@ -3825,7 +3826,9 @@
       "filename_template": "Filename template",
       "filename_template_desc": "yt-dlp output template for downloaded files",
       "filename_template_preview": "Preview: {{preview}}",
-      "remove_saved_dir": "Remove"
+      "remove_saved_dir": "Remove",
+      "android_default_location": "Downloads / LibreGet (MediaStore)",
+      "reset_default": "Reset to default"
     },
     "update_available": "LibreGet {{version}} is available",
     "update_button": "update now",
@@ -4583,7 +4586,19 @@
     "folder_current": "Downloads go to",
     "folder_change": "Change folder",
     "folder_title": "Where to save your downloads?",
-    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them."
+    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them.",
+    "android_title": "Notifications & Storage",
+    "android_desc": "Allow background download progress notifications and verify storage permissions before your first download.",
+    "notifications_title": "Download notifications",
+    "notifications_desc": "Shows active progress and lets you pause or cancel downloads from the notification shade.",
+    "allow_notifications": "Allow notifications",
+    "permission_granted": "Allowed",
+    "open_app_settings": "Open App Settings",
+    "storage_permission_title": "Legacy storage access",
+    "storage_permission_desc": "Required on Android 9 and older so LibreGet can save downloads to shared folders.",
+    "allow_storage": "Allow storage",
+    "output_default_android": "Downloads / LibreGet",
+    "use_default_folder": "Use default"
   },
   "hints": {
     "librebox": "Paste the URL of the video or media you want to download here.",

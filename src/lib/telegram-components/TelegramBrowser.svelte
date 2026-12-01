@@ -4,7 +4,7 @@
   import { cubicOut } from "svelte/easing";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { t } from "$lib/i18n";
-  import { open as openDialog } from "@tauri-apps/plugin-dialog";
+  import { pickDirectory, pickFiles } from "$lib/platform-picker";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import TelegramMediaPlayer from "./TelegramMediaPlayer.svelte";
   import AlbumCarouselModal from "./AlbumCarouselModal.svelte";
@@ -149,7 +149,7 @@
 
   async function pickOutputDir() {
     try {
-      const selected = await openDialog({ directory: true, multiple: false });
+      const selected = await pickDirectory();
       if (typeof selected === "string" && selected.length > 0) {
         outputDirOverride = selected;
         await studyLibraryTelegramSettingsSave({ default_output_dir: selected });
@@ -422,11 +422,9 @@
     if (!selectedChat || uploadBusy) return;
     uploadBusy = true;
     try {
-      const picked = await openDialog({ multiple: true });
-      if (!picked) return;
-      const paths = Array.isArray(picked) ? picked : [picked];
-      for (const p of paths) {
-        const filePath = typeof p === "string" ? p : (p as { path: string }).path;
+      const paths = await pickFiles();
+      if (paths.length === 0) return;
+      for (const filePath of paths) {
         await enqueueTelegramUpload({
           chat: selectedChat,
           filePath,

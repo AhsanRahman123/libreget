@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { open } from '@tauri-apps/plugin-dialog';
+  import { formatOutputDisplayPath, pickDirectory, pickFile } from '$lib/platform-picker';
   import {
     getOutputDir,
     getCookiesFile,
@@ -40,9 +40,7 @@
 
   async function browseOutputDir() {
     try {
-      const selected = await open({
-        directory: true,
-        multiple: false,
+      const selected = await pickDirectory({
         title: 'Select Nami Output Directory',
       });
       if (selected && typeof selected === 'string') {
@@ -55,9 +53,7 @@
 
   async function browseCookiesFile() {
     try {
-      const selected = await open({
-        directory: false,
-        multiple: false,
+      const selected = await pickFile({
         title: 'Select Netscape Cookies File',
         filters: [
           { name: 'Netscape Cookies (*.txt, *.cookies)', extensions: ['txt', 'cookies'] },
@@ -119,7 +115,7 @@
       </div>
       <div class="sm-action-col">
         <span class="sm-path-text" title={outputDir || 'Not configured'}>
-          {outputDir || 'Not configured'}
+          {outputDir ? formatOutputDisplayPath(outputDir) : 'Not configured'}
         </span>
         <button type="button" class="btn btn-secondary" onclick={browseOutputDir}>
           Browse...

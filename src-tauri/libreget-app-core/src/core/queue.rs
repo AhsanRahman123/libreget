@@ -1563,8 +1563,9 @@ async fn spawn_download_inner(
 
     let settings = config::load_settings(&app);
     let tmpl = settings.download.filename_template.clone();
-    let mut final_output_dir = std::path::PathBuf::from(&output_dir);
-    if settings.download.organize_by_platform {
+    let is_virtual_dest = libreget_core::fs_paths::is_virtual_output_uri(&output_dir);
+    let mut final_output_dir = libreget_core::fs_paths::resolve_local_output_dir(&output_dir);
+    if settings.download.organize_by_platform && !is_virtual_dest {
         final_output_dir = final_output_dir.join(&platform_name);
     }
     let torrent_id_slot = Arc::new(tokio::sync::Mutex::new(None));
@@ -2000,7 +2001,14 @@ async fn spawn_download_inner(
 
             let final_path = if !is_seeding {
                 crate::providers::app_hooks()
-                    .post_download_export(&app, &dl.file_path, &info.title, &platform_name)
+                    .post_download_export(
+                        &app,
+                        &dl.file_path,
+                        &info.title,
+                        &platform_name,
+                        &output_dir,
+                        settings.download.organize_by_platform,
+                    )
                     .await
                     .unwrap_or(dl.file_path)
             } else {

@@ -6,6 +6,15 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <receiver
+            android:name="com.openselena.libreget.androidbridge.DownloadNotificationActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.openselena.libreget.ACTION_PAUSE_ALL" />
+                <action android:name="com.openselena.libreget.ACTION_CANCEL_ALL" />
+            </intent-filter>
+        </receiver>
+
         <activity
             android:name="com.openselena.libreget.androidbridge.AuthWebViewActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"

@@ -2,7 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { pickDirectory } from "$lib/platform-picker";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { getSettings } from "$lib/stores/settings-store.svelte";
   import { onBatchFileStatus, type BatchFileStatusPayload } from "$lib/stores/download-listener";
@@ -733,11 +733,11 @@
   async function resolveOutputDir(): Promise<string | null> {
     const appSettings = getSettings();
     if (appSettings?.download.always_ask_path) {
-      return (await open({ directory: true, title: $t("telegram.choose_folder") })) as string | null;
+      return pickDirectory({ title: $t("telegram.choose_folder") as string });
     }
     const defaultDir = appSettings?.download.default_output_dir ?? null;
     if (defaultDir) return defaultDir;
-    return (await open({ directory: true, title: $t("telegram.choose_folder") })) as string | null;
+    return pickDirectory({ title: $t("telegram.choose_folder") as string });
   }
 
   async function downloadItem(item: TelegramMediaItem) {

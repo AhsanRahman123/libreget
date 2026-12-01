@@ -30,6 +30,10 @@ pub fn default_downloads_dir() -> PathBuf {
     crate::fs_paths::app_paths().downloads_dir()
 }
 
+pub fn default_user_output_dir() -> PathBuf {
+    crate::fs_paths::app_paths().default_output_dir()
+}
+
 pub fn app_cache_dir() -> Option<PathBuf> {
     if crate::fs_paths::has_custom_paths() {
         let dir = crate::fs_paths::app_paths().cache_dir();

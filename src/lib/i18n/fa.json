@@ -3283,7 +3283,8 @@
     "channel_new_auto": "{{channel}}: در حال دانلود {{count}} ویدیوی جدید",
     "file_copied_to_clipboard": "فایل در کلیپ‌بورد کپی شد",
     "drm_skipped": "{{count}} ویدیو رد شد — محافظت‌شده با DRM (FairPlay/SAMPLE-AES)",
-    "generic_download_complete": "{{name}} — دانلود کامل شد!"
+    "generic_download_complete": "{{name}} — دانلود کامل شد!",
+    "android_service_timeout": "دانلودها پس از پایان محدودیت زمانی پس‌زمینه اندروید متوقف شدند. برای ادامه از سر بگیرید."
   },
   "reencode": {
     "title": "Re-encode video",
@@ -3825,7 +3826,9 @@
       "filename_template": "Filename template",
       "filename_template_desc": "yt-dlp output template for downloaded files",
       "filename_template_preview": "Preview: {{preview}}",
-      "remove_saved_dir": "Remove"
+      "remove_saved_dir": "Remove",
+      "android_default_location": "Downloads / LibreGet (MediaStore)",
+      "reset_default": "بازنشانی به پیش‌فرض"
     },
     "update_available": "LibreGet {{version}} is available",
     "update_button": "update now",
@@ -4583,7 +4586,19 @@
     "folder_current": "پوشه فعلی:",
     "folder_change": "تغییر پوشه",
     "folder_title": "دانلودها کجا ذخیره شوند؟",
-    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them."
+    "more_later": "Plugins for courses and Telegram, the global hotkey and Discord presence live in Settings whenever you want them.",
+    "android_title": "اعلان‌ها و فضای ذخیره‌سازی",
+    "android_desc": "پیش از نخستین دانلود، مجوز اعلان پیشرفت در پس‌زمینه و دسترسی ذخیره‌سازی را تأیید کنید.",
+    "notifications_title": "اعلان‌های دانلود",
+    "notifications_desc": "پیشرفت فعال را نمایش می‌دهد و امکان توقف یا لغو از نوار اعلان را فراهم می‌کند.",
+    "allow_notifications": "اجازه به اعلان‌ها",
+    "permission_granted": "مجاز",
+    "open_app_settings": "باز کردن تنظیمات برنامه",
+    "storage_permission_title": "دسترسی ذخیره‌سازی قدیمی",
+    "storage_permission_desc": "در اندروید ۹ و پایین‌تر برای ذخیره فایل‌ها در پوشه‌های اشتراکی لازم است.",
+    "allow_storage": "اجازه دسترسی حافظه",
+    "output_default_android": "Downloads / LibreGet",
+    "use_default_folder": "پیش‌فرض"
   },
   "hints": {
     "librebox": "Paste the URL of the video or media you want to download here.",

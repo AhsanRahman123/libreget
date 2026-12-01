@@ -399,7 +399,9 @@ async fn push_or_emit_event(app: &AppHandle, event: ExternalUrlEvent) {
 }
 
 fn has_valid_output_dir(path: &Path) -> bool {
-    !path.as_os_str().is_empty() && path.is_dir()
+    let raw = path.to_string_lossy();
+    libreget_core::fs_paths::is_virtual_output_uri(&raw)
+        || (!path.as_os_str().is_empty() && path.is_dir())
 }
 
 #[cfg(test)]

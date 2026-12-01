@@ -1,5 +1,6 @@
 package com.openselena.libreget.androidbridge
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -15,16 +16,19 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 class DownloadForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "libreget_active_downloads"
         private const val NOTIFICATION_ID = 41001
+        private const val TIMEOUT_NOTIFICATION_ID = 41002
         private const val EXTRA_ACTIVE_COUNT = "activeCount"
         private const val EXTRA_AVG_PERCENT = "avgPercent"
         private const val EXTRA_SPEED_BPS = "speedBps"
         private const val EXTRA_ACTIVE_TITLE = "activeTitle"
+        private const val EXTRA_PREVENT_SLEEP = "preventSleep"
         private const val WAKELOCK_TIMEOUT_MS = 30L * 60L * 1000L
 
         fun sync(
@@ -33,10 +37,14 @@ class DownloadForegroundService : Service() {
             avgPercent: Double,
             speedBps: Double,
             activeTitle: String?,
+            preventSleep: Boolean = true,
         ) {
             val appCtx = context.applicationContext
             if (activeCount <= 0) {
-                appCtx.stopService(Intent(appCtx, DownloadForegroundService::class.java))
+                try {
+                    appCtx.stopService(Intent(appCtx, DownloadForegroundService::class.java))
+                } catch (_: Throwable) {
+                }
                 return
             }
 
@@ -45,16 +53,20 @@ class DownloadForegroundService : Service() {
                 putExtra(EXTRA_AVG_PERCENT, avgPercent)
                 putExtra(EXTRA_SPEED_BPS, speedBps)
                 putExtra(EXTRA_ACTIVE_TITLE, activeTitle)
+                putExtra(EXTRA_PREVENT_SLEEP, preventSleep)
             }
             try {
                 ContextCompat.startForegroundService(appCtx, intent)
-            } catch (_: Throwable) {
-                // Android 12+ may restrict starting a foreground service while backgrounded.
+            } catch (e: Throwable) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                    return
+                }
             }
         }
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private val timeoutHandled = AtomicBoolean(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -68,11 +80,17 @@ class DownloadForegroundService : Service() {
         if (activeCount <= 0) {
             releaseWakeLock()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        acquireWakeLock()
+        timeoutHandled.set(false)
+        val preventSleep = intent?.getBooleanExtra(EXTRA_PREVENT_SLEEP, true) ?: true
+        if (preventSleep) {
+            acquireWakeLock()
+        } else {
+            releaseWakeLock()
+        }
 
         val avgPercent = intent?.getDoubleExtra(EXTRA_AVG_PERCENT, 0.0) ?: 0.0
         val speedBps = intent?.getDoubleExtra(EXTRA_SPEED_BPS, 0.0) ?: 0.0
@@ -84,8 +102,46 @@ class DownloadForegroundService : Service() {
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+        } catch (_: Throwable) {
+            releaseWakeLock()
+            stopSelf(startId)
+        }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int) {
+        handleForegroundTimeout(startId)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleForegroundTimeout(startId)
+    }
+
+    private fun handleForegroundTimeout(startId: Int) {
+        if (!timeoutHandled.compareAndSet(false, true)) return
+        releaseWakeLock()
+        ServiceActionBridge.dispatch("timeout")
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            val contentIntent = launchPendingIntent()
+            val pausedNotice = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Downloads paused")
+                .setContentText("Android background time limit reached. Open LibreGet to resume.")
+                .setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .apply {
+                    if (contentIntent != null) setContentIntent(contentIntent)
+                }
+                .build()
+            manager?.notify(TIMEOUT_NOTIFICATION_ID, pausedNotice)
+        } catch (_: Throwable) {
+        }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
@@ -160,17 +216,9 @@ class DownloadForegroundService : Service() {
             }
         }
 
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        val contentPendingIntent = launchIntent?.let {
-            val mutability = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            PendingIntent.getActivity(this, 0, it, mutability)
-        }
+        val contentPendingIntent = launchPendingIntent()
+        val pausePendingIntent = actionPendingIntent(101, DownloadNotificationActionReceiver.ACTION_PAUSE_ALL)
+        val cancelPendingIntent = actionPendingIntent(102, DownloadNotificationActionReceiver.ACTION_CANCEL_ALL)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
@@ -182,12 +230,39 @@ class DownloadForegroundService : Service() {
             .setProgress(100, pctInt, indeterminate)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(android.R.drawable.ic_media_pause, "Pause all", pausePendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel all", cancelPendingIntent)
             .apply {
                 if (contentPendingIntent != null) {
                     setContentIntent(contentPendingIntent)
                 }
             }
             .build()
+    }
+
+    private fun launchPendingIntent(): PendingIntent? {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        } ?: return null
+        val mutability = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getActivity(this, 0, launchIntent, mutability)
+    }
+
+    private fun actionPendingIntent(requestCode: Int, actionName: String): PendingIntent {
+        val intent = Intent(this, DownloadNotificationActionReceiver::class.java).apply {
+            action = actionName
+            setPackage(packageName)
+        }
+        val mutability = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getBroadcast(this, requestCode, intent, mutability)
     }
 
     private fun formatSpeed(bytesPerSec: Double): String = when {

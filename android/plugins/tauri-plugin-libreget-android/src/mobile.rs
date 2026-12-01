@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::anyhow;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{
@@ -11,11 +13,14 @@ use tauri::{
 };
 
 use crate::models::{
-    AuthWebViewRequest, AuthWebViewResult, BridgeChannelEvent, CancelProcessArgs,
-    ExecuteProcessArgs, ExecuteProcessResult, ForegroundServiceArgs, InstallApkArgs,
-    InstallApkResult, MediaStoreExportArgs, MediaStoreExportResult, PendingSharesResult,
-    RuntimeCapabilities, ToolAvailabilityResult, ToolQueryArgs, ToolVersionResult, UdemyApiGetArgs,
-    UdemyApiGetResult, UpdateYtdlpArgs, UpdateYtdlpResult,
+    AndroidPermissionsStatus, AuthWebViewRequest, AuthWebViewResult, BridgeChannelEvent,
+    CancelProcessArgs, ContentUriArgs, ContentUriStatResult, ExecuteProcessArgs,
+    ExecuteProcessResult, ForegroundServiceArgs, ImportPickedFileRequest, ImportPickedFileResult,
+    InstallApkArgs, InstallApkResult, MediaStoreExportArgs, MediaStoreExportResult,
+    PathOrUriArgs, PendingSharesResult, ReadContentUriChunkArgs, ReadContentUriChunkResult,
+    RuntimeCapabilities, SafDirectoryResult, SaveDocumentRequest, SaveDocumentResult,
+    ToolAvailabilityResult, ToolQueryArgs, ToolVersionResult, UdemyApiGetArgs, UdemyApiGetResult,
+    UpdateYtdlpArgs, UpdateYtdlpResult, ViewportInsets, WriteContentUriArgs,
 };
 use libreget_core::core::external_runner::LineCallback;
 
@@ -100,6 +105,7 @@ struct EmptyPayload {}
 pub struct LibreGetAndroid<R: Runtime> {
     handle: PluginHandle<R>,
     share_state: Arc<Mutex<ShareState>>,
+    service_action_state: Arc<Mutex<ShareState>>,
 }
 
 pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
@@ -112,6 +118,8 @@ pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
 
     let share_state = Arc::new(Mutex::new(ShareState::default()));
     let share_state_cb = Arc::clone(&share_state);
+    let service_action_state = Arc::new(Mutex::new(ShareState::default()));
+    let service_action_cb = Arc::clone(&service_action_state);
     let event_app = app.clone();
 
     let channel = Channel::new(move |event| {
@@ -141,6 +149,9 @@ pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
                 Ok(BridgeChannelEvent::Share { url }) => {
                     dispatch_or_buffer_share(&share_state_cb, url);
                 }
+                Ok(BridgeChannelEvent::ServiceAction { action }) => {
+                    dispatch_or_buffer_share(&service_action_cb, action);
+                }
                 Ok(BridgeChannelEvent::RuntimeInitialized(caps)) => {
                     update_capability_cache(&caps);
                     libreget_core::core::ytdlp::reset_ytdlp_cache();
@@ -165,11 +176,12 @@ pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
     Ok(LibreGetAndroid {
         handle,
         share_state,
+        service_action_state,
     })
 }
 
-fn dispatch_or_buffer_share(state: &Mutex<ShareState>, url: String) {
-    let trimmed = url.trim().to_string();
+fn dispatch_or_buffer_share(state: &Mutex<ShareState>, value: String) {
+    let trimmed = value.trim().to_string();
     if trimmed.is_empty() {
         return;
     }
@@ -329,6 +341,7 @@ impl<R: Runtime> LibreGetAndroid<R> {
         avg_percent: f64,
         total_speed_bytes_per_sec: f64,
         active_title: Option<String>,
+        prevent_sleep: bool,
     ) -> Result<(), String> {
         self.handle
             .run_mobile_plugin_async::<()>(
@@ -338,6 +351,7 @@ impl<R: Runtime> LibreGetAndroid<R> {
                     avg_percent,
                     total_speed_bytes_per_sec,
                     active_title,
+                    prevent_sleep,
                 },
             )
             .await
@@ -349,6 +363,8 @@ impl<R: Runtime> LibreGetAndroid<R> {
         source_path: &str,
         title: &str,
         platform: &str,
+        destination_uri: Option<&str>,
+        organize_by_platform: bool,
     ) -> Result<MediaStoreExportResult, String> {
         self.handle
             .run_mobile_plugin_async::<MediaStoreExportResult>(
@@ -357,6 +373,8 @@ impl<R: Runtime> LibreGetAndroid<R> {
                     source_path: source_path.to_string(),
                     title: title.to_string(),
                     platform: platform.to_string(),
+                    destination_uri: destination_uri.map(str::to_string),
+                    organize_by_platform,
                 },
             )
             .await
@@ -412,6 +430,147 @@ impl<R: Runtime> LibreGetAndroid<R> {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn check_permissions(&self) -> Result<AndroidPermissionsStatus, String> {
+        self.handle
+            .run_mobile_plugin_async::<AndroidPermissionsStatus>(
+                "getAppPermissions",
+                EmptyPayload {},
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn request_notification_permission(
+        &self,
+    ) -> Result<AndroidPermissionsStatus, String> {
+        self.handle
+            .run_mobile_plugin_async::<AndroidPermissionsStatus>(
+                "requestNotificationPermission",
+                EmptyPayload {},
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn request_storage_permission(&self) -> Result<AndroidPermissionsStatus, String> {
+        self.handle
+            .run_mobile_plugin_async::<AndroidPermissionsStatus>(
+                "requestStoragePermission",
+                EmptyPayload {},
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn open_app_settings(&self) -> Result<(), String> {
+        self.handle
+            .run_mobile_plugin_async::<()>("openAppSettings", EmptyPayload {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn pick_saf_directory(&self) -> Result<SafDirectoryResult, String> {
+        self.handle
+            .run_mobile_plugin_async::<SafDirectoryResult>("pickSafDirectory", EmptyPayload {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn import_picked_file(
+        &self,
+        request: ImportPickedFileRequest,
+    ) -> Result<ImportPickedFileResult, String> {
+        self.handle
+            .run_mobile_plugin_async::<ImportPickedFileResult>("importPickedFile", request)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn save_document(
+        &self,
+        request: SaveDocumentRequest,
+    ) -> Result<SaveDocumentResult, String> {
+        self.handle
+            .run_mobile_plugin_async::<SaveDocumentResult>("saveDocument", request)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn open_path_default(&self, path: &str) -> Result<(), String> {
+        self.handle
+            .run_mobile_plugin_async::<()>(
+                "openPathDefault",
+                PathOrUriArgs {
+                    path: path.to_string(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn reveal_file(&self, path: &str) -> Result<(), String> {
+        self.handle
+            .run_mobile_plugin_async::<()>(
+                "revealFile",
+                PathOrUriArgs {
+                    path: path.to_string(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn write_content_uri(&self, uri: &str, data: &[u8]) -> Result<(), String> {
+        self.handle
+            .run_mobile_plugin_async::<()>(
+                "writeContentUri",
+                WriteContentUriArgs {
+                    uri: uri.to_string(),
+                    data_base64: STANDARD.encode(data),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn stat_content_uri(&self, uri: &str) -> Option<(u64, String)> {
+        let res = self
+            .handle
+            .run_mobile_plugin::<ContentUriStatResult>(
+                "statContentUri",
+                ContentUriArgs {
+                    uri: uri.to_string(),
+                },
+            )
+            .ok()?;
+        res.found.then_some((res.size, res.mime_type))
+    }
+
+    pub fn read_content_uri_chunk(&self, uri: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
+        let res = self
+            .handle
+            .run_mobile_plugin::<ReadContentUriChunkResult>(
+                "readContentUriChunk",
+                ReadContentUriChunkArgs {
+                    uri: uri.to_string(),
+                    offset,
+                    length: len,
+                },
+            )
+            .ok()?;
+        if !res.ok {
+            return None;
+        }
+        STANDARD.decode(&res.data_base64).ok()
+    }
+
+    pub async fn get_viewport_insets(&self) -> Result<ViewportInsets, String> {
+        self.handle
+            .run_mobile_plugin_async::<ViewportInsets>("getViewportInsets", EmptyPayload {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn activate_share_handler<F>(&self, on_share: F)
     where
         F: Fn(String) + Send + Sync + 'static,
@@ -439,6 +598,30 @@ impl<R: Runtime> LibreGetAndroid<R> {
             if let Ok(guard) = self.share_state.lock() {
                 if let Some(ref cb) = guard.callback {
                     cb(url);
+                }
+            }
+        }
+    }
+
+    pub fn activate_service_action_handler<F>(&self, on_action: F)
+    where
+        F: Fn(String) + Send + Sync + 'static,
+    {
+        let cb: ShareCallback = Box::new(on_action);
+        let buffered = {
+            let mut guard = match self.service_action_state.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            let existing = std::mem::take(&mut guard.pending);
+            guard.callback = Some(cb);
+            existing
+        };
+
+        for action in buffered {
+            if let Ok(guard) = self.service_action_state.lock() {
+                if let Some(ref cb) = guard.callback {
+                    cb(action);
                 }
             }
         }

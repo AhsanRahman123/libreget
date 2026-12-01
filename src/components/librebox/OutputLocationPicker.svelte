@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { formatOutputDisplayPath, pickDirectory } from "$lib/platform-picker";
   import { t } from "$lib/i18n";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
 
@@ -38,9 +38,8 @@
 
   async function handleBrowse() {
     isDropdownOpen = false;
-    const picked = await open({
-      directory: true,
-      title: $t("settings.download.choose_folder"),
+    const picked = await pickDirectory({
+      title: $t("settings.download.choose_folder") as string,
     });
     if (!picked || typeof picked !== "string") return;
 
@@ -78,7 +77,7 @@
       <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
     </svg>
     <span class="location-picker-label">{$t('settings.download.section_output')}:</span>
-    <span class="location-picker-value" title={selectedOutputDir || defaultDir}>{selectedOutputDir || defaultDir}</span>
+    <span class="location-picker-value" title={selectedOutputDir || defaultDir}>{formatOutputDisplayPath(selectedOutputDir || defaultDir, $t('onboarding.output_default_android') as string)}</span>
     <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <polyline points="6 9 12 15 18 9" />
     </svg>
@@ -96,7 +95,7 @@
           onclick={() => pickDir(defaultDir)}
         >
           <span class="location-picker-option-alias">{$t('settings.download.default_output_dir')}</span>
-          <span class="location-picker-option-meta" title={defaultDir}>{defaultDir}</span>
+          <span class="location-picker-option-meta" title={defaultDir}>{formatOutputDisplayPath(defaultDir, $t('onboarding.output_default_android') as string)}</span>
         </button>
       </li>
 
@@ -110,7 +109,7 @@
             aria-selected={selectedOutputDir === dir}
             onclick={() => pickDir(dir)}
           >
-            <span class="location-picker-option-meta" title={dir}>{dir}</span>
+            <span class="location-picker-option-meta" title={dir}>{formatOutputDisplayPath(dir, $t('onboarding.output_default_android') as string)}</span>
           </button>
           <button
             type="button"
