@@ -101,6 +101,10 @@ impl<R: Runtime> LibreGetAndroid<R> {
         Err("Android yt-dlp updater is only available on Android".to_string())
     }
 
+    pub async fn update_gallery_dl(&self) -> Result<UpdateYtdlpResult, String> {
+        Err("Android gallery-dl provisioner is only available on Android".to_string())
+    }
+
     pub async fn check_permissions(&self) -> Result<AndroidPermissionsStatus, String> {
         Ok(AndroidPermissionsStatus {
             notifications: "granted".to_string(),

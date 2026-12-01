@@ -4,14 +4,11 @@ use super::api::{ApiClient, BilibiliError, Result};
 use super::wbi;
 
 pub mod ass;
-pub mod burn;
-pub mod export;
-pub mod filter;
 pub mod json;
 pub mod proto;
 pub mod xml;
 
-pub use filter::DanmakuFilter;
+pub use libreget_core::platforms::bilibili::danmaku::{burn, export, filter, DanmakuFilter};
 pub use proto::DanmakuElem;
 
 const SEG_URL: &str = "https://api.bilibili.com/x/v2/dm/wbi/web/seg.so";

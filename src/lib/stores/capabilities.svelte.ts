@@ -40,7 +40,7 @@ export function defaultCapabilities(isMobile: boolean): AppCapabilities {
     systemTray: desktop,
     hotkeys: desktop,
     autostart: desktop,
-    namiReady: desktop,
+    namiReady: true,
     toolsPage: desktop,
     toolsReady: [],
   };

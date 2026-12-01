@@ -228,31 +228,29 @@ pub async fn download_video(client: &PinClient, video: &Video, out: &Path) -> an
         .as_ref()
         .ok_or_else(|| anyhow!("pin sem URL de video"))?;
     let ffmpeg = crate::core::dependencies::ensure_ffmpeg().await?;
-    let o = crate::core::process::command(&ffmpeg)
-        .args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-user_agent",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
-            "-headers",
-            "Referer: https://www.pinterest.com/\r\n",
-            "-protocol_whitelist",
-            "file,http,https,tcp,tls,crypto",
-            "-i",
-            hls,
-            "-c",
-            "copy",
-            "-bsf:a",
-            "aac_adtstoasc",
-            "-movflags",
-            "+faststart",
-        ])
-        .arg(out)
-        .output()
-        .await?;
-    if !o.status.success() {
+    let args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-user_agent".to_string(),
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36".to_string(),
+        "-headers".to_string(),
+        "Referer: https://www.pinterest.com/\r\n".to_string(),
+        "-protocol_whitelist".to_string(),
+        "file,http,https,tcp,tls,crypto".to_string(),
+        "-i".to_string(),
+        hls.clone(),
+        "-c".to_string(),
+        "copy".to_string(),
+        "-bsf:a".to_string(),
+        "aac_adtstoasc".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        out.to_string_lossy().to_string(),
+    ];
+    let o = super::super::run_external_captured("ffmpeg", &ffmpeg, &args).await?;
+    if !o.success {
         let err = String::from_utf8_lossy(&o.stderr);
         return Err(anyhow!(
             "ffmpeg nao converteu o video: {}",

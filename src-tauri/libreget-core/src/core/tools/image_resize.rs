@@ -89,18 +89,26 @@ pub async fn run(opts: ResizeOptions, progress: super::ProgressFn) -> anyhow::Re
             opts.suffix.as_str()
         };
         let out = out_dir.join(format!("{}{}.{}", stem, suffix, ext));
-        let mut cmd = crate::core::process::command(&ffmpeg);
-        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-            .arg(inp)
-            .args(["-vf", &filter]);
+        let mut args = vec![
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+            "-i".to_string(),
+            inp.to_string_lossy().to_string(),
+            "-vf".to_string(),
+            filter.clone(),
+        ];
         if ext == "jpg" || ext == "jpeg" {
-            cmd.args(["-q:v", &qv.to_string()]);
+            args.push("-q:v".to_string());
+            args.push(qv.to_string());
         } else if ext == "webp" {
-            cmd.args(["-quality", &opts.quality.to_string()]);
+            args.push("-quality".to_string());
+            args.push(opts.quality.to_string());
         }
-        cmd.arg(&out);
-        match cmd.output().await {
-            Ok(o) if o.status.success() => outputs.push(out.to_string_lossy().to_string()),
+        args.push(out.to_string_lossy().to_string());
+        match super::run_external_captured("ffmpeg", &ffmpeg, &args).await {
+            Ok(o) if o.success => outputs.push(out.to_string_lossy().to_string()),
             Ok(o) => {
                 tracing::warn!(
                     "[resize] {}: {}",

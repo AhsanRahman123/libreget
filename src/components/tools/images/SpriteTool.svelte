@@ -3,6 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onDestroy, onMount } from "svelte";
   import { t } from "$lib/i18n";
+  import { isAndroid } from "$lib/platform";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import {
     baseName,
@@ -157,7 +158,7 @@
           </div>
           <div class="group-row-trailing btn-row">
             {#if inputs.length || inputDir}<button class="btn btn-ghost btn-sm" type="button" onclick={reset}>×</button>{/if}
-            <button class="btn btn-secondary btn-sm" type="button" onclick={async () => { const d = await pickDir(); if (d) { inputDir = d; inputs = []; } }}>{$t("tools.sprite.pick_folder")}</button>
+            {#if !isAndroid()}<button class="btn btn-secondary btn-sm" type="button" onclick={async () => { const d = await pickDir(); if (d) { inputDir = d; inputs = []; } }}>{$t("tools.sprite.pick_folder")}</button>{/if}
             <button class="btn btn-secondary btn-sm" type="button" onclick={addFrames}>{$t("tools.common.add")}</button>
           </div>
         </div>

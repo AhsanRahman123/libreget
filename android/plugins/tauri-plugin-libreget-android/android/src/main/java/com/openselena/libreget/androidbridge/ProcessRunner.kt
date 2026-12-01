@@ -29,12 +29,15 @@ data class BridgeCapabilities(
     val ffmpegReady: Boolean,
     val ffprobeReady: Boolean,
     val quickjsReady: Boolean,
+    val gallerydlReady: Boolean,
     val extractNativeLibs: Boolean,
     val apiLevel: Int,
     val ytdlpError: String? = null,
     val ffmpegError: String? = null,
+    val gallerydlError: String? = null,
     val ytdlpVersion: String? = null,
     val ffmpegVersion: String? = null,
+    val gallerydlVersion: String? = null,
 )
 
 data class UpdateYtdlpResult(
@@ -108,6 +111,7 @@ object ProcessRunner {
         ensureInitialized(context)
         return when (tool) {
             "yt-dlp" -> ytdlpInitialized
+            "gallery-dl" -> ytdlpInitialized && PythonGalleryRunner.isAvailable(context)
             "ffmpeg", "ffprobe" -> ffmpegInitialized
             "quickjs", "qjs" -> quickjsBinary(context.applicationContext) != null
             else -> false
@@ -215,6 +219,7 @@ object ProcessRunner {
         val ffmpegReady = ffmpegInitialized && ffmpegBinary(appCtx).exists()
         val ffprobeReady = ffmpegInitialized && ffprobeBinary(appCtx).exists()
         val quickjsReady = ytdlpInitialized && quickjsBinary(appCtx) != null
+        val gallerydlReady = ytdlpInitialized && PythonGalleryRunner.isAvailable(appCtx)
 
         val ytdlpErr = when {
             ytdlpReady -> null
@@ -228,6 +233,13 @@ object ProcessRunner {
             !lastFfmpegError.isNullOrBlank() -> lastFfmpegError
             !ffmpegBinary(appCtx).exists() -> "Missing libffmpeg.so in nativeLibraryDir"
             else -> "FFmpeg not initialized"
+        }
+        val gallerydlVer = if (gallerydlReady) PythonGalleryRunner.readCachedVersion(appCtx) else null
+        val gallerydlErr = when {
+            gallerydlReady -> null
+            !ytdlpInitialized -> ytdlpErr
+            !PythonGalleryRunner.lastError.isNullOrBlank() -> PythonGalleryRunner.lastError
+            else -> "gallery-dl pure-Python package is not installed yet"
         }
 
         val ytdlpVer = cachedYtdlpVersion ?: if (ytdlpReady) {
@@ -246,12 +258,15 @@ object ProcessRunner {
             ffmpegReady = ffmpegReady,
             ffprobeReady = ffprobeReady,
             quickjsReady = quickjsReady,
+            gallerydlReady = gallerydlReady,
             extractNativeLibs = extractNativeLibs,
             apiLevel = Build.VERSION.SDK_INT,
             ytdlpError = ytdlpErr,
             ffmpegError = ffmpegErr,
+            gallerydlError = gallerydlErr,
             ytdlpVersion = ytdlpVer,
             ffmpegVersion = cachedFfmpegVersion,
+            gallerydlVersion = gallerydlVer,
         )
     }
 
@@ -259,6 +274,7 @@ object ProcessRunner {
         val caps = capabilities(context)
         return when (tool) {
             "yt-dlp" -> caps.ytdlpReady
+            "gallery-dl" -> caps.gallerydlReady
             "ffmpeg" -> caps.ffmpegReady
             "ffprobe" -> caps.ffprobeReady
             "quickjs", "qjs" -> caps.quickjsReady
@@ -269,6 +285,16 @@ object ProcessRunner {
     suspend fun getToolVersion(context: Context, tool: String): String? = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         if (!ensureToolInitialized(appCtx, tool)) return@withContext null
+
+        if (tool == "gallery-dl") {
+            PythonGalleryRunner.readCachedVersion(appCtx)?.let { return@withContext it }
+            val res = execute(appCtx, "ver-gdl-${probeSeq.getAndIncrement()}", "gallery-dl", listOf("--version"), null)
+            return@withContext if (res.success) {
+                GalleryDlUtils.parseVersion(res.stdout, res.stderr)
+            } else {
+                null
+            }
+        }
 
         if (tool == "yt-dlp") {
             cachedYtdlpVersion?.let { return@withContext it }
@@ -367,6 +393,18 @@ object ProcessRunner {
                     addAll(prepared)
                 }
             }
+            "gallery-dl" -> {
+                val python = pythonBinary(appCtx)
+                if (!python.exists() || !PythonGalleryRunner.isAvailable(appCtx)) return null
+                val prepared = GalleryDlUtils.prepareGalleryDlArgs(rawArgs)
+                ArrayList<String>(prepared.size + 4).apply {
+                    add(python.absolutePath)
+                    add("-s")
+                    add("-m")
+                    add("gallery_dl")
+                    addAll(prepared)
+                }
+            }
             "ffmpeg" -> {
                 val ffmpeg = File(symlinkBinDir(appCtx), "ffmpeg").takeIf { it.exists() }
                     ?: ffmpegBinary(appCtx)
@@ -414,6 +452,7 @@ object ProcessRunner {
         if (!ensureToolInitialized(appCtx, tool)) {
             val detail = when (tool) {
                 "yt-dlp" -> lastYtdlpError
+                "gallery-dl" -> PythonGalleryRunner.lastError
                 "ffmpeg", "ffprobe" -> lastFfmpegError
                 else -> null
             }
@@ -466,11 +505,27 @@ object ProcessRunner {
             System.getenv("LD_LIBRARY_PATH"),
         ).filter { it.isNotEmpty() }.joinToString(":")
 
+        val gallerySitePackages = PythonGalleryRunner.sitePackagesDir(appCtx)
+        val certPem = File(pythonPkg, "usr/etc/tls/cert.pem")
+        val certifiPem = File(gallerySitePackages, "certifi/cacert.pem")
+        val effectiveCaBundle = when {
+            certPem.isFile -> certPem.absolutePath
+            certifiPem.isFile -> certifiPem.absolutePath
+            else -> certPem.absolutePath
+        }
+
         val builder = ProcessBuilder(command)
         builder.environment().apply {
             this["LD_LIBRARY_PATH"] = ldPaths
-            this["SSL_CERT_FILE"] = File(pythonPkg, "usr/etc/tls/cert.pem").absolutePath
+            this["SSL_CERT_FILE"] = effectiveCaBundle
+            this["REQUESTS_CA_BUNDLE"] = effectiveCaBundle
             this["PYTHONHOME"] = File(pythonPkg, "usr").absolutePath
+            if (gallerySitePackages.isDirectory) {
+                this["PYTHONPATH"] = listOfNotNull(
+                    gallerySitePackages.absolutePath,
+                    System.getenv("PYTHONPATH"),
+                ).filter { it.isNotEmpty() }.joinToString(":")
+            }
             this["HOME"] = File(pythonPkg, "usr").absolutePath
             this["TMPDIR"] = appCtx.cacheDir.absolutePath
             this["PATH"] = listOfNotNull(

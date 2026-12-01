@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { invoke } from '@tauri-apps/api/core';
+  import { getCapabilities } from '$lib/stores/capabilities.svelte';
   import {
     loadProfiles,
     saveProfile,
@@ -89,20 +91,33 @@
   let statusType = $derived(getStatusType());
   let statusDetail = $derived(getStatusDetail());
 
-  let outputDir = $derived(getOutputDir());
-  let cookiesFile = $derived(getCookiesFile());
-  let browserCookies = $derived(getBrowserCookies());
-  let hasCookies = $derived(Boolean(cookiesFile.trim() || (browserCookies && browserCookies !== 'none')));
-  let missingOutputDir = $derived(!outputDir.trim());
-  let needsCookiesWarning = $derived(
-    (contentType === 'stories' || contentType === 'highlights') && !hasCookies
-  );
+  const caps = $derived(getCapabilities());
+  let managedCookieDomains = $state<Set<string>>(new Set());
 
   let parsed = $derived(parseProfileUrl(url.trim()));
   let isSupported = $derived(parsed.platform !== 'unknown');
   let isInstagram = $derived(parsed.platform === 'instagram');
   let platformMismatch = $derived(
     (contentType === 'stories' || contentType === 'highlights') && !isInstagram
+  );
+
+  let outputDir = $derived(getOutputDir());
+  let cookiesFile = $derived(getCookiesFile());
+  let browserCookies = $derived(getBrowserCookies());
+  let hasManagedCookies = $derived(
+    managedCookieDomains.has('instagram.com') ||
+    (parsed.platform !== 'unknown' && managedCookieDomains.has(`${parsed.platform}.com`))
+  );
+  let hasCookies = $derived(
+    Boolean(
+      cookiesFile.trim() ||
+      hasManagedCookies ||
+      (caps.cookiesFromBrowser && browserCookies && browserCookies !== 'none')
+    )
+  );
+  let missingOutputDir = $derived(!outputDir.trim());
+  let needsCookiesWarning = $derived(
+    (contentType === 'stories' || contentType === 'highlights') && !hasCookies
   );
 
   let depStatus = $derived(getDependencyStatus());
@@ -118,6 +133,18 @@
     await loadSettings();
     await loadSavedProfiles();
     await ensureDependenciesChecked();
+    try {
+      const res = await invoke<{
+        registry?: { buckets?: Record<string, { enabled?: boolean; accounts?: Array<{ cookie_count: number }> }> };
+      }>('cookies_list');
+      const set = new Set<string>();
+      for (const [domain, bucket] of Object.entries(res?.registry?.buckets ?? {})) {
+        if (bucket.enabled !== false && (bucket.accounts ?? []).some((a) => a.cookie_count > 0)) {
+          set.add(domain);
+        }
+      }
+      managedCookieDomains = set;
+    } catch {}
     if (url.trim()) {
       handleUrlChange(url.trim());
     }
@@ -459,7 +486,11 @@
 
   {#if needsCookiesWarning}
     <div class="notice notice-warning" role="alert">
-      <span>Stories & Highlights require active cookies. Please connect a browser bridge in Settings.</span>
+      <span>
+        {caps.cookiesFromBrowser
+          ? 'Stories & Highlights require active cookies. Please connect a browser bridge in Settings.'
+          : 'Stories & Highlights require active session cookies. Sign in via Nami Settings or import cookies.txt.'}
+      </span>
       <button type="button" class="btn btn-sm btn-secondary" onclick={() => onSwitchToSettings?.()}>
         Settings
       </button>
@@ -1057,12 +1088,99 @@
     }
 
     .paste-btn {
-      min-height: 40px;
-      padding: 0 14px;
+      height: 44px;
+      min-height: 44px;
+      padding: 0 16px;
+    }
+
+    .go-btn,
+    .clear-btn {
+      width: 44px;
+      height: 44px;
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    .segmented-lg .segmented-btn {
+      height: auto;
+      min-height: 44px;
+    }
+
+    .download-primary-btn {
+      min-height: 44px;
     }
 
     .url-bar {
-      padding: 0 8px 0 12px;
+      padding: 0 8px 0 14px;
+    }
+  }
+
+  :global([data-platform="android"]) .paste-btn kbd {
+    display: none;
+  }
+
+  :global([data-platform="android"]) .paste-btn {
+    height: 44px;
+    min-height: 44px;
+    padding: 0 16px;
+  }
+
+  :global([data-platform="android"]) .go-btn,
+  :global([data-platform="android"]) .clear-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  :global([data-platform="android"]) .segmented-lg .segmented-btn {
+    height: auto;
+    min-height: 44px;
+  }
+
+  :global([data-platform="android"]) .download-primary-btn {
+    min-height: 44px;
+  }
+
+  :global([data-platform="android"]) .url-bar {
+    padding: 0 8px 0 14px;
+  }
+
+  :global([data-platform="android"]) .list-row-trailing .btn-sm.btn-ghost {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  :global([data-platform="android"]) .nami-home-stage .notice {
+    align-items: center;
+  }
+
+  @media (max-height: 480px) {
+    .nami-home-stage {
+      gap: var(--space-2);
+    }
+
+    .nami-mascot-wrapper {
+      padding: 0;
+    }
+
+    .nami-mascot-glow {
+      width: 64px;
+      height: 64px;
+    }
+
+    .mascot-img {
+      width: 32px;
+      height: 32px;
+    }
+
+    .url-bar {
+      height: 50px;
+    }
+
+    .nami-home-stage .notice {
+      padding: var(--space-2) var(--space-3);
+      align-items: center;
     }
   }
 </style>

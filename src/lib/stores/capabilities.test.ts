@@ -54,7 +54,7 @@ describe("capabilities store", () => {
     expect(caps.reencode).toBe(false);
     expect(caps.subtitleWorkshop).toBe(false);
     expect(caps.searchVideos).toBe(false);
-    expect(caps.namiReady).toBe(false);
+    expect(caps.namiReady).toBe(true);
     expect(caps.toolsPage).toBe(false);
   });
 

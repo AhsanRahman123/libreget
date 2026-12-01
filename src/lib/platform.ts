@@ -76,10 +76,11 @@ export function platformKind(): "macos" | "android" | "other" {
   return isMac() ? "macos" : "other";
 }
 
-export type OsName = "windows" | "macos" | "linux";
+export type OsName = "windows" | "macos" | "linux" | "android";
 
 /** Sistema onde o app está rodando, para avisar quando uma ferramenta não roda nele. */
 export function currentOs(): OsName {
+  if (isAndroid()) return "android";
   if (isMac()) return "macos";
   if (typeof navigator === "undefined") return "linux";
   const uaData = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;

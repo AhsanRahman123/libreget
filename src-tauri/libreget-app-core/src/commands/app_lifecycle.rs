@@ -77,6 +77,116 @@ pub struct AppCapabilities {
     pub tools_ready: Vec<String>,
 }
 
+const MOBILE_TOOLS_READY: &[&str] = &[
+    "yt-download",
+    "yt-metadata",
+    "yt-thumbnails",
+    "yt-subtitles",
+    "yt-comments",
+    "yt-livechat",
+    "yt-sponsorblock",
+    "yt-dislikes",
+    "yt-frames",
+    "video-convert",
+    "video-compress",
+    "video-gif",
+    "video-silence",
+    "video-subconvert",
+    "video-subresync",
+    "video-restore",
+    "video-stabilize",
+    "video-tts",
+    "wa-sticker",
+    "x-download",
+    "x-thread",
+    "x-card",
+    "x-profile",
+    "x-media",
+    "x-search",
+    "x-bookmarks",
+    "x-unfollow",
+    "x-archive",
+    "x-grok",
+    "ig-download",
+    "ig-bulk",
+    "ig-audio",
+    "ig-stories",
+    "ig-highlights",
+    "ig-story-viewers",
+    "ig-viewer",
+    "ig-avatar",
+    "ig-profile-media",
+    "ig-unfollowers",
+    "ig-fans",
+    "ig-mutuals",
+    "ig-unfollowed",
+    "ig-ghosts",
+    "ig-whitelist",
+    "ig-export",
+    "ig-analytics",
+    "ig-benchmark",
+    "ig-hashtag",
+    "ig-comments",
+    "ig-likers",
+    "ig-giveaway",
+    "ig-publish",
+    "ig-schedule",
+    "pin-download",
+    "pin-board",
+    "pin-profile",
+    "pin-search",
+    "pin-related",
+    "pin-source",
+    "pin-dupes",
+    "pin-palette",
+    "pin-export",
+    "pin-keywords",
+    "speech-tts",
+    "speech-translate",
+    "speech-dub",
+    "audio-loudness",
+    "audio-denoise",
+    "pdf-password",
+    "pdf-watermark",
+    "pdf-crop",
+    "pdf-outline",
+    "ctf-hash",
+    "ctf-magic",
+    "ctf-cipher",
+    "ctf-xor",
+    "ctf-encode",
+    "ctf-freq",
+    "doc-slideshare",
+    "doc-google",
+    "doc-calameo",
+    "doc-gallery",
+    "img-resize",
+    "img-exif",
+    "img-icon",
+    "img-compress",
+    "img-stitch",
+    "img-sprite",
+    "dl-manifest",
+    "ai-keys",
+    "ai-prices",
+    "ai-usage",
+    "ai-ollama",
+    "ai-humanize",
+    "tw-emotes",
+    "tw-chat",
+    "music-lyrics",
+    "music-history",
+    "rd-download",
+    "rd-thread",
+    "rd-gdpr",
+    "bili-danmaku",
+    "bili-danmaku-burn",
+    "li-overview",
+    "li-connections",
+    "li-messages",
+    "li-checklist",
+];
+
 pub fn app_capabilities_for(is_mobile: bool) -> AppCapabilities {
     let desktop = !is_mobile;
     AppCapabilities {
@@ -95,9 +205,13 @@ pub fn app_capabilities_for(is_mobile: bool) -> AppCapabilities {
         system_tray: desktop,
         hotkeys: desktop,
         autostart: desktop,
-        nami_ready: desktop,
+        nami_ready: true,
         tools_page: desktop,
-        tools_ready: Vec::new(),
+        tools_ready: if is_mobile {
+            MOBILE_TOOLS_READY.iter().map(|s| (*s).to_string()).collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -109,7 +223,9 @@ pub fn get_app_capabilities() -> AppCapabilities {
 
 #[cfg(test)]
 mod tests {
-    use super::app_capabilities_for;
+    use std::collections::HashSet;
+
+    use super::{app_capabilities_for, MOBILE_TOOLS_READY};
 
     #[test]
     fn mobile_disables_unported_desktop_capabilities() {
@@ -129,9 +245,11 @@ mod tests {
         assert!(!caps.system_tray);
         assert!(!caps.hotkeys);
         assert!(!caps.autostart);
-        assert!(!caps.nami_ready);
+        assert!(caps.nami_ready);
         assert!(!caps.tools_page);
-        assert!(caps.tools_ready.is_empty());
+        assert_eq!(caps.tools_ready.len(), MOBILE_TOOLS_READY.len());
+        let unique: HashSet<&str> = caps.tools_ready.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), caps.tools_ready.len());
     }
 
     #[test]

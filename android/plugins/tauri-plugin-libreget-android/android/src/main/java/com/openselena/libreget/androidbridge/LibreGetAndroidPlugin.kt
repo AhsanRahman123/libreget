@@ -727,6 +727,7 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             put("ffmpegReady", caps.ffmpegReady)
             put("ffprobeReady", caps.ffprobeReady)
             put("quickjsReady", caps.quickjsReady)
+            put("gallerydlReady", caps.gallerydlReady)
             put("extractNativeLibs", caps.extractNativeLibs)
             put("apiLevel", caps.apiLevel)
             put("primaryAbi", Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
@@ -734,8 +735,10 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             put("isPlayStoreInstall", isPlayStoreInstall(appCtx))
             if (caps.ytdlpError != null) put("ytdlpError", caps.ytdlpError)
             if (caps.ffmpegError != null) put("ffmpegError", caps.ffmpegError)
+            if (caps.gallerydlError != null) put("gallerydlError", caps.gallerydlError)
             if (caps.ytdlpVersion != null) put("ytdlpVersion", caps.ytdlpVersion)
             if (caps.ffmpegVersion != null) put("ffmpegVersion", caps.ffmpegVersion)
+            if (caps.gallerydlVersion != null) put("gallerydlVersion", caps.gallerydlVersion)
         }
     }
 
@@ -749,24 +752,39 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    private fun resolveToolUpdate(
+        invoke: Invoke,
+        appCtx: Context,
+        res: UpdateYtdlpResult,
+    ) {
+        val caps = ProcessRunner.capabilities(appCtx)
+        lastRuntimeCaps = caps
+        eventChannel?.let { ch ->
+            ch.send(buildCapabilitiesJson(appCtx, caps, typeTag = "runtimeInitialized"))
+        }
+        val ret = JSObject().apply {
+            put("status", res.status)
+            put("updated", res.updated)
+            if (res.version != null) put("version", res.version)
+            if (res.error != null) put("error", res.error)
+        }
+        invoke.resolve(ret)
+    }
+
     @Command
     fun updateYtdlp(invoke: Invoke) {
         val args = invoke.parseArgs(UpdateYtdlpArgs::class.java)
         scope.launch {
             val appCtx = activity.applicationContext
-            val res = ProcessRunner.updateYtdlp(appCtx, args.channel)
-            val caps = ProcessRunner.capabilities(appCtx)
-            lastRuntimeCaps = caps
-            eventChannel?.let { ch ->
-                ch.send(buildCapabilitiesJson(appCtx, caps, typeTag = "runtimeInitialized"))
-            }
-            val ret = JSObject().apply {
-                put("status", res.status)
-                put("updated", res.updated)
-                if (res.version != null) put("version", res.version)
-                if (res.error != null) put("error", res.error)
-            }
-            invoke.resolve(ret)
+            resolveToolUpdate(invoke, appCtx, ProcessRunner.updateYtdlp(appCtx, args.channel))
+        }
+    }
+
+    @Command
+    fun updateGalleryDl(invoke: Invoke) {
+        scope.launch {
+            val appCtx = activity.applicationContext
+            resolveToolUpdate(invoke, appCtx, PythonGalleryRunner.installOrUpdate(appCtx))
         }
     }
 

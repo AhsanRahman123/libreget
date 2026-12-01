@@ -154,11 +154,18 @@ pub struct CleanResult {
 }
 
 async fn measure(ffmpeg: &Path, input: &Path, filter: &str) -> anyhow::Result<Loudness> {
-    let out = crate::core::process::command(ffmpeg)
-        .args(["-hide_banner", "-nostats", "-i"])
-        .arg(input)
-        .args(["-af", filter, "-f", "null", "-"])
-        .output()
+    let args = vec![
+        "-hide_banner".to_string(),
+        "-nostats".to_string(),
+        "-i".to_string(),
+        input.to_string_lossy().to_string(),
+        "-af".to_string(),
+        filter.to_string(),
+        "-f".to_string(),
+        "null".to_string(),
+        "-".to_string(),
+    ];
+    let out = super::run_external_captured("ffmpeg", ffmpeg, &args)
         .await
         .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -229,28 +236,33 @@ async fn clean_one(ffmpeg: &Path, opts: &CleanOptions, input: &str) -> anyhow::R
     };
     let output = out_dir.join(format!("{}{}.{}", stem, suffix, ext));
 
-    let mut cmd = crate::core::process::command(ffmpeg);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(inp)
-        .args(["-af", &filter]);
+    let mut args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        inp.to_string_lossy().to_string(),
+        "-af".to_string(),
+        filter,
+    ];
     if has_video {
         // O vídeo não é tocado: só a trilha de áudio é reescrita.
-        cmd.args(["-c:v", "copy", "-map", "0"]);
+        args.extend(["-c:v".into(), "copy".into(), "-map".into(), "0".into()]);
     } else {
-        cmd.args(["-vn"]);
+        args.push("-vn".into());
     }
     match ext.as_str() {
-        "wav" => cmd.args(["-c:a", "pcm_s16le"]),
-        "flac" => cmd.args(["-c:a", "flac"]),
-        "mp3" => cmd.args(["-c:a", "libmp3lame", "-b:a", "192k"]),
-        _ => cmd.args(["-c:a", "aac", "-b:a", "192k"]),
-    };
-    let out = cmd
-        .arg(&output)
-        .output()
+        "wav" => args.extend(["-c:a".into(), "pcm_s16le".into()]),
+        "flac" => args.extend(["-c:a".into(), "flac".into()]),
+        "mp3" => args.extend(["-c:a".into(), "libmp3lame".into(), "-b:a".into(), "192k".into()]),
+        _ => args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]),
+    }
+    args.push(output.to_string_lossy().to_string());
+    let out = super::run_external_captured("ffmpeg", ffmpeg, &args)
         .await
         .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
-    if !out.status.success() {
+    if !out.success {
         return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
 

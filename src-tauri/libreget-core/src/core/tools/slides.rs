@@ -66,14 +66,19 @@ pub(crate) async fn ensure_jpeg(data: Vec<u8>, work: &Path, idx: usize) -> anyho
     let input = work.join(format!("{}.img", idx));
     let output = work.join(format!("{}.jpg", idx));
     tokio::fs::write(&input, &data).await?;
-    let o = crate::core::process::command(&ffmpeg)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(&input)
-        .args(["-q:v", "2"])
-        .arg(&output)
-        .output()
-        .await?;
-    if !o.status.success() {
+    let args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        input.to_string_lossy().to_string(),
+        "-q:v".to_string(),
+        "2".to_string(),
+        output.to_string_lossy().to_string(),
+    ];
+    let o = super::run_external_captured("ffmpeg", &ffmpeg, &args).await?;
+    if !o.success {
         return Err(anyhow!("ffmpeg nao converteu a imagem {}", idx));
     }
     Ok(tokio::fs::read(&output).await?)

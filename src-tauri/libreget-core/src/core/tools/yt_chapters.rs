@@ -392,18 +392,19 @@ async fn detect_silence(
     min: f64,
     total: f64,
 ) -> anyhow::Result<Vec<Span>> {
-    let out = crate::core::process::command(ffmpeg)
-        .args(["-hide_banner", "-nostats", "-i"])
-        .arg(input)
-        .args([
-            "-af",
-            &format!("silencedetect=noise={}dB:d={}", db, min.max(0.05)),
-            "-vn",
-            "-f",
-            "null",
-            "-",
-        ])
-        .output()
+    let args = vec![
+        "-hide_banner".to_string(),
+        "-nostats".to_string(),
+        "-i".to_string(),
+        input.to_string_lossy().to_string(),
+        "-af".to_string(),
+        format!("silencedetect=noise={}dB:d={}", db, min.max(0.05)),
+        "-vn".to_string(),
+        "-f".to_string(),
+        "null".to_string(),
+        "-".to_string(),
+    ];
+    let out = super::run_external_captured("ffmpeg", ffmpeg, &args)
         .await
         .map_err(|e| anyhow!("o ffmpeg não iniciou: {}", e))?;
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -411,21 +412,22 @@ async fn detect_silence(
 }
 
 async fn detect_scenes(ffmpeg: &Path, input: &Path, threshold: f64) -> anyhow::Result<Vec<f64>> {
-    let out = crate::core::process::command(ffmpeg)
-        .args(["-hide_banner", "-nostats", "-i"])
-        .arg(input)
-        .args([
-            "-vf",
-            &format!(
-                "select='gt(scene,{})',showinfo",
-                threshold.clamp(0.05, 0.95)
-            ),
-            "-an",
-            "-f",
-            "null",
-            "-",
-        ])
-        .output()
+    let args = vec![
+        "-hide_banner".to_string(),
+        "-nostats".to_string(),
+        "-i".to_string(),
+        input.to_string_lossy().to_string(),
+        "-vf".to_string(),
+        format!(
+            "select='gt(scene,{})',showinfo",
+            threshold.clamp(0.05, 0.95)
+        ),
+        "-an".to_string(),
+        "-f".to_string(),
+        "null".to_string(),
+        "-".to_string(),
+    ];
+    let out = super::run_external_captured("ffmpeg", ffmpeg, &args)
         .await
         .map_err(|e| anyhow!("o ffmpeg não iniciou: {}", e))?;
     Ok(parse_scene_times(&String::from_utf8_lossy(&out.stderr)))

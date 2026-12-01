@@ -3,6 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onDestroy, onMount } from "svelte";
   import { t } from "$lib/i18n";
+  import { isAndroid } from "$lib/platform";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { baseName, errText, onToolProgress, pct, pickDir, pickFiles, reveal, type ToolProgress } from "$lib/tools/rt";
 
@@ -77,16 +78,18 @@
           <button class="btn btn-secondary btn-sm" type="button" onclick={async () => { const f = await pickFiles([{ name: "Audio", extensions: ["mp3", "m4a", "flac", "wav", "ogg", "opus", "aac"] }]); if (f.length) files = f; }}>{$t("tools.common.add")}</button>
         </div>
       </div>
-      <div class="group-row">
-        <div class="group-row-content">
-          <div class="group-row-title">{$t("tools.lrc.folder")}</div>
-          <div class="group-row-sub mono">{dir ?? $t("tools.lrc.folder_hint")}</div>
+      {#if !isAndroid()}
+        <div class="group-row">
+          <div class="group-row-content">
+            <div class="group-row-title">{$t("tools.lrc.folder")}</div>
+            <div class="group-row-sub mono">{dir ?? $t("tools.lrc.folder_hint")}</div>
+          </div>
+          <div class="group-row-trailing btn-row">
+            {#if dir}<button class="btn btn-ghost btn-sm" type="button" onclick={() => (dir = null)}>×</button>{/if}
+            <button class="btn btn-secondary btn-sm" type="button" onclick={async () => { const d = await pickDir(); if (d) dir = d; }}>{$t("tools.common.choose")}</button>
+          </div>
         </div>
-        <div class="group-row-trailing btn-row">
-          {#if dir}<button class="btn btn-ghost btn-sm" type="button" onclick={() => (dir = null)}>×</button>{/if}
-          <button class="btn btn-secondary btn-sm" type="button" onclick={async () => { const d = await pickDir(); if (d) dir = d; }}>{$t("tools.common.choose")}</button>
-        </div>
-      </div>
+      {/if}
       <div class="group-row">
         <div class="group-row-content">
           <div class="group-row-title">{$t("tools.common.output_folder")}</div>

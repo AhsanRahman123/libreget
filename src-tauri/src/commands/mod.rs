@@ -5,6 +5,7 @@ pub use libreget_app_core::commands::diagnostics;
 pub use libreget_app_core::commands::downloads;
 pub use libreget_app_core::commands::integration;
 pub use libreget_app_core::commands::media_history;
+pub use libreget_app_core::commands::nami;
 pub use libreget_app_core::commands::p2p;
 pub use libreget_app_core::commands::plugins;
 pub use libreget_app_core::commands::rules;
@@ -21,7 +22,6 @@ pub mod channels;
 pub mod clip;
 pub mod dedupe;
 pub mod host_queue;
-pub mod nami;
 pub mod reencode;
 pub mod rpc;
 #[cfg(not(target_os = "android"))]

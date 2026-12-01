@@ -67,87 +67,75 @@ pub async fn download(
         name.push_str(".mp4");
     }
     let out = PathBuf::from(&opts.dest_dir).join(name);
-    let mut cmd = crate::core::process::command(&ffmpeg);
-    cmd.args([
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostats",
-        "-progress",
-        "pipe:1",
-    ]);
+    let mut args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-nostats".to_string(),
+        "-progress".to_string(),
+        "pipe:1".to_string(),
+    ];
     if !opts.user_agent.trim().is_empty() {
-        cmd.args(["-user_agent", opts.user_agent.trim()]);
+        args.push("-user_agent".to_string());
+        args.push(opts.user_agent.trim().to_string());
     }
     if let Some(h) = headers_arg(&opts) {
-        cmd.args(["-headers", &h]);
+        args.push("-headers".to_string());
+        args.push(h);
     }
-    cmd.args([
-        "-protocol_whitelist",
-        "file,http,https,tcp,tls,crypto,data",
-        "-allowed_extensions",
-        "ALL",
-        "-i",
-        &url,
+    args.extend([
+        "-protocol_whitelist".to_string(),
+        "file,http,https,tcp,tls,crypto,data".to_string(),
+        "-allowed_extensions".to_string(),
+        "ALL".to_string(),
+        "-i".to_string(),
+        url.clone(),
+        "-c".to_string(),
+        "copy".to_string(),
+        "-bsf:a".to_string(),
+        "aac_adtstoasc".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        out.to_string_lossy().to_string(),
     ]);
-    cmd.args([
-        "-c",
-        "copy",
-        "-bsf:a",
-        "aac_adtstoasc",
-        "-movflags",
-        "+faststart",
-    ])
-    .arg(&out);
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn()?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
     let id = format!("manifest:{}", url);
     let p2 = progress.clone();
     let id2 = id.clone();
-    let t1 = tokio::spawn(async move {
-        let mut secs = 0.0f64;
-        if let Some(o) = stdout {
-            let mut lines = BufReader::new(o).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(us) = line
-                    .strip_prefix("out_time_us=")
-                    .and_then(|v| v.trim().parse::<u64>().ok())
-                {
-                    secs = us as f64 / 1_000_000.0;
-                    super::report(
-                        &p2,
-                        &id2,
-                        "progress",
-                        us / 1_000_000,
-                        None,
-                        Some(format!("{:.0}s", secs)),
-                    );
-                }
+    let secs_cell = std::sync::Arc::new(std::sync::Mutex::new(0.0f64));
+    let secs_cb = secs_cell.clone();
+    let on_out = std::sync::Arc::new(move |line: String| {
+        if let Some(us) = line
+            .strip_prefix("out_time_us=")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            let secs = us as f64 / 1_000_000.0;
+            if let Ok(mut s) = secs_cb.lock() {
+                *s = secs;
+            }
+            super::report(
+                &p2,
+                &id2,
+                "progress",
+                us / 1_000_000,
+                None,
+                Some(format!("{:.0}s", secs)),
+            );
+        }
+    });
+    let tail_cell = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let tail_cb = tail_cell.clone();
+    let on_err = std::sync::Arc::new(move |line: String| {
+        if !line.trim().is_empty() {
+            if let Ok(mut t) = tail_cb.lock() {
+                *t = line;
             }
         }
-        secs
     });
-    let t2 = tokio::spawn(async move {
-        let mut tail = String::new();
-        if let Some(e) = stderr {
-            let mut lines = BufReader::new(e).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if !line.trim().is_empty() {
-                    tail = line;
-                }
-            }
-        }
-        tail
-    });
-    let st = child.wait().await?;
-    let secs = t1.await.unwrap_or(0.0);
-    let tail = t2.await.unwrap_or_default();
-    if !st.success() {
+    let res = super::run_external_streaming("ffmpeg", &ffmpeg, &args, Some(on_out), Some(on_err)).await?;
+    let secs = secs_cell.lock().map(|g| *g).unwrap_or(0.0);
+    let tail = tail_cell.lock().map(|g| g.clone()).unwrap_or_default();
+    if !res.success {
         let hint = if tail.contains("403") || tail.contains("401") {
             " (o servidor recusou: falta Referer/cookie ou o link expirou)"
         } else if tail.to_lowercase().contains("drm") || tail.contains("cenc") {

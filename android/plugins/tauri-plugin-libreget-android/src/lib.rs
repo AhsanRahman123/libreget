@@ -164,19 +164,25 @@ impl<R: Runtime> ExternalRunner for AndroidExternalRunner<R> {
         tool: &str,
         channel: Option<&str>,
     ) -> anyhow::Result<Option<String>> {
-        if tool != "yt-dlp" {
-            anyhow::bail!("Updating '{}' is not supported on mobile", tool);
-        }
-        let res = self
-            .app
-            .libreget_android()
-            .update_ytdlp(channel)
-            .await
-            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        let res = match tool {
+            "yt-dlp" => self
+                .app
+                .libreget_android()
+                .update_ytdlp(channel)
+                .await
+                .map_err(|e| anyhow::anyhow!("{}", e))?,
+            "gallery-dl" => self
+                .app
+                .libreget_android()
+                .update_gallery_dl()
+                .await
+                .map_err(|e| anyhow::anyhow!("{}", e))?,
+            _ => anyhow::bail!("Updating '{}' is not supported on mobile", tool),
+        };
         if res.status == "ERROR" {
             let msg = res
                 .error
-                .unwrap_or_else(|| "yt-dlp update failed".to_string());
+                .unwrap_or_else(|| format!("{} update failed", tool));
             anyhow::bail!("{}", msg);
         }
         Ok(res.version)

@@ -407,55 +407,43 @@ async fn run_ytdlp(
         ffmpeg.as_deref(),
         opts.cookies.as_deref(),
     );
-    let mut cmd = crate::core::ytdlp::ytdlp_command(&bin);
-    cmd.args(&args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| anyhow!("não foi possível iniciar o yt-dlp: {}", e))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let files = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let files_cb = files.clone();
     let p = progress.clone();
-    let out_task = tokio::spawn(async move {
-        let mut files: Vec<String> = Vec::new();
-        if let Some(o) = stdout {
-            let mut lines = BufReader::new(o).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(path) = line.trim().strip_prefix(MARK) {
-                    if !path.is_empty() && !files.iter().any(|f| f == path) {
-                        files.push(path.to_string());
+    let on_out = std::sync::Arc::new(move |line: String| {
+        if let Some(path) = line.trim().strip_prefix(MARK) {
+            if !path.is_empty() {
+                if let Ok(mut list) = files_cb.lock() {
+                    if !list.iter().any(|f| f == path) {
+                        list.push(path.to_string());
                     }
-                    continue;
-                }
-                if let Some(pct) = parse_progress(&line) {
-                    report(&p, ID, "progress", pct.round() as u64, Some(100), None);
                 }
             }
+            return;
         }
-        files
+        if let Some(pct) = parse_progress(&line) {
+            report(&p, ID, "progress", pct.round() as u64, Some(100), None);
+        }
     });
-    let err_task = tokio::spawn(async move {
-        let mut tail = Vec::new();
-        if let Some(e) = stderr {
-            let mut lines = BufReader::new(e).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                tail.push(line);
-                if tail.len() > 8 {
-                    tail.remove(0);
-                }
+    let tail_cb = tail.clone();
+    let on_err = std::sync::Arc::new(move |line: String| {
+        if let Ok(mut t) = tail_cb.lock() {
+            t.push(line);
+            if t.len() > 8 {
+                t.remove(0);
             }
         }
-        tail.join("\n")
     });
-    let status = child.wait().await?;
-    let files = out_task.await.unwrap_or_default();
-    let tail = err_task.await.unwrap_or_default();
+    let status = super::super::run_external_streaming("yt-dlp", &bin, &args, Some(on_out), Some(on_err))
+        .await
+        .map_err(|e| anyhow!("não foi possível iniciar o yt-dlp: {}", e))?;
+    let files = files.lock().map(|g| g.clone()).unwrap_or_default();
+    let tail = tail.lock().map(|g| g.join("\n")).unwrap_or_default();
     if files.is_empty() {
         return Err(anyhow!(
             "o yt-dlp não baixou nada{}{}",
-            if status.success() { "" } else { " (falhou)" },
+            if status.success { "" } else { " (falhou)" },
             if tail.is_empty() {
                 String::new()
             } else {

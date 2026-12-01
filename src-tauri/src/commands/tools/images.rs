@@ -1,7 +1,6 @@
-use libreget_core::core::tools::{
-    exif, icon_pack, image_compress, image_dupes, image_resize, image_sprite, image_stitch, img_bg,
-    onnx, upscale,
-};
+pub use libreget_app_core::commands::tools::images::*;
+
+use libreget_core::core::tools::{image_dupes, img_bg, onnx, upscale};
 
 use super::{err, progress};
 
@@ -24,14 +23,6 @@ pub async fn tool_upscale_run(
 }
 
 #[tauri::command]
-pub async fn tool_resize(
-    app: tauri::AppHandle,
-    opts: image_resize::ResizeOptions,
-) -> Result<image_resize::ResizeResult, String> {
-    image_resize::run(opts, progress(&app)).await.map_err(err)
-}
-
-#[tauri::command]
 pub async fn tool_ocr_status() -> libreget_core::core::tools::ocr::OcrStatus {
     libreget_core::core::tools::ocr::status().await
 }
@@ -44,40 +35,6 @@ pub async fn tool_ocr_run(
 ) -> Result<Vec<libreget_core::core::tools::ocr::OcrResult>, String> {
     libreget_core::core::tools::ocr::run(&inputs, &langs, progress(&app))
         .await
-        .map_err(err)
-}
-
-// ── Metadados (img-exif) ───────────────────────────────────────────────
-
-#[tauri::command]
-pub async fn tool_exif_read(inputs: Vec<String>) -> Result<Vec<exif::ExifReport>, String> {
-    tokio::task::spawn_blocking(move || exif::read_many(&inputs))
-        .await
-        .map_err(err)
-}
-
-#[tauri::command]
-pub async fn tool_exif_strip(
-    app: tauri::AppHandle,
-    opts: exif::StripOptions,
-) -> Result<exif::StripResult, String> {
-    let p = progress(&app);
-    tokio::task::spawn_blocking(move || exif::strip(&opts, &p))
-        .await
-        .map_err(err)
-}
-
-// ── Pacote de ícones (img-icon) ────────────────────────────────────────
-
-#[tauri::command]
-pub async fn tool_icon_pack(
-    app: tauri::AppHandle,
-    opts: icon_pack::IconOptions,
-) -> Result<icon_pack::IconResult, String> {
-    let p = progress(&app);
-    tokio::task::spawn_blocking(move || icon_pack::run(&opts, &p))
-        .await
-        .map_err(err)?
         .map_err(err)
 }
 
@@ -94,47 +51,6 @@ pub async fn tool_img_dupes(
         .map_err(err)
 }
 
-// ── Comprimir para um tamanho (img-compress) ───────────────────────────
-
-#[tauri::command]
-pub async fn tool_img_compress(
-    app: tauri::AppHandle,
-    opts: image_compress::CompressOptions,
-) -> Result<image_compress::CompressResult, String> {
-    let p = progress(&app);
-    tokio::task::spawn_blocking(move || image_compress::run(&opts, &p))
-        .await
-        .map_err(err)
-}
-
-// ── Costurar prints (img-stitch) ───────────────────────────────────────
-
-#[tauri::command]
-pub async fn tool_img_stitch(
-    app: tauri::AppHandle,
-    opts: image_stitch::StitchOptions,
-) -> Result<image_stitch::StitchResult, String> {
-    let p = progress(&app);
-    tokio::task::spawn_blocking(move || image_stitch::run(&opts, &p))
-        .await
-        .map_err(err)?
-        .map_err(err)
-}
-
-// ── Spritesheet e lote (img-sprite) ────────────────────────────────────
-
-#[tauri::command]
-pub async fn tool_img_sprite(
-    app: tauri::AppHandle,
-    opts: image_sprite::SpriteOptions,
-) -> Result<image_sprite::SpriteResult, String> {
-    let p = progress(&app);
-    tokio::task::spawn_blocking(move || image_sprite::run(&opts, &p))
-        .await
-        .map_err(err)?
-        .map_err(err)
-}
-
 // ── ONNX: runtime e modelos geridos (infra-onnx) ───────────────────────
 
 #[tauri::command]
@@ -147,49 +63,39 @@ pub async fn tool_onnx_runtime_install(
     app: tauri::AppHandle,
     variant: Option<String>,
 ) -> Result<String, String> {
-    let p = progress(&app);
-    libreget_core::core::onnxrt::install_runtime(variant, &p)
+    onnx::install_runtime(variant.as_deref(), progress(&app))
         .await
-        .map(|path| path.to_string_lossy().to_string())
+        .map(|p| p.to_string_lossy().to_string())
         .map_err(err)
 }
 
-/// Instala a partir de um `libonnxruntime` que o usuário já tem no disco —
-/// único caminho em sistemas sem build oficial (macOS Intel).
 #[tauri::command]
 pub async fn tool_onnx_runtime_install_local(path: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        libreget_core::core::onnxrt::install_from_path(std::path::Path::new(&path))
-    })
-    .await
-    .map_err(err)?
-    .map(|p| p.to_string_lossy().to_string())
-    .map_err(err)
+    onnx::install_runtime_from_file(std::path::Path::new(&path))
+        .await
+        .map(|p| p.to_string_lossy().to_string())
+        .map_err(err)
 }
 
 #[tauri::command]
 pub async fn tool_onnx_runtime_remove() -> Result<(), String> {
-    tokio::task::spawn_blocking(libreget_core::core::onnxrt::remove_managed)
-        .await
-        .map_err(err)?
-        .map_err(err)
+    onnx::remove_runtime().map_err(err)
 }
 
 #[tauri::command]
-pub async fn tool_onnx_model_download(app: tauri::AppHandle, id: String) -> Result<String, String> {
-    let p = progress(&app);
-    onnx::ensure_model(&id, &p)
+pub async fn tool_onnx_model_download(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<String, String> {
+    onnx::download_model(&id, progress(&app))
         .await
-        .map(|path| path.to_string_lossy().to_string())
+        .map(|p| p.to_string_lossy().to_string())
         .map_err(err)
 }
 
 #[tauri::command]
 pub async fn tool_onnx_model_remove(id: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || onnx::remove_model(&id))
-        .await
-        .map_err(err)?
-        .map_err(err)
+    onnx::remove_model(&id).map_err(err)
 }
 
 // ── Remover fundo (img-bg) ─────────────────────────────────────────────
@@ -199,5 +105,9 @@ pub async fn tool_img_bg(
     app: tauri::AppHandle,
     opts: img_bg::BgOptions,
 ) -> Result<img_bg::BgResult, String> {
-    img_bg::run(opts, progress(&app)).await.map_err(err)
+    let p = progress(&app);
+    tokio::task::spawn_blocking(move || img_bg::run(&opts, &p))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }

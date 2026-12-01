@@ -57,9 +57,11 @@
         return;
       }
       let next = baseDeps
-        .filter((d) => d.name === "yt-dlp" || d.name === "FFmpeg")
+        .filter((d) => d.name === "yt-dlp" || d.name === "FFmpeg" || d.name === "gallery-dl")
         .map((d) =>
-          d.name === "FFmpeg" && d.installed && d.source === "bundled"
+          (d.name === "FFmpeg" || d.name === "yt-dlp" || d.name === "gallery-dl") &&
+          d.installed &&
+          d.source === "bundled"
             ? { ...d, source: "bundled_apk" }
             : d,
         );

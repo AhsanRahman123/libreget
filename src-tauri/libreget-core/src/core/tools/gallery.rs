@@ -44,56 +44,50 @@ pub async fn download(
     cookies_file: Option<&str>,
     progress: super::ProgressFn,
 ) -> anyhow::Result<GalleryResult> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use std::sync::{Arc, Mutex};
+
     let bin = crate::core::dependencies::ensure_gallerydl()
         .await
         .ok_or_else(|| anyhow!("gallery-dl nao esta instalado"))?;
     std::fs::create_dir_all(dest)?;
-    let mut cmd = crate::core::process::command(&bin);
-    cmd.args(["-d", dest, "--write-metadata"]);
+    let mut args = vec!["-d".to_string(), dest.to_string(), "--write-metadata".to_string()];
     if let Some(c) = cookies_file.filter(|c| !c.trim().is_empty()) {
-        cmd.args(["--cookies", c]);
+        args.push("--cookies".to_string());
+        args.push(c.to_string());
     }
-    cmd.arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| anyhow!("nao foi possivel iniciar o gallery-dl: {}", e))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    args.push(url.to_string());
+
     let id = format!("gallery:{}", url);
+    let files = Arc::new(Mutex::new(Vec::new()));
+    let tail = Arc::new(Mutex::new(String::new()));
+
     let p2 = progress.clone();
     let id2 = id.clone();
-    let out_task = tokio::spawn(async move {
-        let mut files = Vec::new();
-        if let Some(o) = stdout {
-            let mut lines = BufReader::new(o).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let l = line.trim().trim_start_matches("# ").to_string();
-                if !l.is_empty() {
-                    files.push(l.clone());
-                    super::report(&p2, &id2, "download", files.len() as u64, None, Some(l));
-                }
-            }
+    let files_cb = files.clone();
+    let on_out = Arc::new(move |line: String| {
+        let l = line.trim().trim_start_matches("# ").to_string();
+        if !l.is_empty() {
+            let count = if let Ok(mut list) = files_cb.lock() {
+                list.push(l.clone());
+                list.len() as u64
+            } else {
+                0
+            };
+            super::report(&p2, &id2, "download", count, None, Some(l));
         }
-        files
     });
-    let err_task = tokio::spawn(async move {
-        let mut tail = String::new();
-        if let Some(e) = stderr {
-            let mut lines = BufReader::new(e).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                tail = line;
-            }
+
+    let tail_cb = tail.clone();
+    let on_err = Arc::new(move |line: String| {
+        if let Ok(mut t) = tail_cb.lock() {
+            *t = line;
         }
-        tail
     });
-    let status = child.wait().await?;
-    let files = out_task.await.unwrap_or_default();
-    let tail = err_task.await.unwrap_or_default();
-    if !status.success() && files.is_empty() {
+
+    let out = super::run_external_streaming("gallery-dl", &bin, &args, Some(on_out), Some(on_err)).await?;
+    let files = files.lock().map(|g| g.clone()).unwrap_or_default();
+    let tail = tail.lock().map(|g| g.clone()).unwrap_or_default();
+    if !out.success && files.is_empty() {
         return Err(anyhow!("gallery-dl falhou: {}", tail));
     }
     super::report(

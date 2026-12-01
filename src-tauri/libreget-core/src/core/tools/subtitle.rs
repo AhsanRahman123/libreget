@@ -503,27 +503,31 @@ pub async fn burn(opts: BurnOptions, progress: super::ProgressFn) -> anyhow::Res
     };
 
     super::report(&progress, "subtitle", "progress", 0, Some(1), None);
-    let out = crate::core::process::command(&ffmpeg)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(video)
-        .args(["-vf", &filter])
-        .args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "20",
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
-        ])
-        .arg(&output)
-        .output()
+    let args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        video.to_string_lossy().to_string(),
+        "-vf".to_string(),
+        filter,
+        "-c:v".to_string(),
+        "libx264".to_string(),
+        "-preset".to_string(),
+        "veryfast".to_string(),
+        "-crf".to_string(),
+        "20".to_string(),
+        "-c:a".to_string(),
+        "copy".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        output.to_string_lossy().to_string(),
+    ];
+    let out = super::run_external_captured("ffmpeg", &ffmpeg, &args)
         .await
         .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
-    if !out.status.success() {
+    if !out.success {
         return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     super::report(&progress, "subtitle", "done", 1, Some(1), None);

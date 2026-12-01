@@ -196,21 +196,22 @@ async fn detect(
     threshold_db: f64,
     min_silence: f64,
 ) -> anyhow::Result<String> {
-    let out = crate::core::process::command(ffmpeg)
-        .args(["-hide_banner", "-nostats", "-i"])
-        .arg(input)
-        .args([
-            "-af",
-            &format!(
-                "silencedetect=noise={}dB:d={}",
-                threshold_db,
-                min_silence.max(0.05)
-            ),
-            "-f",
-            "null",
-            "-",
-        ])
-        .output()
+    let args = vec![
+        "-hide_banner".to_string(),
+        "-nostats".to_string(),
+        "-i".to_string(),
+        input.to_string_lossy().to_string(),
+        "-af".to_string(),
+        format!(
+            "silencedetect=noise={}dB:d={}",
+            threshold_db,
+            min_silence.max(0.05)
+        ),
+        "-f".to_string(),
+        "null".to_string(),
+        "-".to_string(),
+    ];
+    let out = super::run_external_captured("ffmpeg", ffmpeg, &args)
         .await
         .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
     Ok(String::from_utf8_lossy(&out.stderr).to_string())
@@ -268,31 +269,35 @@ async fn cut_one(ffmpeg: &Path, opts: &SilenceOptions, input: &str) -> anyhow::R
     let output = out_dir.join(format!("{}{}.mp4", stem, suffix));
 
     let filter = build_filter(&keeps, true);
-    let out = crate::core::process::command(ffmpeg)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(inp)
-        .args(["-filter_complex", &filter])
-        .args([
-            "-map",
-            "[outv]",
-            "-map",
-            "[outa]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "20",
-            "-c:a",
-            "aac",
-            "-movflags",
-            "+faststart",
-        ])
-        .arg(&output)
-        .output()
+    let args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        inp.to_string_lossy().to_string(),
+        "-filter_complex".to_string(),
+        filter,
+        "-map".to_string(),
+        "[outv]".to_string(),
+        "-map".to_string(),
+        "[outa]".to_string(),
+        "-c:v".to_string(),
+        "libx264".to_string(),
+        "-preset".to_string(),
+        "veryfast".to_string(),
+        "-crf".to_string(),
+        "20".to_string(),
+        "-c:a".to_string(),
+        "aac".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        output.to_string_lossy().to_string(),
+    ];
+    let out = super::run_external_captured("ffmpeg", ffmpeg, &args)
         .await
         .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
-    if !out.status.success() {
+    if !out.success {
         return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     item.output = Some(output.to_string_lossy().to_string());

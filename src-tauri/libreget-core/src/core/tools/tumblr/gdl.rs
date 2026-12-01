@@ -245,63 +245,38 @@ pub async fn dump(
     use tokio::io::AsyncReadExt;
 
     let bin = binary().await?;
-    let mut cmd = crate::core::process::command(&bin);
-    cmd.arg("-j");
+    let mut args = vec!["-j".to_string()];
     if let Some(r) = range_arg(limit) {
-        cmd.args(["--range", &r]);
+        args.push("--range".to_string());
+        args.push(r);
     }
     if let Some(c) = cookies {
-        cmd.arg("--cookies").arg(c);
+        args.push("--cookies".to_string());
+        args.push(c.to_string_lossy().to_string());
     }
-    for a in extra {
-        cmd.arg(a);
-    }
-    cmd.arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| anyhow!("não foi possível iniciar o gallery-dl: {}", e))?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow!("o gallery-dl não abriu a saída padrão"))?;
-    let stderr = child.stderr.take();
-
-    let err_task = tokio::spawn(async move {
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        let mut tail = String::new();
-        if let Some(e) = stderr {
-            let mut lines = BufReader::new(e).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if !line.trim().is_empty() {
-                    tail = line;
-                }
-            }
-        }
-        tail
-    });
+    args.extend(extra.iter().cloned());
+    args.push(url.to_string());
 
     super::super::report(progress, id, "started", 0, None, None);
-    let mut text = String::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut last = std::time::Instant::now();
-    loop {
-        let n = stdout.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        text.push_str(&String::from_utf8_lossy(&buf[..n]));
-        if last.elapsed() > std::time::Duration::from_millis(300) {
-            super::super::report(progress, id, "progress", text.len() as u64, None, None);
-            last = std::time::Instant::now();
-        }
-    }
-    let status = child.wait().await?;
-    let tail = err_task.await.unwrap_or_default();
-    if !status.success() && text.trim().is_empty() {
+    let p2 = progress.clone();
+    let id2 = id.to_string();
+    let bytes_seen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let seen_cb = bytes_seen.clone();
+    let on_out = std::sync::Arc::new(move |line: String| {
+        let total = seen_cb.fetch_add(line.len() as u64 + 1, std::sync::atomic::Ordering::Relaxed);
+        super::super::report(&p2, &id2, "progress", total, None, None);
+    });
+    let out = super::super::run_external_streaming("gallery-dl", &bin, &args, Some(on_out), None)
+        .await
+        .map_err(|e| anyhow!("não foi possível iniciar o gallery-dl: {}", e))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let tail = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .to_string();
+    if !out.success && text.trim().is_empty() {
         return Err(anyhow!(
             "o gallery-dl não conseguiu ler essa página: {}",
             if tail.is_empty() {
@@ -335,60 +310,54 @@ pub async fn download(
 
     let bin = binary().await?;
     std::fs::create_dir_all(dest)?;
-    let mut cmd = crate::core::process::command(&bin);
-    cmd.arg("-d").arg(dest).arg("--write-metadata");
+    let mut args = vec![
+        "-d".to_string(),
+        dest.to_string_lossy().to_string(),
+        "--write-metadata".to_string(),
+    ];
     if let Some(r) = range_arg(limit) {
-        cmd.args(["--range", &r]);
+        args.push("--range".to_string());
+        args.push(r);
     }
     if let Some(c) = cookies {
-        cmd.arg("--cookies").arg(c);
+        args.push("--cookies".to_string());
+        args.push(c.to_string_lossy().to_string());
     }
-    for a in extra {
-        cmd.arg(a);
-    }
-    cmd.arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    args.extend(extra.iter().cloned());
+    args.push(url.to_string());
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| anyhow!("não foi possível iniciar o gallery-dl: {}", e))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let files = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tail = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let files_cb = files.clone();
     let p2 = progress.clone();
     let id2 = id.to_string();
-    let out_task = tokio::spawn(async move {
-        let mut files: Vec<String> = Vec::new();
-        if let Some(o) = stdout {
-            let mut lines = BufReader::new(o).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let l = line.trim().trim_start_matches("# ").to_string();
-                if l.is_empty() {
-                    continue;
-                }
-                files.push(l.clone());
-                super::super::report(&p2, &id2, "progress", files.len() as u64, None, Some(l));
+    let on_out = std::sync::Arc::new(move |line: String| {
+        let l = line.trim().trim_start_matches("# ").to_string();
+        if l.is_empty() {
+            return;
+        }
+        let len = if let Ok(mut list) = files_cb.lock() {
+            list.push(l.clone());
+            list.len() as u64
+        } else {
+            0
+        };
+        super::super::report(&p2, &id2, "progress", len, None, Some(l));
+    });
+    let tail_cb = tail.clone();
+    let on_err = std::sync::Arc::new(move |line: String| {
+        if !line.trim().is_empty() {
+            if let Ok(mut t) = tail_cb.lock() {
+                *t = line;
             }
         }
-        files
     });
-    let err_task = tokio::spawn(async move {
-        let mut tail = String::new();
-        if let Some(e) = stderr {
-            let mut lines = BufReader::new(e).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if !line.trim().is_empty() {
-                    tail = line;
-                }
-            }
-        }
-        tail
-    });
-    let status = child.wait().await?;
-    let files = out_task.await.unwrap_or_default();
-    let log_tail = err_task.await.unwrap_or_default();
-    if !status.success() && files.is_empty() {
+    let out = super::super::run_external_streaming("gallery-dl", &bin, &args, Some(on_out), Some(on_err))
+        .await
+        .map_err(|e| anyhow!("não foi possível iniciar o gallery-dl: {}", e))?;
+    let files = files.lock().map(|g| g.clone()).unwrap_or_default();
+    let log_tail = tail.lock().map(|g| g.clone()).unwrap_or_default();
+    if !out.success && files.is_empty() {
         return Err(anyhow!("o gallery-dl falhou: {}", log_tail));
     }
     Ok(Downloaded { files, log_tail })

@@ -3,6 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onDestroy, onMount } from "svelte";
   import { t } from "$lib/i18n";
+  import { isAndroid } from "$lib/platform";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { errText, onToolProgress, pct, pickDir, pickFile, reveal, type ToolProgress } from "$lib/tools/rt";
 
@@ -92,7 +93,7 @@
         <div class="group-row-trailing btn-row">
           {#if inputs.length}<button class="btn btn-ghost btn-sm" type="button" onclick={() => (inputs = [])}>×</button>{/if}
           <button class="btn btn-secondary btn-sm" type="button" onclick={async () => { const f = await pickFile([{ name: "Zip", extensions: ["zip", "json"] }]); if (f) inputs = [...inputs, f]; }}>{$t("tools.mhist.add_zip")}</button>
-          <button class="btn btn-secondary btn-sm" type="button" onclick={async () => { const d = await pickDir(); if (d) inputs = [...inputs, d]; }}>{$t("tools.mhist.add_folder")}</button>
+          {#if !isAndroid()}<button class="btn btn-secondary btn-sm" type="button" onclick={async () => { const d = await pickDir(); if (d) inputs = [...inputs, d]; }}>{$t("tools.mhist.add_folder")}</button>{/if}
         </div>
       </div>
       <div class="group-row">

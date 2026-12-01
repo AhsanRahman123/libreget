@@ -28,6 +28,13 @@ impl libreget_app_core::providers::AppHooks for AndroidAppHooks {
         tauri_plugin_libreget_android::bilibili_webview_auth(app).await
     }
 
+    fn cancel_fallback_download(&self, download_id: u64) -> bool {
+        libreget_app_core::commands::nami::dispatcher::cancel_running_download(
+            &download_id.to_string(),
+        )
+        .is_ok()
+    }
+
     async fn post_download_export(
         &self,
         app: &tauri::AppHandle,
@@ -96,8 +103,10 @@ pub struct AndroidRuntimeStatus {
     pub ffmpeg_ready: bool,
     pub ffprobe_ready: bool,
     pub quickjs_ready: bool,
+    pub gallerydl_ready: bool,
     pub ytdlp_error: Option<String>,
     pub ffmpeg_error: Option<String>,
+    pub gallerydl_error: Option<String>,
     pub registered_platforms: Vec<String>,
     pub embedded_plugins: Vec<String>,
 }
@@ -133,8 +142,10 @@ async fn android_runtime_status(
         ffmpeg_ready: caps.ffmpeg_ready,
         ffprobe_ready: caps.ffprobe_ready,
         quickjs_ready: caps.quickjs_ready,
+        gallerydl_ready: caps.gallerydl_ready,
         ytdlp_error: caps.ytdlp_error,
         ffmpeg_error: caps.ffmpeg_error,
+        gallerydl_error: caps.gallerydl_error,
         registered_platforms,
         embedded_plugins,
     })

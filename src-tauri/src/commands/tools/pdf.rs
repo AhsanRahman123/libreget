@@ -2,7 +2,9 @@
 //! em `libreget_core::core::tools::pdf`; aqui só se despacha para uma thread
 //! de bloqueio porque o PDFium é síncrono e não é thread-safe.
 
-use libreget_core::core::tools::{pdf, pdf_markdown, pdf_repair, pdf_write};
+pub use libreget_app_core::commands::tools::pdf::*;
+
+use libreget_core::core::tools::{pdf, pdf_markdown, pdf_redact, pdf_repair, pdf_table};
 
 use super::{err, progress};
 
@@ -180,59 +182,6 @@ pub async fn tool_pdf_redaction_check(
     .map_err(err)
 }
 
-// ── Escrita de estrutura (lopdf): senha, marca, corte, sumário ─────────
-
-#[tauri::command]
-pub async fn tool_pdf_password(
-    app: tauri::AppHandle,
-    opts: pdf_write::PasswordOptions,
-) -> Result<pdf_write::WriteResult, String> {
-    let p = progress(&app);
-    tokio::task::spawn_blocking(move || pdf_write::password(&opts, &p))
-        .await
-        .map_err(err)
-}
-
-#[tauri::command]
-pub async fn tool_pdf_watermark(
-    app: tauri::AppHandle,
-    opts: pdf_write::WatermarkOptions,
-) -> Result<pdf_write::WriteResult, String> {
-    let p = progress(&app);
-    tokio::task::spawn_blocking(move || pdf_write::watermark(&opts, &p))
-        .await
-        .map_err(err)
-}
-
-#[tauri::command]
-pub async fn tool_pdf_crop(
-    app: tauri::AppHandle,
-    opts: pdf_write::CropOptions,
-) -> Result<pdf_write::WriteResult, String> {
-    let p = progress(&app);
-    tokio::task::spawn_blocking(move || pdf_write::crop(&opts, &p))
-        .await
-        .map_err(err)
-}
-
-#[tauri::command]
-pub async fn tool_pdf_outline_read(input: String) -> Result<Vec<pdf_write::OutlineEntry>, String> {
-    tokio::task::spawn_blocking(move || pdf_write::read_outline(&input))
-        .await
-        .map_err(err)?
-        .map_err(err)
-}
-
-#[tauri::command]
-pub async fn tool_pdf_outline_write(
-    opts: pdf_write::OutlineOptions,
-) -> Result<pdf_write::WriteItem, String> {
-    tokio::task::spawn_blocking(move || pdf_write::write_outline(&opts))
-        .await
-        .map_err(err)?
-        .map_err(err)
-}
-
 // ── PDF → Markdown ─────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -247,9 +196,7 @@ pub async fn tool_pdf_markdown(
         .map_err(err)
 }
 
-// ── Tarja, tabela e formulário ─────────────────────────────────────────
-
-use libreget_core::core::tools::{pdf_form, pdf_redact, pdf_table};
+// ── Tarja e tabela ──────────────────────────────────────────────────────
 
 #[tauri::command]
 pub async fn tool_pdf_redact(
@@ -270,31 +217,6 @@ pub async fn tool_pdf_tables(
 ) -> Result<pdf_table::TableResult, String> {
     let p = progress(&app);
     tokio::task::spawn_blocking(move || pdf_table::run(&opts, &p))
-        .await
-        .map_err(err)?
-        .map_err(err)
-}
-
-#[tauri::command]
-pub async fn tool_pdf_form_fields(
-    input: String,
-    password: Option<String>,
-) -> Result<Vec<pdf_form::Field>, String> {
-    tokio::task::spawn_blocking(move || {
-        pdf_form::read_fields(&input, password.as_deref().unwrap_or(""))
-    })
-    .await
-    .map_err(err)?
-    .map_err(err)
-}
-
-#[tauri::command]
-pub async fn tool_pdf_form_fill(
-    app: tauri::AppHandle,
-    opts: pdf_form::Options,
-) -> Result<pdf_form::FillResult, String> {
-    let p = progress(&app);
-    tokio::task::spawn_blocking(move || pdf_form::fill(&opts, &p))
         .await
         .map_err(err)?
         .map_err(err)

@@ -167,19 +167,25 @@ async fn run_pass(
     log: &Path,
     tail: &[String],
 ) -> anyhow::Result<()> {
-    let mut cmd = crate::core::process::command(ffmpeg);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(input)
-        .args(args)
-        .args(["-pass", &pass.to_string()])
-        .arg("-passlogfile")
-        .arg(log)
-        .args(tail);
-    let out = cmd
-        .output()
+    let mut cmd_args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        input.to_string_lossy().to_string(),
+    ];
+    cmd_args.extend(args.iter().cloned());
+    cmd_args.push("-pass".to_string());
+    cmd_args.push(pass.to_string());
+    cmd_args.push("-passlogfile".to_string());
+    cmd_args.push(log.to_string_lossy().to_string());
+    cmd_args.extend(tail.iter().cloned());
+
+    let out = super::run_external_captured("ffmpeg", ffmpeg, &cmd_args)
         .await
         .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
-    if !out.status.success() {
+    if !out.success {
         return Err(anyhow!(
             "ffmpeg passagem {}: {}",
             pass,

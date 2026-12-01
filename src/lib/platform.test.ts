@@ -16,7 +16,7 @@ describe("platform helpers", () => {
     expect(isMobilePlatform()).toBe(true);
     expect(isMac()).toBe(false);
     expect(platformKind()).toBe("android");
-    expect(currentOs()).toBe("linux");
+    expect(currentOs()).toBe("android");
   });
 
   it("detects macOS runtime from platform metadata", () => {

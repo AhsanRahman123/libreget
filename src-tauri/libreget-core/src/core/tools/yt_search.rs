@@ -68,14 +68,10 @@ pub async fn search(opts: &SearchOptions) -> anyhow::Result<Vec<SearchHit>> {
     args.extend(crate::core::ytdlp::insecure_tls_args());
     args.push(format!("{}{}:{}", search_prefix(&opts.platform), n, query));
 
-    let output = crate::core::ytdlp::ytdlp_command(&ytdlp_path)
-        .args(&args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
+    let output = crate::core::tools::run_external_captured("yt-dlp", &ytdlp_path, &args)
         .await
         .map_err(|e| anyhow::anyhow!("Failed to run yt-dlp: {}", e))?;
-    if !output.status.success() {
+    if !output.success {
         let stderr = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("Search failed: {}", stderr.trim());
     }

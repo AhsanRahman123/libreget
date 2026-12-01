@@ -315,7 +315,12 @@
   let os = currentOs();
   let runsHere = $derived(tool ? tool.platforms.includes(os) : true);
 
-  const OS_NAME: Record<OsName, string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
+  const OS_NAME: Record<OsName, string> = {
+    windows: "Windows",
+    macos: "macOS",
+    linux: "Linux",
+    android: "Android",
+  };
 </script>
 
 <section class="tool-page">

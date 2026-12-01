@@ -24,6 +24,7 @@
     { id: "windows", key: "tools.hub.filter_windows" },
     { id: "macos", key: "tools.hub.filter_macos" },
     { id: "linux", key: "tools.hub.filter_linux" },
+    { id: "android", key: "tools.hub.filter_android" },
   ];
 
   let input = $state<HTMLInputElement | null>(null);
@@ -52,12 +53,22 @@
 </script>
 
 <div class="tools-bar">
-  <label class="tools-search">
-    <span class="sr-only">{$t("tools.hub.search_placeholder")}</span>
+  <div class="tools-search">
+    <svg
+      aria-hidden="true"
+      class="tools-search-icon"
+      viewBox="0 0 20 20"
+      width="13"
+      height="13"
+      fill="currentColor"
+    >
+      <path d="M8.5 2.5a6 6 0 1 0 3.67 10.74l3.8 3.79a1 1 0 0 0 1.41-1.41l-3.79-3.8A6 6 0 0 0 8.5 2.5zM4.5 8.5a4 4 0 1 1 8 0 4 4 0 0 1-8 0z" />
+    </svg>
     <input
       bind:this={input}
       class="input input-search input-lg tools-search-input"
       type="search"
+      aria-label={$t("tools.hub.search_placeholder")}
       placeholder={$t("tools.hub.search_placeholder")}
       bind:value={query}
       onkeydown={onKey}
@@ -67,7 +78,7 @@
     {#if query && resultCount !== undefined}
       <span class="tools-search-count">{resultCount}</span>
     {/if}
-  </label>
+  </div>
 
   {#if !android}
     <div class="segmented tools-filter" role="radiogroup" aria-label={$t("tools.hub.filter_label")}>
@@ -101,8 +112,20 @@
     min-width: 0;
   }
 
+  .tools-search-icon {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-dim);
+    pointer-events: none;
+  }
+
   .tools-search-input {
     width: 100%;
+    padding-left: 30px;
+    background-color: var(--surface);
+    background-image: none;
   }
 
   .tools-search-count {
@@ -124,20 +147,12 @@
 
   .tools-filter {
     flex-shrink: 0;
+    gap: var(--space-1);
   }
 
   .tools-filter .segmented-btn {
     height: 28px;
     min-width: 28px;
-  }
-
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
   }
 
   @media (max-width: 720px) {

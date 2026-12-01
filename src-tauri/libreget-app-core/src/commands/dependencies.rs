@@ -212,9 +212,12 @@ pub async fn install_dependency(
                     .await
                     .map_err(|e| e.to_string())?;
             }
+            dependencies::clear_version_cache();
         }
         _ => return Err(format!("Unknown dependency: {}", name)),
     }
+
+    dependencies::clear_version_cache();
 
     dependencies::check_version(match name.as_str() {
         "FFmpeg" => "ffmpeg",

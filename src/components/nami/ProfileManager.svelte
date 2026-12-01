@@ -426,4 +426,9 @@
   @keyframes spin {
     to { transform: rotate(360deg); }
   }
+
+  :global([data-platform="android"]) .btn-sm.btn-ghost {
+    min-width: 44px;
+    min-height: 44px;
+  }
 </style>

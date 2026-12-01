@@ -89,17 +89,21 @@ async fn as_jpeg(path: &Path) -> anyhow::Result<(Vec<u8>, u32, u32)> {
     }
     let ffmpeg = crate::core::dependencies::ensure_ffmpeg().await?;
     let out = super::super::temp_dir().join(format!("ig-{}.jpg", upload_id()));
-    let status = crate::core::process::command(&ffmpeg)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(path)
-        .args(["-q:v", "2", "-pix_fmt", "yuvj420p"])
-        .arg(&out)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await?;
-    if !status.status.success() {
+    let args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        path.to_string_lossy().to_string(),
+        "-q:v".to_string(),
+        "2".to_string(),
+        "-pix_fmt".to_string(),
+        "yuvj420p".to_string(),
+        out.to_string_lossy().to_string(),
+    ];
+    let status = super::super::run_external_captured("ffmpeg", &ffmpeg, &args).await?;
+    if !status.success {
         return Err(anyhow!(
             "ffmpeg: {}",
             String::from_utf8_lossy(&status.stderr).trim()
@@ -227,25 +231,25 @@ async fn probe_video(path: &Path) -> anyhow::Result<(u32, u32, u64)> {
 async fn cover_frame(path: &Path) -> anyhow::Result<(Vec<u8>, u32, u32)> {
     let ffmpeg = crate::core::dependencies::ensure_ffmpeg().await?;
     let out = super::super::temp_dir().join(format!("ig-cover-{}.jpg", upload_id()));
-    let status = crate::core::process::command(&ffmpeg)
-        .args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-ss",
-            "0.5",
-            "-i",
-        ])
-        .arg(path)
-        .args(["-frames:v", "1", "-q:v", "2", "-pix_fmt", "yuvj420p"])
-        .arg(&out)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await?;
-    if !status.status.success() {
+    let args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-ss".to_string(),
+        "0.5".to_string(),
+        "-i".to_string(),
+        path.to_string_lossy().to_string(),
+        "-frames:v".to_string(),
+        "1".to_string(),
+        "-q:v".to_string(),
+        "2".to_string(),
+        "-pix_fmt".to_string(),
+        "yuvj420p".to_string(),
+        out.to_string_lossy().to_string(),
+    ];
+    let status = super::super::run_external_captured("ffmpeg", &ffmpeg, &args).await?;
+    if !status.success {
         return Err(anyhow!(
             "ffmpeg: {}",
             String::from_utf8_lossy(&status.stderr).trim()

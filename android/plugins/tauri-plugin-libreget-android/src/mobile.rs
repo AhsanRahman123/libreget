@@ -430,6 +430,13 @@ impl<R: Runtime> LibreGetAndroid<R> {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn update_gallery_dl(&self) -> Result<UpdateYtdlpResult, String> {
+        self.handle
+            .run_mobile_plugin_async::<UpdateYtdlpResult>("updateGalleryDl", EmptyPayload {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn check_permissions(&self) -> Result<AndroidPermissionsStatus, String> {
         self.handle
             .run_mobile_plugin_async::<AndroidPermissionsStatus>(

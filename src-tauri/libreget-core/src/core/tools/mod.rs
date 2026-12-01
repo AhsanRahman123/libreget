@@ -229,3 +229,115 @@ pub fn sanitize_name(name: &str) -> String {
         s
     }
 }
+
+fn native_tool_command(tool: &str, bin: &std::path::Path) -> tokio::process::Command {
+    if tool == "yt-dlp" {
+        crate::core::ytdlp::ytdlp_command(bin)
+    } else {
+        crate::core::process::command(bin)
+    }
+}
+
+/// Runs an external tool (`ffmpeg`, `ffprobe`, `yt-dlp`, `gallery-dl`),
+/// delegating to `external_runner()` on mobile/Android or spawning `bin` on
+/// desktop.
+pub async fn run_external_captured(
+    tool: &str,
+    bin: &std::path::Path,
+    args: &[String],
+) -> anyhow::Result<crate::core::external_runner::RunnerOutput> {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        return runner.run(tool, args, None).await;
+    }
+    let output = native_tool_command(tool, bin)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to run {}: {}", tool, e))?;
+    Ok(crate::core::external_runner::RunnerOutput {
+        success: output.status.success(),
+        exit_code: output.status.code(),
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
+}
+
+/// Streams stdout and stderr lines from an external tool while collecting its
+/// exit state. Routes through `external_runner()` when registered.
+pub async fn run_external_streaming(
+    tool: &str,
+    bin: &std::path::Path,
+    args: &[String],
+    on_stdout: Option<crate::core::external_runner::LineCallback>,
+    on_stderr: Option<crate::core::external_runner::LineCallback>,
+) -> anyhow::Result<crate::core::external_runner::RunnerOutput> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let out_cb = on_stdout.unwrap_or_else(|| Arc::new(|_| {}));
+        let err_cb = on_stderr.unwrap_or_else(|| Arc::new(|_| {}));
+        return runner
+            .run_streaming(
+                tool,
+                args,
+                tokio_util::sync::CancellationToken::new(),
+                out_cb,
+                err_cb,
+            )
+            .await;
+    }
+
+    let mut child = native_tool_command(tool, bin)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("Failed to start {}: {}", tool, e))?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let out_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(o) = stdout {
+            let mut lines = BufReader::new(o).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(cb) = on_stdout.as_ref() {
+                    cb(line.clone());
+                }
+                buf.extend_from_slice(line.as_bytes());
+                buf.push(b'\n');
+            }
+        }
+        buf
+    });
+
+    let err_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(e) = stderr {
+            let mut lines = BufReader::new(e).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(cb) = on_stderr.as_ref() {
+                    cb(line.clone());
+                }
+                buf.extend_from_slice(line.as_bytes());
+                buf.push(b'\n');
+            }
+        }
+        buf
+    });
+
+    let status = child.wait().await?;
+    let stdout_bytes = out_task.await.unwrap_or_default();
+    let stderr_bytes = err_task.await.unwrap_or_default();
+    Ok(crate::core::external_runner::RunnerOutput {
+        success: status.success(),
+        exit_code: status.code(),
+        stdout: stdout_bytes,
+        stderr: stderr_bytes,
+    })
+}

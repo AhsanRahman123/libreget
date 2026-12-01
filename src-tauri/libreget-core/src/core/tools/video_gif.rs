@@ -133,70 +133,93 @@ async fn convert_one(ffmpeg: &Path, opts: &GifOptions, input: &str) -> anyhow::R
     let cut = cut_args(opts.start, opts.duration);
 
     if output_ext(&opts.format) == "webp" {
-        let out = crate::core::process::command(ffmpeg)
-            .args(["-y", "-hide_banner", "-loglevel", "error"])
-            .args(&cut)
-            .arg("-i")
-            .arg(inp)
-            .args(["-vf", &chain, "-c:v", "libwebp_anim", "-lossless", "0"])
-            .args(["-q:v", &opts.quality.clamp(1, 100).to_string()])
-            .args(["-loop", "0", "-an"])
-            .arg(&output)
-            .output()
+        let mut args = vec![
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+        ];
+        args.extend(cut);
+        args.extend([
+            "-i".to_string(),
+            inp.to_string_lossy().to_string(),
+            "-vf".to_string(),
+            chain,
+            "-c:v".to_string(),
+            "libwebp_anim".to_string(),
+            "-lossless".to_string(),
+            "0".to_string(),
+            "-q:v".to_string(),
+            opts.quality.clamp(1, 100).to_string(),
+            "-loop".to_string(),
+            "0".to_string(),
+            "-an".to_string(),
+            output.to_string_lossy().to_string(),
+        ]);
+        let out = super::run_external_captured("ffmpeg", ffmpeg, &args)
             .await
             .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
-        if !out.status.success() {
+        if !out.success {
             return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
         }
     } else {
-        let tmp =
-            std::env::temp_dir().join(format!("libreget-palette-{}.png", uuid::Uuid::new_v4()));
-        let pass1 = crate::core::process::command(ffmpeg)
-            .args(["-y", "-hide_banner", "-loglevel", "error"])
-            .args(&cut)
-            .arg("-i")
-            .arg(inp)
-            .args([
-                "-vf",
-                &format!(
-                    "{},palettegen=max_colors={}:stats_mode=diff",
-                    chain,
-                    opts.max_colors.clamp(4, 256)
-                ),
-            ])
-            .arg(&tmp)
-            .output()
+        let tmp = super::temp_dir().join(format!("libreget-palette-{}.png", uuid::Uuid::new_v4()));
+        let mut args1 = vec![
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+        ];
+        args1.extend(cut.iter().cloned());
+        args1.extend([
+            "-i".to_string(),
+            inp.to_string_lossy().to_string(),
+            "-vf".to_string(),
+            format!(
+                "{},palettegen=max_colors={}:stats_mode=diff",
+                chain,
+                opts.max_colors.clamp(4, 256)
+            ),
+            tmp.to_string_lossy().to_string(),
+        ]);
+        let pass1 = super::run_external_captured("ffmpeg", ffmpeg, &args1)
             .await
             .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
-        if !pass1.status.success() {
+        if !pass1.success {
             let _ = std::fs::remove_file(&tmp);
             return Err(anyhow!(
                 "paleta: {}",
                 String::from_utf8_lossy(&pass1.stderr).trim()
             ));
         }
-        let pass2 = crate::core::process::command(ffmpeg)
-            .args(["-y", "-hide_banner", "-loglevel", "error"])
-            .args(&cut)
-            .arg("-i")
-            .arg(inp)
-            .arg("-i")
-            .arg(&tmp)
-            .args([
-                "-lavfi",
-                &format!(
-                    "{}[x];[x][1:v]paletteuse={}",
-                    chain,
-                    dither_arg(&opts.dither)
-                ),
-            ])
-            .args(["-loop", "0", "-an"])
-            .arg(&output)
-            .output()
+        let mut args2 = vec![
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+        ];
+        args2.extend(cut);
+        args2.extend([
+            "-i".to_string(),
+            inp.to_string_lossy().to_string(),
+            "-i".to_string(),
+            tmp.to_string_lossy().to_string(),
+            "-lavfi".to_string(),
+            format!(
+                "{}[x];[x][1:v]paletteuse={}",
+                chain,
+                dither_arg(&opts.dither)
+            ),
+            "-loop".to_string(),
+            "0".to_string(),
+            "-an".to_string(),
+            output.to_string_lossy().to_string(),
+        ]);
+        let pass2 = super::run_external_captured("ffmpeg", ffmpeg, &args2)
             .await
             .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
         let _ = std::fs::remove_file(&tmp);
-        if !pass2.status.success() {
+        if !pass2.success {
             return Err(anyhow!("{}", String::from_utf8_lossy(&pass2.stderr).trim()));
         }
     }

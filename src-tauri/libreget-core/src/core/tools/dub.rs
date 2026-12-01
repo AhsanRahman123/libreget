@@ -140,12 +140,17 @@ pub async fn dub(opts: DubOptions, progress: super::ProgressFn) -> anyhow::Resul
     let mut group_files = Vec::new();
     for (gi, group) in pieces.chunks(120).enumerate() {
         let out = work.join(format!("group-{:03}.wav", gi));
-        let mut cmd = crate::core::process::command(&ffmpeg);
-        cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+        let mut args = vec![
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+        ];
         let mut filter = String::new();
         let mut labels = String::new();
         for (j, (mp3, start, _)) in group.iter().enumerate() {
-            cmd.arg("-i").arg(mp3);
+            args.push("-i".to_string());
+            args.push(mp3.to_string_lossy().to_string());
             let speed = speeds[gi * 120 + j];
             filter.push_str(&format!(
                 "[{j}:a]{tempo},adelay={d}|{d},aresample=48000[a{j}];",
@@ -159,17 +164,17 @@ pub async fn dub(opts: DubOptions, progress: super::ProgressFn) -> anyhow::Resul
             labels,
             group.len()
         ));
-        cmd.args([
-            "-filter_complex",
-            &filter,
-            "-map",
-            "[out]",
-            "-c:a",
-            "pcm_s16le",
-        ])
-        .arg(&out);
-        let output = cmd.output().await?;
-        if !output.status.success() {
+        args.extend([
+            "-filter_complex".to_string(),
+            filter,
+            "-map".to_string(),
+            "[out]".to_string(),
+            "-c:a".to_string(),
+            "pcm_s16le".to_string(),
+            out.to_string_lossy().to_string(),
+        ]);
+        let output = super::run_external_captured("ffmpeg", &ffmpeg, &args).await?;
+        if !output.success {
             return Err(anyhow!(
                 "ffmpeg (mix) falhou: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
@@ -179,10 +184,15 @@ pub async fn dub(opts: DubOptions, progress: super::ProgressFn) -> anyhow::Resul
     }
     let dub_audio = out_dir.join(format!("{}.dub.m4a", stem));
     {
-        let mut cmd = crate::core::process::command(&ffmpeg);
-        cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+        let mut args = vec![
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+        ];
         for g in &group_files {
-            cmd.arg("-i").arg(g);
+            args.push("-i".to_string());
+            args.push(g.to_string_lossy().to_string());
         }
         let mut filter = String::new();
         for j in 0..group_files.len() {
@@ -192,19 +202,19 @@ pub async fn dub(opts: DubOptions, progress: super::ProgressFn) -> anyhow::Resul
             "amix=inputs={}:dropout_transition=0:normalize=0[out]",
             group_files.len()
         ));
-        cmd.args([
-            "-filter_complex",
-            &filter,
-            "-map",
-            "[out]",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "160k",
-        ])
-        .arg(&dub_audio);
-        let output = cmd.output().await?;
-        if !output.status.success() {
+        args.extend([
+            "-filter_complex".to_string(),
+            filter,
+            "-map".to_string(),
+            "[out]".to_string(),
+            "-c:a".to_string(),
+            "aac".to_string(),
+            "-b:a".to_string(),
+            "160k".to_string(),
+            dub_audio.to_string_lossy().to_string(),
+        ]);
+        let output = super::run_external_captured("ffmpeg", &ffmpeg, &args).await?;
+        if !output.success {
             return Err(anyhow!(
                 "ffmpeg (final) falhou: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
@@ -222,24 +232,42 @@ pub async fn dub(opts: DubOptions, progress: super::ProgressFn) -> anyhow::Resul
             .map(|e| e.to_string_lossy().to_string())
             .unwrap_or_else(|| "mp4".into());
         let out = out_dir.join(format!("{}.dub.{}", stem, ext));
-        let mut cmd = crate::core::process::command(&ffmpeg);
-        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-            .arg(video)
-            .arg("-i")
-            .arg(&dub_audio);
+        let mut args = vec![
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+            "-i".to_string(),
+            video.to_string_lossy().to_string(),
+            "-i".to_string(),
+            dub_audio.to_string_lossy().to_string(),
+        ];
         if opts.keep_original_volume > 0.0 {
             let f = format!(
                 "[0:a]volume={:.2}[o];[1:a]volume=1.0[d];[o][d]amix=inputs=2:dropout_transition=0:normalize=0[a]",
                 opts.keep_original_volume.min(1.0)
             );
-            cmd.args(["-filter_complex", &f, "-map", "0:v", "-map", "[a]"]);
+            args.extend([
+                "-filter_complex".to_string(),
+                f,
+                "-map".to_string(),
+                "0:v".to_string(),
+                "-map".to_string(),
+                "[a]".to_string(),
+            ]);
         } else {
-            cmd.args(["-map", "0:v", "-map", "1:a"]);
+            args.extend(["-map".to_string(), "0:v".to_string(), "-map".to_string(), "1:a".to_string()]);
         }
-        cmd.args(["-c:v", "copy", "-c:a", "aac", "-shortest"])
-            .arg(&out);
-        let output = cmd.output().await?;
-        if !output.status.success() {
+        args.extend([
+            "-c:v".to_string(),
+            "copy".to_string(),
+            "-c:a".to_string(),
+            "aac".to_string(),
+            "-shortest".to_string(),
+            out.to_string_lossy().to_string(),
+        ]);
+        let output = super::run_external_captured("ffmpeg", &ffmpeg, &args).await?;
+        if !output.success {
             return Err(anyhow!(
                 "ffmpeg (mux) falhou: {}",
                 String::from_utf8_lossy(&output.stderr).trim()

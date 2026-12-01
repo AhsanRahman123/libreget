@@ -285,23 +285,26 @@ pub fn base_name(item: &MediaItem) -> String {
 async fn extract_audio(video: &Path, format: &str) -> anyhow::Result<PathBuf> {
     let ffmpeg = crate::core::dependencies::ensure_ffmpeg().await?;
     let out = video.with_extension(format);
-    let mut cmd = crate::core::process::command(&ffmpeg);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(video)
-        .arg("-vn");
+    let mut args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        video.to_string_lossy().to_string(),
+        "-vn".to_string(),
+        "-c:a".to_string(),
+    ];
     if format == "mp3" {
-        cmd.args(["-c:a", "libmp3lame", "-q:a", "2"]);
+        args.push("libmp3lame".to_string());
+        args.push("-q:a".to_string());
+        args.push("2".to_string());
     } else {
-        cmd.args(["-c:a", "copy"]);
+        args.push("copy".to_string());
     }
-    cmd.arg(&out);
-    let status = cmd
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await?;
-    if !status.status.success() {
+    args.push(out.to_string_lossy().to_string());
+    let status = super::super::run_external_captured("ffmpeg", &ffmpeg, &args).await?;
+    if !status.success {
         return Err(anyhow!(
             "ffmpeg: {}",
             String::from_utf8_lossy(&status.stderr).trim()

@@ -106,7 +106,10 @@
   }
 
   function isImageFile(path: string): boolean {
-    return /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(path);
+    return (
+      /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(path) ||
+      path.startsWith('content://media/external/images/')
+    );
   }
 
   async function handleDelete(record: NamiMediaRecord) {
@@ -404,5 +407,10 @@
     width: 100%;
     pointer-events: none;
     opacity: 0;
+  }
+
+  :global([data-platform="android"]) .btn-sm.btn-ghost {
+    min-width: 44px;
+    min-height: 44px;
   }
 </style>

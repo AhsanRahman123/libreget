@@ -8,6 +8,8 @@ pub struct RuntimeCapabilities {
     pub ffprobe_ready: bool,
     #[serde(default)]
     pub quickjs_ready: bool,
+    #[serde(default)]
+    pub gallerydl_ready: bool,
     pub extract_native_libs: bool,
     pub api_level: u32,
     #[serde(default)]
@@ -21,9 +23,13 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub ffmpeg_error: Option<String>,
     #[serde(default)]
+    pub gallerydl_error: Option<String>,
+    #[serde(default)]
     pub ytdlp_version: Option<String>,
     #[serde(default)]
     pub ffmpeg_version: Option<String>,
+    #[serde(default)]
+    pub gallerydl_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { page } from "$app/state";
   import { t } from "$lib/i18n";
-  import { getCapabilities } from "$lib/stores/capabilities.svelte";
+  import { getCapabilities, isToolReady } from "$lib/stores/capabilities.svelte";
   import ToolTile from "$components/tools/ToolTile.svelte";
   import ToolsSearchBar from "$components/tools/ToolsSearchBar.svelte";
   import {
@@ -9,7 +9,6 @@
     buildIndex,
     search,
     toolHref,
-    toolsOf,
     type PlatformFilter,
   } from "$lib/tools/catalog";
 
@@ -20,12 +19,24 @@
   let query = $state(page.url.searchParams.get("q") ?? "");
   let filter = $state<PlatformFilter>("all");
 
-  let index = $derived(buildIndex((k) => $t(k) as string));
+  let allIndex = $derived(buildIndex((k) => $t(k) as string));
+  let index = $derived(caps.toolsPage ? allIndex : allIndex.filter((e) => isToolReady(e.tool.id)));
   let browsing = $derived(query.trim() === "" && filter === "all");
   let groups = $derived(search(index, query, filter));
   let resultCount = $derived(groups.reduce((n, g) => n + g.tools.length, 0));
   let ready = $derived(index.filter((e) => e.tool.status !== "soon"));
-  let categories = $derived([...CATEGORIES].sort((a, b) => a.order - b.order));
+  let categoryCounts = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const entry of index) {
+      counts.set(entry.tool.category, (counts.get(entry.tool.category) ?? 0) + 1);
+    }
+    return counts;
+  });
+  let categories = $derived(
+    [...CATEGORIES]
+      .filter((c) => caps.toolsPage || (categoryCounts.get(c.id) ?? 0) > 0)
+      .sort((a, b) => a.order - b.order),
+  );
 
   const BATCH_SIZE = 24;
   let visibleReadyCount = $state(BATCH_SIZE);
@@ -85,7 +96,7 @@
           <ToolTile
             href="/tools/{cat.id}"
             label={$t(`tools.categories.${cat.id}.name`)}
-            sublabel={countLabel(toolsOf(cat.id).length)}
+            sublabel={countLabel(categoryCounts.get(cat.id) ?? 0)}
             icon={cat.icon}
             from={cat.from}
             to={cat.to}

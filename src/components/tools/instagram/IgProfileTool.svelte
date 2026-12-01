@@ -7,8 +7,9 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onDestroy, onMount, untrack } from "svelte";
   import { t } from "$lib/i18n";
+  import { isAndroid } from "$lib/platform";
   import { showToast } from "$lib/stores/toast-store.svelte";
-  import { errText, onToolProgress, openUrl, pickDir, reveal, type ToolProgress } from "$lib/tools/rt";
+  import { errText, FILTERS, onToolProgress, openUrl, pickDir, reveal, saveAs, type ToolProgress } from "$lib/tools/rt";
   import { cancelJob, igState, jobId, n, profileUrl, recall, remember, slugArg, type MediaItem, type UserInfo } from "$lib/tools/ig.svelte";
   import IgAccountRow from "./IgAccountRow.svelte";
   import IgMediaGrid from "./IgMediaGrid.svelte";
@@ -50,12 +51,19 @@
 
   async function saveAvatar() {
     if (!info) return;
-    const d = recall("dest") || (await pickDir());
-    if (!d) return;
-    remember("dest", d);
+    let dest: string | null = null;
+    if (isAndroid()) {
+      dest = await saveAs(`${info.username}_profile.jpg`, FILTERS.images);
+    } else {
+      const d = recall("dest") || (await pickDir());
+      if (d) {
+        remember("dest", d);
+        dest = `${d}/${info.username}_profile.jpg`;
+      }
+    }
+    if (!dest) return;
     busy = true;
     try {
-      const dest = `${d}/${info.username}_profile.jpg`;
       saved = await invoke<string>("tool_save_url", { url: info.profile_pic_hd || info.profile_pic_url, dest });
       showToast("success", $t("tools.common.done") as string);
     } catch (e) {

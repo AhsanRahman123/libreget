@@ -480,12 +480,10 @@ async fn convert_one(
             None,
             Some(format!("{} · q{}", stem, attempt.quality)),
         );
-        let out = crate::core::process::command(ffmpeg)
-            .args(&args)
-            .output()
+        let out = super::run_external_captured("ffmpeg", ffmpeg, &args)
             .await
             .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
-        if !out.status.success() {
+        if !out.success {
             let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
             // Falhar já no primeiro degrau é erro de verdade (codec ausente,
             // arquivo corrompido); nos degraus seguintes já existe um arquivo
@@ -528,16 +526,23 @@ async fn convert_one(
 /// Bandeja do pacote: 96×96 PNG, o que o WhatsApp pede.
 async fn make_tray(ffmpeg: &Path, source: &str, dir: &Path) -> Option<String> {
     let dest = dir.join("tray.png");
-    let out = crate::core::process::command(ffmpeg)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i", source])
-        .args(["-vf", &fit_filter("contain", 96, 4), "-frames:v", "1"])
-        .arg(&dest)
-        .output()
+    let args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        source.to_string(),
+        "-vf".to_string(),
+        fit_filter("contain", 96, 4),
+        "-frames:v".to_string(),
+        "1".to_string(),
+        dest.to_string_lossy().to_string(),
+    ];
+    let out = super::run_external_captured("ffmpeg", ffmpeg, &args)
         .await
         .ok()?;
-    out.status
-        .success()
-        .then(|| dest.to_string_lossy().to_string())
+    out.success.then(|| dest.to_string_lossy().to_string())
 }
 
 /// `pack.json` no formato que os apps de pacote leem (o mesmo `contents.json`

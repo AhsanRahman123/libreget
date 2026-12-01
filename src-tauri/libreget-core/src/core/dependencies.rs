@@ -913,6 +913,18 @@ pub async fn ensure_gallerydl() -> Option<PathBuf> {
         return Some(path);
     }
 
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        match runner.update_tool("gallery-dl", None).await {
+            Ok(_) => {
+                clear_version_cache();
+                if runner.is_available("gallery-dl").await {
+                    return Some(PathBuf::from("gallery-dl"));
+                }
+            }
+            Err(e) => tracing::warn!("Failed to provision gallery-dl via external runner: {}", e),
+        }
+    }
+
     #[cfg(feature = "desktop")]
     {
         match download_gallerydl().await {
@@ -925,6 +937,11 @@ pub async fn ensure_gallerydl() -> Option<PathBuf> {
 }
 
 pub async fn update_gallerydl() -> anyhow::Result<PathBuf> {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        runner.update_tool("gallery-dl", None).await?;
+        clear_version_cache();
+        return Ok(PathBuf::from("gallery-dl"));
+    }
     #[cfg(not(feature = "desktop"))]
     return Err(anyhow!(
         "gallery-dl is managed by the mobile runtime and cannot be downloaded separately"
@@ -944,6 +961,11 @@ pub async fn update_gallerydl() -> anyhow::Result<PathBuf> {
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub async fn download_gallerydl() -> anyhow::Result<PathBuf> {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        runner.update_tool("gallery-dl", None).await?;
+        clear_version_cache();
+        return Ok(PathBuf::from("gallery-dl"));
+    }
     Err(anyhow!("gallery-dl nao tem binario para este sistema"))
 }
 

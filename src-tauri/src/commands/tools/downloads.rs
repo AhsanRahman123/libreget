@@ -1,4 +1,6 @@
-use libreget_core::core::tools::{aria2, manifest_dl};
+pub use libreget_app_core::commands::tools::downloads::*;
+
+use libreget_core::core::tools::aria2;
 
 use super::{err, progress};
 
@@ -13,14 +15,4 @@ pub async fn tool_aria2_download(
     opts: aria2::Aria2Options,
 ) -> Result<aria2::Aria2Result, String> {
     aria2::download(opts, progress(&app)).await.map_err(err)
-}
-
-#[tauri::command]
-pub async fn tool_manifest_download(
-    app: tauri::AppHandle,
-    opts: manifest_dl::ManifestOptions,
-) -> Result<manifest_dl::ManifestResult, String> {
-    manifest_dl::download(opts, progress(&app))
-        .await
-        .map_err(err)
 }

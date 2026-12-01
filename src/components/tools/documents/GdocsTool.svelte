@@ -4,6 +4,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { onDestroy, onMount } from "svelte";
   import { t } from "$lib/i18n";
+  import { isAndroid } from "$lib/platform";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { errText, onToolProgress, pct, pickDir, reveal, type ToolProgress } from "$lib/tools/rt";
 
@@ -161,31 +162,33 @@
     </div>
   </section>
 
-  <section>
-    <div class="group">
-      <div class="group-row">
-        <div class="group-row-content">
-          <div class="group-row-title">SVG → PDF (16:9)</div>
-          <div class="group-row-sub mono">{svgDir || $t("tools.common.ask_on_run")}</div>
-        </div>
-        <div class="group-row-trailing">
-          <button class="btn btn-secondary btn-sm" type="button" onclick={async () => { const d = await pickDir(); if (d) svgDir = d; }}>{$t("tools.common.choose")}</button>
-          <button class="btn btn-primary btn-sm" type="button" disabled={compilingSvgDir} onclick={runCompileDir}>{compilingSvgDir ? $t("tools.common.working") : "PDF"}</button>
-        </div>
-      </div>
-      {#if bridgeInfo}
+  {#if !isAndroid()}
+    <section>
+      <div class="group">
         <div class="group-row">
           <div class="group-row-content">
-            <div class="group-row-title">Bookmarklet / JS ({`127.0.0.1:${bridgeInfo.port}`})</div>
-            <div class="group-row-sub">{bridgeSlidesCount > 0 ? `${bridgeSlidesCount} slides en buffer` : "Extractor para consola o marcador del navegador"}</div>
+            <div class="group-row-title">SVG → PDF (16:9)</div>
+            <div class="group-row-sub mono">{svgDir || $t("tools.common.ask_on_run")}</div>
           </div>
           <div class="group-row-trailing">
-            <button class="btn btn-secondary btn-sm" type="button" onclick={copyBrowserScript}>{$t("tools.common.copy")}</button>
+            <button class="btn btn-secondary btn-sm" type="button" onclick={async () => { const d = await pickDir(); if (d) svgDir = d; }}>{$t("tools.common.choose")}</button>
+            <button class="btn btn-primary btn-sm" type="button" disabled={compilingSvgDir} onclick={runCompileDir}>{compilingSvgDir ? $t("tools.common.working") : "PDF"}</button>
           </div>
         </div>
-      {/if}
-    </div>
-  </section>
+        {#if bridgeInfo}
+          <div class="group-row">
+            <div class="group-row-content">
+              <div class="group-row-title">Bookmarklet / JS ({`127.0.0.1:${bridgeInfo.port}`})</div>
+              <div class="group-row-sub">{bridgeSlidesCount > 0 ? `${bridgeSlidesCount} slides en buffer` : "Extractor para consola o marcador del navegador"}</div>
+            </div>
+            <div class="group-row-trailing">
+              <button class="btn btn-secondary btn-sm" type="button" onclick={copyBrowserScript}>{$t("tools.common.copy")}</button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    </section>
+  {/if}
 
   {#if out}
     <section><div class="group"><div class="group-row">

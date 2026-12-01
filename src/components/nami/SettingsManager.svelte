@@ -8,14 +8,68 @@
     saveSettings,
   } from '$lib/stores/nami_settings_store.svelte';
   import { detectBrowsers, extractBrowserCookies, type DetectedBrowser } from '$lib/api/nami';
+  import { getCapabilities } from '$lib/stores/capabilities.svelte';
   import { showToast } from '$lib/stores/toast-store.svelte';
+  import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
   import { t } from '$lib/i18n';
+
+  const caps = $derived(getCapabilities());
+
+  type AuthCookie = {
+    name: string;
+    value: string;
+    domain: string;
+    path: string;
+    httpOnly?: boolean;
+    secure?: boolean;
+  };
+
+  const WEBVIEW_PLATFORMS = [
+    {
+      id: 'instagram.com',
+      label: 'Instagram',
+      url: 'https://www.instagram.com/accounts/login/',
+      cookieDomains: ['.instagram.com', 'www.instagram.com'],
+      waitForCookie: 'sessionid',
+      requiredCookie: 'sessionid',
+      sourceUrl: 'https://www.instagram.com',
+    },
+    {
+      id: 'tiktok.com',
+      label: 'TikTok',
+      url: 'https://www.tiktok.com/login',
+      cookieDomains: ['.tiktok.com', 'www.tiktok.com'],
+      waitForCookie: 'sessionid,sid_tt',
+      requiredCookie: 'sessionid',
+      sourceUrl: 'https://www.tiktok.com',
+    },
+    {
+      id: 'facebook.com',
+      label: 'Facebook',
+      url: 'https://www.facebook.com/login',
+      cookieDomains: ['.facebook.com', 'www.facebook.com', 'm.facebook.com'],
+      waitForCookie: 'c_user',
+      requiredCookie: 'c_user',
+      sourceUrl: 'https://www.facebook.com',
+    },
+    {
+      id: 'x.com',
+      label: 'X / Twitter',
+      url: 'https://x.com/i/flow/login',
+      cookieDomains: ['.x.com', 'x.com', '.twitter.com', 'twitter.com'],
+      waitForCookie: 'auth_token',
+      requiredCookie: 'auth_token',
+      sourceUrl: 'https://x.com',
+    },
+  ] as const;
 
   let outputDir = $state('');
   let cookiesFile = $state('');
   let browserCookies = $state('auto');
   let detectedBrowsers = $state<DetectedBrowser[]>([]);
+  let connectedDomains = $state<Record<string, number>>({});
+  let loggingInPlatform = $state<string | null>(null);
   let saving = $state(false);
   let testingBridge = $state(false);
 
@@ -25,18 +79,91 @@
     browserCookies.trim() !== getBrowserCookies().trim()
   );
 
+  async function refreshManagedCookies() {
+    try {
+      const res = await invoke<{
+        registry?: { buckets?: Record<string, { enabled?: boolean; accounts?: Array<{ cookie_count: number }> }> };
+      }>('cookies_list');
+      const next: Record<string, number> = {};
+      for (const [domain, bucket] of Object.entries(res?.registry?.buckets ?? {})) {
+        if (bucket.enabled === false) continue;
+        const count = (bucket.accounts ?? []).reduce((sum, a) => sum + (a.cookie_count || 0), 0);
+        if (count > 0) next[domain] = count;
+      }
+      connectedDomains = next;
+    } catch {
+      connectedDomains = {};
+    }
+  }
+
   onMount(async () => {
     await loadSettings();
     outputDir = getOutputDir();
     cookiesFile = getCookiesFile();
     browserCookies = getBrowserCookies();
 
-    try {
-      detectedBrowsers = await detectBrowsers();
-    } catch (err) {
-      console.warn('Failed to detect browsers:', err);
+    await refreshManagedCookies();
+
+    if (caps.cookiesFromBrowser) {
+      try {
+        detectedBrowsers = await detectBrowsers();
+      } catch (err) {
+        console.warn('Failed to detect browsers:', err);
+      }
     }
   });
+
+  async function handleWebViewLogin(cfg: (typeof WEBVIEW_PLATFORMS)[number]) {
+    loggingInPlatform = cfg.id;
+    try {
+      const result = await invoke<{ cookies: AuthCookie[]; finalUrl: string }>('open_auth_webview', {
+        request: {
+          url: cfg.url,
+          title: `${cfg.label} Login`,
+          cookieDomains: [...cfg.cookieDomains],
+          successUrlContains: null,
+          waitForCookie: cfg.waitForCookie,
+          initializationScript: null,
+          width: 720,
+          height: 760,
+        },
+      });
+      const valid = (result?.cookies ?? []).filter((c) => c.name && c.value);
+      if (valid.length === 0) {
+        showToast('error', `No session cookies captured for ${cfg.label}`);
+        return;
+      }
+      const exp = Math.floor(Date.now() / 1000) + 3600 * 24 * 365;
+      const payload = valid.map((c) => ({
+        domain: c.domain || `.${cfg.id}`,
+        name: c.name,
+        value: c.value,
+        path: c.path || '/',
+        secure: c.secure ?? true,
+        httpOnly: c.httpOnly ?? false,
+        hostOnly: false,
+        session: false,
+        expirationDate: exp,
+      }));
+      await invoke('cookies_import', {
+        request: {
+          content: JSON.stringify(payload),
+          source_url: cfg.sourceUrl,
+          source_label: `Nami ${cfg.label} WebView`,
+          alias: null,
+        },
+      });
+      await refreshManagedCookies();
+      showToast('success', `${cfg.label} session connected`);
+    } catch (err: unknown) {
+      const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : 'Login cancelled';
+      if (!msg.toLowerCase().includes('cancel')) {
+        showToast('error', msg);
+      }
+    } finally {
+      loggingInPlatform = null;
+    }
+  }
 
   async function browseOutputDir() {
     try {
@@ -125,42 +252,70 @@
   </div>
 
   <div class="section-header" style="margin-top: var(--space-4);">
-    <span class="section-header-title">AUTOMATIC BROWSER COOKIE BRIDGE</span>
+    <span class="section-header-title">
+      {caps.cookiesFromBrowser ? 'AUTOMATIC BROWSER COOKIE BRIDGE' : 'IN-APP SESSION & COOKIES'}
+    </span>
   </div>
 
   <div class="surface-card sm-group">
-    <div class="sm-row">
-      <div class="sm-label-col">
-        <span class="sm-title">Browser Session Bridge</span>
-        <span class="sm-desc">Automatically reads session credentials to download private posts, stories, and highlights without manual file exports.</span>
-      </div>
-      <div class="sm-action-col">
-        <select bind:value={browserCookies} class="sm-select">
-          <option value="auto">System Default (Automatic)</option>
-          {#each detectedBrowsers as browser (browser.id)}
-            <option value={browser.id}>
-              {browser.name} {browser.is_default ? '(Default)' : ''}
-            </option>
-          {/each}
-          <option value="none">Disabled (No Browser Cookies)</option>
-        </select>
+    {#if caps.cookiesFromBrowser}
+      <div class="sm-row">
+        <div class="sm-label-col">
+          <span class="sm-title">Browser Session Bridge</span>
+          <span class="sm-desc">Automatically reads session credentials to download private posts, stories, and highlights without manual file exports.</span>
+        </div>
+        <div class="sm-action-col">
+          <select bind:value={browserCookies} class="sm-select">
+            <option value="auto">System Default (Automatic)</option>
+            {#each detectedBrowsers as browser (browser.id)}
+              <option value={browser.id}>
+                {browser.name} {browser.is_default ? '(Default)' : ''}
+              </option>
+            {/each}
+            <option value="none">Disabled (No Browser Cookies)</option>
+          </select>
 
-        <button
-          type="button"
-          class="btn btn-secondary"
-          onclick={handleTestBridge}
-          disabled={testingBridge || browserCookies === 'none'}
-          title="Verify session cookies can be reached"
-        >
-          {testingBridge ? 'Testing...' : 'Test Bridge'}
-        </button>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            onclick={handleTestBridge}
+            disabled={testingBridge || browserCookies === 'none'}
+            title="Verify session cookies can be reached"
+          >
+            {testingBridge ? 'Testing...' : 'Test Bridge'}
+          </button>
+        </div>
       </div>
-    </div>
+    {:else}
+      {#each WEBVIEW_PLATFORMS as cfg (cfg.id)}
+        {@const count = connectedDomains[cfg.id] ?? (cfg.id === 'x.com' ? connectedDomains['twitter.com'] ?? 0 : 0)}
+        <div class="sm-row">
+          <div class="sm-label-col">
+            <span class="sm-title">{cfg.label} Session</span>
+            <span class="sm-desc">
+              {count > 0
+                ? `Connected (${count} cookies in Managed Cookie Store)`
+                : 'Sign in with in-app browser to unlock private posts, stories, and highlights.'}
+            </span>
+          </div>
+          <div class="sm-action-col">
+            <button
+              type="button"
+              class="btn btn-secondary"
+              onclick={() => handleWebViewLogin(cfg)}
+              disabled={loggingInPlatform !== null}
+            >
+              {loggingInPlatform === cfg.id ? 'Signing in...' : count > 0 ? 'Reconnect...' : 'Sign In...'}
+            </button>
+          </div>
+        </div>
+      {/each}
+    {/if}
 
     <div class="sm-row">
       <div class="sm-label-col">
         <span class="sm-title">Manual Cookie Jar (Optional)</span>
-        <span class="sm-desc">Use a Netscape cookies.txt file instead of the automatic browser bridge.</span>
+        <span class="sm-desc">Use a Netscape cookies.txt file instead of the session cookie store.</span>
       </div>
       <div class="sm-action-col">
         {#if cookiesFile}

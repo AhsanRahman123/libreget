@@ -743,13 +743,10 @@ async fn ytdlp_bin() -> Result<PathBuf> {
 /// Roda o yt-dlp e devolve o stdout inteiro. Usado só pela enumeração.
 async fn run_json(bin: &Path, args: &[String], secrets: &[&str]) -> Result<String> {
     let _slot = crate::core::ytdlp::acquire_ytdlp_slot("vimeo-list").await;
-    let mut cmd = crate::core::ytdlp::ytdlp_command(bin);
-    cmd.args(args).stdin(std::process::Stdio::null());
-    let out = cmd
-        .output()
+    let out = super::run_external_captured("yt-dlp", bin, args)
         .await
         .map_err(|e| anyhow!("não foi possível iniciar o yt-dlp: {e}"))?;
-    if !out.status.success() {
+    if !out.success {
         let tail = scrub(&String::from_utf8_lossy(&out.stderr), secrets);
         let msg = tail
             .lines()
@@ -778,63 +775,53 @@ async fn run_download(
     bin: &Path,
     args: &[String],
     secrets: &[&str],
-    on_line: impl Fn(f64) + Send + 'static,
+    on_line: impl Fn(f64) + Send + Sync + 'static,
 ) -> Result<DownloadOutcome> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
     let _slot = crate::core::ytdlp::acquire_ytdlp_slot("vimeo-download").await;
-    let mut cmd = crate::core::ytdlp::ytdlp_command(bin);
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = cmd
-        .spawn()
+    let file_cell = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let meta_cell = std::sync::Arc::new(std::sync::Mutex::new(None::<(String, String)>));
+    let tail_cell = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let file_cb = file_cell.clone();
+    let meta_cb = meta_cell.clone();
+    let on_out = std::sync::Arc::new(move |line: String| {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix(MARK_FILE) {
+            if !rest.is_empty() {
+                if let Ok(mut f) = file_cb.lock() {
+                    *f = Some(rest.to_string());
+                }
+            }
+        } else if let Some(rest) = l.strip_prefix(MARK_META) {
+            let mut it = rest.splitn(2, '\t');
+            let id = it.next().unwrap_or("").to_string();
+            let title = it.next().unwrap_or("").to_string();
+            if let Ok(mut m) = meta_cb.lock() {
+                *m = Some((id, title));
+            }
+        } else if let Some(p) = parse_progress(l) {
+            on_line(p);
+        }
+    });
+    let tail_cb = tail_cell.clone();
+    let on_err = std::sync::Arc::new(move |line: String| {
+        if !line.trim().is_empty() {
+            if let Ok(mut t) = tail_cb.lock() {
+                *t = line;
+            }
+        }
+    });
+    let out = super::run_external_streaming("yt-dlp", bin, args, Some(on_out), Some(on_err))
+        .await
         .map_err(|e| anyhow!("não foi possível iniciar o yt-dlp: {e}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_task = tokio::spawn(async move {
-        let mut file: Option<String> = None;
-        let mut meta: Option<(String, String)> = None;
-        if let Some(o) = stdout {
-            let mut lines = BufReader::new(o).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let l = line.trim();
-                if let Some(rest) = l.strip_prefix(MARK_FILE) {
-                    if !rest.is_empty() {
-                        file = Some(rest.to_string());
-                    }
-                } else if let Some(rest) = l.strip_prefix(MARK_META) {
-                    let mut it = rest.splitn(2, '\t');
-                    let id = it.next().unwrap_or("").to_string();
-                    let title = it.next().unwrap_or("").to_string();
-                    meta = Some((id, title));
-                } else if let Some(p) = parse_progress(l) {
-                    on_line(p);
-                }
-            }
-        }
-        (file, meta)
-    });
-    let err_task = tokio::spawn(async move {
-        let mut tail = String::new();
-        if let Some(e) = stderr {
-            let mut lines = BufReader::new(e).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if !line.trim().is_empty() {
-                    tail = line;
-                }
-            }
-        }
-        tail
-    });
-    let status = child.wait().await?;
-    let (file, meta) = out_task.await.unwrap_or((None, None));
-    let tail = scrub(&err_task.await.unwrap_or_default(), secrets);
+    let file = file_cell.lock().ok().and_then(|g| g.clone());
+    let meta = meta_cell.lock().ok().and_then(|g| g.clone());
+    let raw_tail = tail_cell.lock().map(|g| g.clone()).unwrap_or_default();
+    let tail = scrub(&raw_tail, secrets);
     Ok(DownloadOutcome {
         file,
         meta,
         tail,
-        success: status.success(),
+        success: out.success,
     })
 }
 

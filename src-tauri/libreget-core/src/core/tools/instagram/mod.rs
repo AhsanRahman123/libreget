@@ -828,7 +828,7 @@ pub fn cancelled(flag: &AtomicBool) -> bool {
 
 pub fn data_dir() -> std::path::PathBuf {
     let d = super::tools_dir()
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(super::temp_dir)
         .join("instagram");
     let _ = std::fs::create_dir_all(&d);
     d

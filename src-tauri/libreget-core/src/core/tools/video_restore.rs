@@ -157,7 +157,7 @@ async fn restore_one(
 
     let mut trf: Option<PathBuf> = None;
     if opts.stabilize {
-        let dir = std::env::temp_dir().join(format!("libreget-vidstab-{}", uuid::Uuid::new_v4()));
+        let dir = super::temp_dir().join(format!("libreget-vidstab-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir)?;
         let file = dir.join("transforms.trf");
         let detect = format!(
@@ -165,14 +165,24 @@ async fn restore_one(
             detect_filter(opts.shakiness),
             file.to_string_lossy().replace('\\', "/")
         );
-        let out = crate::core::process::command(ffmpeg)
-            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-            .arg(inp)
-            .args(["-vf", &detect, "-an", "-f", "null", "-"])
-            .output()
+        let detect_args = vec![
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+            "-i".to_string(),
+            inp.to_string_lossy().to_string(),
+            "-vf".to_string(),
+            detect,
+            "-an".to_string(),
+            "-f".to_string(),
+            "null".to_string(),
+            "-".to_string(),
+        ];
+        let out = super::run_external_captured("ffmpeg", ffmpeg, &detect_args)
             .await
             .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
-        if !out.status.success() {
+        if !out.success {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(anyhow!(
                 "detecção de tremor: {}",
@@ -195,24 +205,28 @@ async fn restore_one(
     }
     let filter = chain_parts.join(",");
 
-    let out = crate::core::process::command(ffmpeg)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(inp)
-        .args(["-vf", &filter])
-        .args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            &opts.preset,
-            "-crf",
-            &opts.crf.clamp(10, 40).to_string(),
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
-        ])
-        .arg(&output)
-        .output()
+    let render_args = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        inp.to_string_lossy().to_string(),
+        "-vf".to_string(),
+        filter.clone(),
+        "-c:v".to_string(),
+        "libx264".to_string(),
+        "-preset".to_string(),
+        opts.preset.clone(),
+        "-crf".to_string(),
+        opts.crf.clamp(10, 40).to_string(),
+        "-c:a".to_string(),
+        "copy".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        output.to_string_lossy().to_string(),
+    ];
+    let out = super::run_external_captured("ffmpeg", ffmpeg, &render_args)
         .await
         .map_err(|e| anyhow!("ffmpeg nao iniciou: {}", e))?;
     if let Some(file) = trf.as_ref() {
@@ -220,7 +234,7 @@ async fn restore_one(
             let _ = std::fs::remove_dir_all(dir);
         }
     }
-    if !out.status.success() {
+    if !out.success {
         return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
 
