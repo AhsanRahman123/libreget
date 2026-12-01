@@ -256,8 +256,10 @@ pub fn run() {
             }
 
             let plugins_dir = data_dir.join("plugins");
-            let host: Arc<dyn PluginHost> =
-                Arc::new(PluginHostImpl::new(app.handle().clone(), plugins_dir.clone()));
+            let host: Arc<dyn PluginHost> = Arc::new(PluginHostImpl::new(
+                app.handle().clone(),
+                plugins_dir.clone(),
+            ));
             let mut manager = PluginManager::new(plugins_dir);
             register_embedded_plugins(&mut manager, app.handle(), &host)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -283,9 +285,7 @@ pub fn run() {
             if libreget_app_core::commands::is_shared_command(invoke.message.command()) {
                 libreget_app_core::commands::handle_shared_invoke(invoke)
             } else {
-                let mobile_handler =
-                    tauri::generate_handler![android_runtime_status, invoke_embedded_plugin];
-                mobile_handler(invoke)
+                handle_mobile_invoke(invoke)
             }
         })
         .build(tauri::generate_context!())
@@ -300,13 +300,18 @@ pub fn run() {
                         guard.as_ref().cloned()
                     };
                     if let Some(session) = session {
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            session.stop(),
-                        )
-                        .await;
+                        let _ =
+                            tokio::time::timeout(std::time::Duration::from_secs(5), session.stop())
+                                .await;
                     }
                 });
             }
         });
+}
+
+fn handle_mobile_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    libreget_app_core::commands::dispatch_invoke(
+        invoke,
+        tauri::generate_handler![android_runtime_status, invoke_embedded_plugin],
+    )
 }

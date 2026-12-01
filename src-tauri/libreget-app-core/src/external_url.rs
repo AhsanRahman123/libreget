@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -401,7 +401,7 @@ async fn push_or_emit_event(app: &AppHandle, event: ExternalUrlEvent) {
     }
 }
 
-fn has_valid_output_dir(path: &PathBuf) -> bool {
+fn has_valid_output_dir(path: &Path) -> bool {
     !path.as_os_str().is_empty() && path.is_dir()
 }
 

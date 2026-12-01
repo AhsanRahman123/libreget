@@ -13,6 +13,14 @@ pub mod smart_speed;
 pub mod torrent_playback;
 pub mod yt_templates;
 
+#[inline]
+pub fn dispatch_invoke<R: tauri::Runtime, F: FnOnce(tauri::ipc::Invoke<R>) -> bool>(
+    invoke: tauri::ipc::Invoke<R>,
+    handler: F,
+) -> bool {
+    handler(invoke)
+}
+
 macro_rules! shared_commands {
     ($( $path:path => $name:literal ),* $(,)?) => {
         pub fn is_shared_command(command: &str) -> bool {
@@ -20,8 +28,7 @@ macro_rules! shared_commands {
         }
 
         pub fn handle_shared_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
-            let handler = tauri::generate_handler![ $( $path ),* ];
-            handler(invoke)
+            $crate::commands::dispatch_invoke(invoke, tauri::generate_handler![$( $path ),*])
         }
     };
 }

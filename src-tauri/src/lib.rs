@@ -157,6 +157,22 @@ impl core::queue::QueueObserver for DesktopQueueObserver {
     }
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt::init();
+
+    // Emitido antes do single-instance poder sair em silencio: ver
+    // core::portable::startup_banner.
+    tracing::info!(
+        "{}",
+        core::portable::startup_banner(
+            env!("CARGO_PKG_VERSION"),
+            std::process::id(),
+            std::env::var("LIBREGET_PORTABLE").ok().as_deref() == Some("1"),
+            core::paths::app_data_dir().as_deref(),
+        )
+    );
+
     let mut registry = core::registry::PlatformRegistry::new();
     // gallery-dl first: it claims bulk-listing URLs (profiles, subreddits)
     // that the single-post Twitter/Reddit downloaders would otherwise match
@@ -815,7 +831,41 @@ impl core::queue::QueueObserver for DesktopQueueObserver {
             if libreget_app_core::commands::is_shared_command(invoke.message.command()) {
                 libreget_app_core::commands::handle_shared_invoke(invoke)
             } else {
-                let desktop_handler = tauri::generate_handler![
+                handle_desktop_invoke(invoke)
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { .. } = &event {
+                let state = app_handle.state::<AppState>();
+                let session_mutex = state.torrent_session.clone();
+                tauri::async_runtime::block_on(async move {
+                    let session_guard = session_mutex.lock().await;
+                    let session = session_guard.as_ref().cloned();
+                    drop(session_guard);
+                    if let Some(session) = session {
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            session.stop(),
+                        )
+                        .await
+                        {
+                            Ok(()) => tracing::info!("torrent session stopped cleanly"),
+                            Err(_) => tracing::warn!(
+                                "torrent session stop timed out after 5s; exiting anyway"
+                            ),
+                        }
+                    }
+                });
+            }
+        });
+}
+
+fn handle_desktop_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    libreget_app_core::commands::dispatch_invoke(
+        invoke,
+        tauri::generate_handler![
             commands::auth_webview::open_auth_webview,
             commands::browser_extension::browser_extension_status,
             commands::browser_extension::browser_extension_export,
@@ -1133,36 +1183,8 @@ impl core::queue::QueueObserver for DesktopQueueObserver {
             commands::nami::nami_pull_all_creators,
             commands::nami::nami_detect_browsers,
             commands::nami::nami_extract_browser_cookies,
-                ];
-                desktop_handler(invoke)
-            }
-        })
-        .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = &event {
-                let state = app_handle.state::<AppState>();
-                let session_mutex = state.torrent_session.clone();
-                tauri::async_runtime::block_on(async move {
-                    let session_guard = session_mutex.lock().await;
-                    let session = session_guard.as_ref().cloned();
-                    drop(session_guard);
-                    if let Some(session) = session {
-                        match tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            session.stop(),
-                        )
-                        .await
-                        {
-                            Ok(()) => tracing::info!("torrent session stopped cleanly"),
-                            Err(_) => tracing::warn!(
-                                "torrent session stop timed out after 5s; exiting anyway"
-                            ),
-                        }
-                    }
-                });
-            }
-        });
+        ],
+    )
 }
 
 fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {

@@ -377,7 +377,7 @@ pub async fn thumbnails_list(url: String) -> Result<ThumbnailListResult, String>
             }
         }
     }
-    thumbnails.sort_by(|a, b| (b.width * b.height).cmp(&(a.width * a.height)));
+    thumbnails.sort_by_key(|t| std::cmp::Reverse(t.width * t.height));
 
     if thumbnails.is_empty() {
         if let Some(single) = json.get("thumbnail").and_then(|v| v.as_str()) {

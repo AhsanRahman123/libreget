@@ -3,9 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use libreget_plugin_sdk::{
-    InstalledPlugin, LibregetPlugin, PluginHost, PluginManifest, ABI_VERSION,
-};
+#[cfg(feature = "desktop")]
+use libreget_plugin_sdk::ABI_VERSION;
+use libreget_plugin_sdk::{InstalledPlugin, LibregetPlugin, PluginHost, PluginManifest};
 use serde::Serialize;
 use tracing;
 

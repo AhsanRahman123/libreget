@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::external_url::ExternalUrlEvent;
+
 pub struct P2pSendHandle {
     pub cancel_token: CancellationToken,
     pub paused: Arc<std::sync::atomic::AtomicBool>,
@@ -19,5 +21,5 @@ pub struct AppState {
     pub torrent_session: Arc<tokio::sync::Mutex<Option<Arc<librqbit::Session>>>>,
     pub active_p2p_sends: ActiveP2pSends,
     pub frontend_ready: Arc<tokio::sync::Mutex<bool>>,
-    pub pending_external_events: Arc<tokio::sync::Mutex<Vec<crate::external_url::ExternalUrlEvent>>>,
+    pub pending_external_events: Arc<tokio::sync::Mutex<Vec<ExternalUrlEvent>>>,
 }

@@ -12,11 +12,11 @@
 //! Endpoints:
 //!
 //! * `GET  /v1/health`  — unauthenticated; returns `{ ok, version }` so the
-//!                         extension can detect that the app is running.
+//!   extension can detect that the app is running.
 //! * `POST /v1/enqueue` — authenticated; same payload as the legacy native
-//!                         host accepted (`ExtensionPayload`). Validates the
-//!                         URL, writes cookies + metadata to disk, then queues
-//!                         the URL through `external_url::handle_external_url`.
+//!   host accepted (`ExtensionPayload`). Validates the
+//!   URL, writes cookies + metadata to disk, then queues
+//!   the URL through `external_url::handle_external_url`.
 //! * `GET  /media/{t}`  — unauthenticated by design; streams one file the app
 //!   itself granted via `media_stream_url` (unguessable, expiring token).
 //!   This is how the webview plays local video/audio: WebKitGTK's media

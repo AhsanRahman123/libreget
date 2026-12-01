@@ -28,6 +28,7 @@ pub mod rpc;
 pub mod search;
 #[cfg(not(target_os = "android"))]
 pub mod spicetify;
+pub mod subtitle_ws;
 #[cfg(not(target_os = "android"))]
 pub mod tools;
 pub mod tray;
