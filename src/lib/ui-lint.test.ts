@@ -20,10 +20,29 @@ describe("UI Lint Policies & Target Runner", () => {
     expect(validated.colorSchemes).toEqual(["dark", "light"]);
   });
 
-  it("resolves single Svelte routes, --shell, and --all-themes", async () => {
-    const { resolveTargets, ALL_APP_THEMES, SHELL_ROUTES, buildTauriMockInitScript } = await import(
-      "../../scripts/lint-ui.mjs"
-    );
+  it("validates ui-policy.mobile.json against Android viewports and 44px touch targets", () => {
+    const mobilePolicyPath = path.join(rootDir, "ui-policy.mobile.json");
+    const raw = JSON.parse(fs.readFileSync(mobilePolicyPath, "utf-8"));
+    const validated = validatePolicy(raw);
+
+    expect(validated.minControlSize).toBe(44);
+    expect(validated.viewports).toEqual([
+      { width: 360, height: 780 },
+      { width: 390, height: 844 },
+      { width: 844, height: 390 },
+      { width: 800, height: 1280 },
+    ]);
+    expect(validated.colorSchemes).toEqual(["dark", "light"]);
+  });
+
+  it("resolves single Svelte routes, --shell, --mobile, and --all-themes", async () => {
+    const {
+      resolveTargets,
+      ALL_APP_THEMES,
+      SHELL_ROUTES,
+      MOBILE_SHELL_ROUTES,
+      buildTauriMockInitScript,
+    } = await import("../../scripts/lint-ui.mjs");
 
     const singleRoute = resolveTargets(["/settings"]);
     expect(singleRoute.surface).toBe("app");
@@ -34,6 +53,11 @@ describe("UI Lint Policies & Target Runner", () => {
     expect(shellPlan.targets).toEqual(SHELL_ROUTES);
     expect(SHELL_ROUTES).toContain("/nami");
 
+    const mobilePlan = resolveTargets(["--mobile"]);
+    expect(mobilePlan.surface).toBe("mobile");
+    expect(mobilePlan.targets).toEqual(MOBILE_SHELL_ROUTES);
+    expect(mobilePlan.themes).toEqual(["dark", "light"]);
+
     const allThemes = resolveTargets(["/settings", "--all-themes"]);
     expect(allThemes.surface).toBe("app");
     expect(allThemes.targets).toEqual(["/settings"]);
@@ -42,6 +66,11 @@ describe("UI Lint Policies & Target Runner", () => {
 
     const mockScript = buildTauriMockInitScript("dark");
     expect(mockScript).toContain("plugin:courses|courses_list_platforms");
+    expect(mockScript).toContain("get_app_capabilities");
+
+    const androidScript = buildTauriMockInitScript("dark", { platform: "android" });
+    expect(androidScript).toContain('data-platform", "android"');
+    expect(androidScript).toContain("get_viewport_insets");
   });
 
   it("enforces baseline diffing on app routes and per-theme max normalization", async () => {

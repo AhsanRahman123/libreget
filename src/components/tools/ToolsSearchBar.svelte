@@ -5,6 +5,7 @@
    * não precisa escolher de novo a cada visita.
    */
   import { onMount } from "svelte";
+  import { isAndroid } from "$lib/platform";
   import { t } from "$lib/i18n";
   import type { PlatformFilter } from "$lib/tools/catalog";
 
@@ -15,6 +16,7 @@
     resultCount,
   }: { query?: string; filter?: PlatformFilter; autofocus?: boolean; resultCount?: number } = $props();
 
+  const android = isAndroid();
   const FILTER_KEY = "libreget.tools.platform_filter";
   const FILTERS: { id: PlatformFilter; key: string }[] = [
     { id: "all", key: "tools.hub.filter_all" },
@@ -31,7 +33,7 @@
       const saved = localStorage.getItem(FILTER_KEY) as PlatformFilter | null;
       if (saved && FILTERS.some((f) => f.id === saved)) filter = saved;
     } catch {}
-    if (autofocus) input?.focus();
+    if (autofocus && !android) input?.focus();
   });
 
   function pick(id: PlatformFilter) {
@@ -67,20 +69,22 @@
     {/if}
   </label>
 
-  <div class="segmented tools-filter" role="radiogroup" aria-label={$t("tools.hub.filter_label")}>
-    {#each FILTERS as f (f.id)}
-      <button
-        type="button"
-        class="segmented-btn"
-        class:active={filter === f.id}
-        role="radio"
-        aria-checked={filter === f.id}
-        onclick={() => pick(f.id)}
-      >
-        {$t(f.key)}
-      </button>
-    {/each}
-  </div>
+  {#if !android}
+    <div class="segmented tools-filter" role="radiogroup" aria-label={$t("tools.hub.filter_label")}>
+      {#each FILTERS as f (f.id)}
+        <button
+          type="button"
+          class="segmented-btn"
+          class:active={filter === f.id}
+          role="radio"
+          aria-checked={filter === f.id}
+          onclick={() => pick(f.id)}
+        >
+          {$t(f.key)}
+        </button>
+      {/each}
+    </div>
+  {/if}
 </div>
 
 <style>

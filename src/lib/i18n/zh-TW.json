@@ -3937,7 +3937,8 @@
       "filter_all_files": "所有檔案",
       "set_file_failed": "設定檔案失敗：{{msg}}",
       "open_folder_failed": "開啟資料夾失敗：{{msg}}",
-      "system_font_suffix": "系統"
+      "system_font_suffix": "系統",
+      "source_bundled_apk": "內建於 APK"
     },
     "typography": {
       "section_title": "排版",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "設定自動頻道訂閱、RSS 摘要源與排程下載規則",
     "hero_desc_ai": "連線本機 Ollama 或雲端 AI 提供者以實現智慧命名與摘要",
     "hero_desc_plugins": "檢查 yt-dlp、ffmpeg 狀態、更新與內建擴充功能",
-    "hero_desc_advanced": "硬體加速、除錯診斷、儲存路徑與應用程式重設"
+    "hero_desc_advanced": "硬體加速、除錯診斷、儲存路徑與應用程式重設",
+    "all_categories": "所有設定"
   },
   "librebox": {
     "placeholder": "貼上 URL、磁力連結、.torrent，或搜尋",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "這部影片屬於自動合輯。你要下載什麼？",
     "video_or_list_video": "只要這部影片",
     "video_or_list_list": "整個清單",
-    "video_or_list_mix_list": "整個合輯"
+    "video_or_list_mix_list": "整個合輯",
+    "placeholder_mobile": "貼上連結或磁力連結..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "外掛載入失敗",
     "plugin_load_failed_hint": "LibreGet 無法載入此外掛。請嘗試從 Marketplace 重新安裝。",
     "plugin_load_error_details": "詳細資訊: {{error}}",
-    "reinstall": "重新安裝"
+    "reinstall": "重新安裝",
+    "installed_hint_mobile": "已安裝的外掛會顯示在「更多」中。關閉開關即可隱藏而不解除安裝。",
+    "section_in_quick_menu": "已釘選至「更多」",
+    "status_in_quick_menu": "在「更多」中",
+    "show_in_quick_menu": "於快速選單顯示"
   },
   "services": {
     "title": "支援的服務",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "測試橋接",
     "testing_cookies": "測試中...",
     "cookies_bridge_hint": "無擴充功能橋接會自動從您的瀏覽器讀取工作階段 Cookie，用於下載限時動態與精選。"
+  },
+  "mobile": {
+    "desktop_only_title": "目前僅限桌面版",
+    "desktop_only_desc": "此功能依賴桌面端工具，目前尚未支援 Android。"
   }
 }

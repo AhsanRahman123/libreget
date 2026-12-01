@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
+  import { getCapabilities } from "$lib/stores/capabilities.svelte";
   import { getSettings } from "./settings-helpers";
   import SettingsDrillBack from "./SettingsDrillBack.svelte";
   import SettingsDrillItem from "./SettingsDrillItem.svelte";
@@ -14,8 +15,6 @@
   type DownloadDrill = "output" | "quality" | "subtitles" | "hotkeys" | "platforms";
   let subView = $state<DownloadDrill | null>(null);
 
-  let settings = $derived(getSettings());
-
   const DRILL_ITEMS: { id: DownloadDrill; titleKey: string; hintKey: string }[] = [
     { id: "output", titleKey: "settings.download.section_output", hintKey: "settings.download.section_output_desc" },
     { id: "quality", titleKey: "settings.download.section_quality", hintKey: "settings.download.section_quality_desc" },
@@ -23,6 +22,12 @@
     { id: "hotkeys", titleKey: "settings.download.section_clipboard_hotkeys", hintKey: "settings.download.section_clipboard_hotkeys_desc" },
     { id: "platforms", titleKey: "settings.download.section_per_platform", hintKey: "settings.download.section_per_platform_desc" },
   ];
+
+  let settings = $derived(getSettings());
+  const caps = $derived(getCapabilities());
+  const visibleDrillItems = $derived(
+    DRILL_ITEMS.filter((item) => item.id !== "hotkeys" || caps.hotkeys),
+  );
 
   $effect(() => {
     if (searchActive) subView = null;
@@ -34,11 +39,13 @@
     <section class="section"><OutputSection /></section>
     <section class="section"><QualitySection /></section>
     <section class="section"><SubtitlesSection /></section>
-    <section class="section"><ClipboardHotkeysSection /></section>
+    {#if caps.hotkeys}
+      <section class="section"><ClipboardHotkeysSection /></section>
+    {/if}
     <section class="section"><PlatformOptionsSection /></section>
   {:else if subView === null}
     <nav class="settings-drill-list" aria-label={$t('settings.cat_downloads')}>
-      {#each DRILL_ITEMS as item (item.id)}
+      {#each visibleDrillItems as item (item.id)}
         <SettingsDrillItem
           title={$t(item.titleKey)}
           hint={$t(item.hintKey)}

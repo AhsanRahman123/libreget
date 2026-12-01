@@ -1,18 +1,20 @@
 <script lang="ts">
   import { page } from "$app/state";
   import { t } from "$lib/i18n";
+  import { getCapabilities, isToolReady } from "$lib/stores/capabilities.svelte";
   import ToolIcon from "$components/tools/ToolIcon.svelte";
   import ToolTile from "$components/tools/ToolTile.svelte";
   import ToolsSearchBar from "$components/tools/ToolsSearchBar.svelte";
   import { buildIndex, categoryById, search, toolHref, type PlatformFilter } from "$lib/tools/catalog";
 
+  const caps = $derived(getCapabilities());
   let category = $derived(categoryById(page.params.category ?? ""));
 
   let query = $state("");
   let filter = $state<PlatformFilter>("all");
   let index = $derived(buildIndex((k) => $t(k) as string));
   let group = $derived(category ? search(index, query, filter, category.id)[0] : undefined);
-  let tools = $derived(group?.tools ?? []);
+  let tools = $derived((group?.tools ?? []).filter((entry) => isToolReady(entry.tool.id)));
 </script>
 
 <section class="tools-category">
@@ -23,7 +25,13 @@
     {$t("tools.hub.title")}
   </a>
 
-  {#if !category}
+  {#if !caps.toolsPage && tools.length === 0}
+    <div class="tools-empty">
+      <img class="empty-state-art" src="/emoji/warning.png" alt="" width="72" height="72" />
+      <h2>{$t("mobile.desktop_only_title")}</h2>
+      <p>{$t("mobile.desktop_only_desc")}</p>
+    </div>
+  {:else if !category}
     <div class="tools-empty">
       <img class="empty-state-art" src="/emoji/warning.png" alt="" width="96" height="96" />
       <h2>{$t("tools.hub.empty_title")}</h2>

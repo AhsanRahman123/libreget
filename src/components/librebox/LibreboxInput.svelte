@@ -20,6 +20,10 @@
     onAdvanced?: () => void;
   } = $props();
 
+  let android = $derived(isAndroid());
+  let boxPlaceholder = $derived(
+    android ? ($t("librebox.placeholder_mobile") as string) : ($t("librebox.placeholder") as string),
+  );
   let dragOver = $state(false);
   let inputEl = $state<HTMLInputElement | null>(null);
   let menuOpen = $state(false);
@@ -181,8 +185,8 @@
     bind:this={inputEl}
     class="librebox"
     type="text"
-    placeholder={$t('librebox.placeholder')}
-    aria-label={$t('librebox.placeholder')}
+    placeholder={boxPlaceholder}
+    aria-label={boxPlaceholder}
     bind:value={url}
     oninput={onInput}
     autocomplete="off"

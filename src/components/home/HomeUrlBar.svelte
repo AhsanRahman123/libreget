@@ -33,7 +33,11 @@
     onAdvanced?: () => void;
   } = $props();
 
+  let android = $derived(isAndroid());
   let hasText = $derived(url.trim().length > 0);
+  let barPlaceholder = $derived(
+    android ? ($t("librebox.placeholder_mobile") as string) : ($t("librebox.placeholder") as string),
+  );
 
   async function pasteFromClipboard() {
     let text = "";
@@ -83,8 +87,8 @@
     bind:this={inputEl}
     class="url-input"
     type="text"
-    placeholder={$t("librebox.placeholder")}
-    aria-label={$t("librebox.placeholder")}
+    placeholder={barPlaceholder}
+    aria-label={barPlaceholder}
     aria-busy={busy}
     bind:value={url}
     oninput={onInput}
@@ -369,5 +373,20 @@
       width: 36px;
       height: 36px;
     }
+  }
+
+  :global([data-platform="android"]) .paste {
+    min-height: 44px;
+    height: 44px;
+    padding: 0 14px;
+  }
+
+  :global([data-platform="android"]) .paste kbd {
+    display: none;
+  }
+
+  :global([data-platform="android"]) .clear {
+    min-width: 44px;
+    min-height: 44px;
   }
 </style>

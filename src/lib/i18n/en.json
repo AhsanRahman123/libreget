@@ -3937,7 +3937,8 @@
       "filter_all_files": "All files",
       "set_file_failed": "Failed to set file: {{msg}}",
       "open_folder_failed": "Failed to open folder: {{msg}}",
-      "system_font_suffix": "system"
+      "system_font_suffix": "system",
+      "source_bundled_apk": "Bundled in APK"
     },
     "typography": {
       "section_title": "Typography",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "Set up automatic creator subscriptions, RSS feeds, and auto-download rules",
     "hero_desc_ai": "Connect local Ollama or cloud providers for smart file naming and transcript summaries",
     "hero_desc_plugins": "Inspect yt-dlp, ffmpeg binaries status, updates, and manage embedded extensions",
-    "hero_desc_advanced": "Hardware acceleration, debug diagnostics, storage paths, and app reset"
+    "hero_desc_advanced": "Hardware acceleration, debug diagnostics, storage paths, and app reset",
+    "all_categories": "All settings"
   },
   "librebox": {
     "placeholder": "Paste a URL, magnet link, .torrent, or search",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "This video is part of an automatic mix. What do you want to download?",
     "video_or_list_video": "Only this video",
     "video_or_list_list": "The whole list",
-    "video_or_list_mix_list": "The mix"
+    "video_or_list_mix_list": "The mix",
+    "placeholder_mobile": "Paste link or magnet..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "Plugin failed to load",
     "plugin_load_failed_hint": "LibreGet couldn't load this plugin. Try reinstalling it from the Marketplace.",
     "plugin_load_error_details": "Details: {{error}}",
-    "reinstall": "Reinstall"
+    "reinstall": "Reinstall",
+    "installed_hint_mobile": "Installed plugins appear in More. Toggle one off to hide it without uninstalling.",
+    "section_in_quick_menu": "Pinned in More",
+    "status_in_quick_menu": "In More",
+    "show_in_quick_menu": "Show in quick menu"
   },
   "services": {
     "title": "Supports YouTube, Instagram and 1000+ sites",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "Test Bridge",
     "testing_cookies": "Testing...",
     "cookies_bridge_hint": "Zero-extension bridge automatically reads session cookies from your browser for private stories and highlights."
+  },
+  "mobile": {
+    "desktop_only_title": "Desktop only for now",
+    "desktop_only_desc": "This feature relies on desktop tools that are not yet available on Android."
   }
 }

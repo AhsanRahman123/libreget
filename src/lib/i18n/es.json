@@ -3937,7 +3937,8 @@
       "filter_all_files": "Todos los archivos",
       "set_file_failed": "No se pudo establecer el archivo: {{msg}}",
       "open_folder_failed": "No se pudo abrir la carpeta: {{msg}}",
-      "system_font_suffix": "sistema"
+      "system_font_suffix": "sistema",
+      "source_bundled_apk": "Incluido en el APK"
     },
     "typography": {
       "section_title": "Tipografía",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "Configura suscripciones automáticas de canales, feeds RSS y descargas",
     "hero_desc_ai": "Conecta proveedores locales o en la nube para nombres inteligentes y resúmenes",
     "hero_desc_plugins": "Inspecciona el estado de yt-dlp y ffmpeg, actualizaciones y extensiones",
-    "hero_desc_advanced": "Aceleración por hardware, diagnósticos de depuración y restablecimiento"
+    "hero_desc_advanced": "Aceleración por hardware, diagnósticos de depuración y restablecimiento",
+    "all_categories": "Todos los ajustes"
   },
   "librebox": {
     "placeholder": "Pega una URL, enlace magnet, .torrent o busca",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "Este vídeo forma parte de un mix automático. ¿Qué quieres descargar?",
     "video_or_list_video": "Solo este vídeo",
     "video_or_list_list": "La lista completa",
-    "video_or_list_mix_list": "El mix"
+    "video_or_list_mix_list": "El mix",
+    "placeholder_mobile": "Pega un enlace o magnet..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "Error al cargar el plugin",
     "plugin_load_failed_hint": "LibreGet no pudo cargar este plugin. Intenta reinstalarlo desde el Marketplace.",
     "plugin_load_error_details": "Detalles: {{error}}",
-    "reinstall": "Reinstalar"
+    "reinstall": "Reinstalar",
+    "installed_hint_mobile": "Los plugins instalados aparecen en Más. Desactiva uno para ocultarlo sin desinstalar.",
+    "section_in_quick_menu": "Fijados en Más",
+    "status_in_quick_menu": "En Más",
+    "show_in_quick_menu": "Mostrar en menú rápido"
   },
   "services": {
     "title": "Soporta YouTube, Instagram y más de 1000 sitios",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "Probar puente",
     "testing_cookies": "Probando...",
     "cookies_bridge_hint": "El puente sin extensiones lee automáticamente las cookies de sesión del navegador."
+  },
+  "mobile": {
+    "desktop_only_title": "Solo para escritorio por ahora",
+    "desktop_only_desc": "Esta función depende de herramientas de escritorio que aún no están disponibles en Android."
   }
 }

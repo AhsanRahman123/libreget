@@ -25,7 +25,13 @@ import { checkPage, validatePolicy } from "lintapple";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, "..");
 export const APP_POLICY_PATH = path.join(ROOT_DIR, "ui-policy.app.json");
+export const MOBILE_POLICY_PATH = path.join(ROOT_DIR, "ui-policy.mobile.json");
 export const BASELINE_PATH = path.join(ROOT_DIR, "scripts", "ui-lint-baseline.json");
+export const MOBILE_BASELINE_PATH = path.join(
+  ROOT_DIR,
+  "scripts",
+  "ui-lint-mobile-baseline.json"
+);
 
 export const ALL_APP_THEMES = [
   "dark",
@@ -69,13 +75,45 @@ export const PLUGIN_ROUTES = [
   "/study",
 ];
 
+export const MOBILE_SHELL_ROUTES = [
+  "/",
+  "/downloads",
+  "/settings",
+  "/marketplace",
+  "/courses",
+  "/telegram",
+  "/convert",
+  "/about",
+];
+
+export const MOBILE_STRICT_RULES = new Set([
+  "horizontal-overflow",
+  "viewport-bounds",
+  "content-clipping",
+  "content-overflow",
+]);
+
 export function resolveTargets(argv = []) {
   const mode = argv.includes("--update") ? "update" : "check";
   const json = argv.includes("--json");
   const allThemes = argv.includes("--all-themes");
   const isShell = argv.includes("--shell");
+  const isMobile = argv.includes("--mobile");
 
   const positional = argv.filter((a) => !a.startsWith("--"));
+
+  if (isMobile) {
+    return {
+      surface: "mobile",
+      targets:
+        positional.length > 0
+          ? positional.map((t) => (t.startsWith("/") ? t : `/${t}`))
+          : MOBILE_SHELL_ROUTES,
+      themes: allThemes ? ALL_APP_THEMES : ["dark", "light"],
+      mode,
+      json,
+    };
+  }
 
   if (isShell) {
     return {
@@ -155,7 +193,7 @@ export function compareTargetBaseline(surface, currentCounts = {}, baselineCount
     ...Object.keys(currentCounts),
   ]);
   for (const rule of allRules) {
-    const was = baselineCounts[rule] ?? 0;
+    const was = surface === "mobile" && MOBILE_STRICT_RULES.has(rule) ? 0 : (baselineCounts[rule] ?? 0);
     const now = currentCounts[rule] ?? 0;
     if (now > was) worse.push({ rule, was, now });
     if (now < was) better.push({ rule, was, now });
@@ -168,15 +206,68 @@ export function compareTargetBaseline(surface, currentCounts = {}, baselineCount
  * Generates the Playwright init script that mocks window.__TAURI_INTERNALS__
  * with populated fixture data for Core and Embedded Plugin routes.
  */
-export function buildTauriMockInitScript(theme = "dark") {
+export function buildTauriMockInitScript(theme = "dark", options = {}) {
+  const isAndroidMock = options?.platform === "android";
   return `
     (() => {
       window.__LIBREGET_LINT_THEME__ = ${JSON.stringify(theme)};
+      const isAndroidMock = ${JSON.stringify(isAndroidMock)};
+      if (isAndroidMock) {
+        try {
+          Object.defineProperty(navigator, "userAgent", {
+            value: "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
+            configurable: true,
+          });
+        } catch {}
+        document.documentElement.setAttribute("data-platform", "android");
+      }
       try {
         localStorage.setItem("libreget_last_seen_version", "0.12.0");
         localStorage.setItem("libreget_docs_theme", ${JSON.stringify(theme)});
         localStorage.setItem("theme", ${JSON.stringify(theme)});
       } catch {}
+
+      const mockCapabilities = isAndroidMock
+        ? {
+            isMobile: true,
+            ai: false,
+            channels: false,
+            rpc: false,
+            browserExtension: false,
+            dedupe: false,
+            videoOps: false,
+            reencode: false,
+            subtitleWorkshop: false,
+            searchVideos: false,
+            spicetify: false,
+            cookiesFromBrowser: false,
+            systemTray: false,
+            hotkeys: false,
+            autostart: false,
+            namiReady: false,
+            toolsPage: false,
+            toolsReady: [],
+          }
+        : {
+            isMobile: false,
+            ai: true,
+            channels: true,
+            rpc: true,
+            browserExtension: true,
+            dedupe: true,
+            videoOps: true,
+            reencode: true,
+            subtitleWorkshop: true,
+            searchVideos: true,
+            spicetify: true,
+            cookiesFromBrowser: true,
+            systemTray: true,
+            hotkeys: true,
+            autostart: true,
+            namiReady: true,
+            toolsPage: true,
+            toolsReady: [],
+          };
 
       const mockSettings = {
         schema_version: 1,
@@ -333,7 +424,34 @@ export function buildTauriMockInitScript(theme = "dark") {
             case "get_settings":
             case "update_settings":
             case "reset_settings":
-              return mockSettings;
+              return isAndroidMock
+                ? {
+                    ...mockSettings,
+                    download: {
+                      ...mockSettings.download,
+                      default_output_dir: "media://Downloads/LibreGet",
+                    },
+                  }
+                : mockSettings;
+            case "get_app_capabilities":
+              return mockCapabilities;
+            case "check_dependencies":
+              return isAndroidMock
+                ? [
+                    { name: "yt-dlp", installed: true, version: "2026.10.01", source: "managed", path: "/data/user/0/com.openselena.libreget/no_backup/yt-dlp", outdated: false },
+                    { name: "FFmpeg", installed: true, version: "7.1", source: "bundled", path: "libffmpeg.so", outdated: false },
+                    { name: "gallery-dl", installed: false, version: null, source: "missing", path: null, outdated: false },
+                  ]
+                : [
+                    { name: "yt-dlp", installed: true, version: "2026.10.01", source: "managed", path: "yt-dlp", outdated: false },
+                    { name: "FFmpeg", installed: true, version: "7.1", source: "managed", path: "ffmpeg", outdated: false },
+                  ];
+            case "android_runtime_status":
+              return { initialized: true, ytdlpReady: true, ffmpegReady: true, quickjsReady: true, aria2Ready: true };
+            case "plugin:libreget-android|get_viewport_insets":
+              return { top: 28, bottom: 24, imeBottom: 0 };
+            case "plugin:libreget-android|get_app_permissions":
+              return { notifications: "granted", legacyStorage: "not_required" };
             case "list_plugins":
             case "get_marketplace_plugins":
               return mockPlugins;
@@ -483,7 +601,11 @@ async function auditTarget(browser, baseUrl, surface, target, themes, policy) {
       });
 
       try {
-        await context.addInitScript(buildTauriMockInitScript(theme));
+        await context.addInitScript(
+          buildTauriMockInitScript(theme, {
+            platform: surface === "mobile" ? "android" : "desktop",
+          })
+        );
 
         const page = await context.newPage();
         page.setDefaultTimeout(60000);
@@ -496,11 +618,17 @@ async function auditTarget(browser, baseUrl, surface, target, themes, policy) {
           .waitFor({ state: "visible", timeout: 60000 });
 
         await page.evaluate(
-          ({ t, isDark }) => {
+          ({ t, isDark, isMobile }) => {
             document.documentElement.setAttribute("data-theme", t);
             document.documentElement.classList.toggle("dark", isDark);
+            if (isMobile) {
+              document.documentElement.setAttribute("data-platform", "android");
+              document.documentElement.style.setProperty("--android-top-inset", "28px");
+              document.documentElement.style.setProperty("--android-bottom-inset", "24px");
+              document.documentElement.style.setProperty("--android-ime-bottom", "0px");
+            }
           },
-          { t: theme, isDark: isDarkScheme }
+          { t: theme, isDark: isDarkScheme, isMobile: surface === "mobile" }
         );
         await page.waitForTimeout(200);
 
@@ -524,10 +652,12 @@ async function auditTarget(browser, baseUrl, surface, target, themes, policy) {
 
 async function main() {
   const plan = resolveTargets(process.argv.slice(2));
-  const policy = validatePolicy(JSON.parse(fs.readFileSync(APP_POLICY_PATH, "utf-8")));
+  const policyPath = plan.surface === "mobile" ? MOBILE_POLICY_PATH : APP_POLICY_PATH;
+  const baselinePath = plan.surface === "mobile" ? MOBILE_BASELINE_PATH : BASELINE_PATH;
+  const policy = validatePolicy(JSON.parse(fs.readFileSync(policyPath, "utf-8")));
 
-  const existingBaseline = fs.existsSync(BASELINE_PATH)
-    ? JSON.parse(fs.readFileSync(BASELINE_PATH, "utf-8"))
+  const existingBaseline = fs.existsSync(baselinePath)
+    ? JSON.parse(fs.readFileSync(baselinePath, "utf-8"))
     : { targets: {} };
 
   const server = await ensureViteServer(1420);
@@ -562,9 +692,9 @@ async function main() {
         Object.entries(mergedTargets).sort(([a], [b]) => a.localeCompare(b))
       ),
     };
-    fs.writeFileSync(BASELINE_PATH, JSON.stringify(updated, null, 2) + "\n");
+    fs.writeFileSync(baselinePath, JSON.stringify(updated, null, 2) + "\n");
     console.log(
-      `UI lint baseline updated for ${plan.targets.join(", ")} -> ${path.relative(ROOT_DIR, BASELINE_PATH)}`
+      `UI lint baseline updated for ${plan.targets.join(", ")} -> ${path.relative(ROOT_DIR, baselinePath)}`
     );
     process.exit(0);
   }

@@ -3937,7 +3937,8 @@
       "filter_all_files": "Tous les fichiers",
       "set_file_failed": "Échec de la définition du fichier : {{msg}}",
       "open_folder_failed": "Échec de l'ouverture du dossier : {{msg}}",
-      "system_font_suffix": "système"
+      "system_font_suffix": "système",
+      "source_bundled_apk": "Inclus dans l'APK"
     },
     "typography": {
       "section_title": "Typographie",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "Configurez les abonnements automatiques, flux RSS et règles de téléchargement",
     "hero_desc_ai": "Connectez des fournisseurs locaux ou cloud pour les noms intelligents et résumés",
     "hero_desc_plugins": "Vérifiez l'état de yt-dlp et ffmpeg, mises à jour et extensions intégrées",
-    "hero_desc_advanced": "Accélération matérielle, diagnostics de débogage et réinitialisation"
+    "hero_desc_advanced": "Accélération matérielle, diagnostics de débogage et réinitialisation",
+    "all_categories": "Tous les paramètres"
   },
   "librebox": {
     "placeholder": "Collez une URL ou recherchez",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "Cette vidéo fait partie d'un mix automatique. Que voulez-vous télécharger ?",
     "video_or_list_video": "Uniquement cette vidéo",
     "video_or_list_list": "Toute la liste",
-    "video_or_list_mix_list": "Le mix"
+    "video_or_list_mix_list": "Le mix",
+    "placeholder_mobile": "Coller un lien ou magnet..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "Echec du chargement du plugin",
     "plugin_load_failed_hint": "LibreGet n'a pas pu charger ce plugin. Essayez de le reinstaller depuis le Marketplace.",
     "plugin_load_error_details": "Details: {{error}}",
-    "reinstall": "Reinstaller"
+    "reinstall": "Reinstaller",
+    "installed_hint_mobile": "Les extensions installées apparaissent dans Plus. Désactivez-en une pour la masquer sans la désinstaller.",
+    "section_in_quick_menu": "Épinglées dans Plus",
+    "status_in_quick_menu": "Dans Plus",
+    "show_in_quick_menu": "Afficher dans le menu rapide"
   },
   "services": {
     "title": "YouTube, Instagram et plus de 1000 sites pris en charge",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "Tester le pont",
     "testing_cookies": "Test en cours...",
     "cookies_bridge_hint": "La passerelle sans extension lit automatiquement les cookies de session depuis votre navigateur."
+  },
+  "mobile": {
+    "desktop_only_title": "Bureau uniquement pour l'instant",
+    "desktop_only_desc": "Cette fonctionnalité repose sur des outils de bureau pas encore disponibles sur Android."
   }
 }

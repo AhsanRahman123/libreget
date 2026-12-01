@@ -1,6 +1,7 @@
 <script lang="ts">
   import { page } from "$app/state";
   import { t } from "$lib/i18n";
+  import { getCapabilities } from "$lib/stores/capabilities.svelte";
   import ToolTile from "$components/tools/ToolTile.svelte";
   import ToolsSearchBar from "$components/tools/ToolsSearchBar.svelte";
   import {
@@ -11,6 +12,9 @@
     toolsOf,
     type PlatformFilter,
   } from "$lib/tools/catalog";
+
+  const caps = $derived(getCapabilities());
+  const toolsAvailable = $derived(caps.toolsPage || caps.toolsReady.length > 0);
 
   // `/tools?q=instagram` abre o hub já filtrado, para a paleta e para links.
   let query = $state(page.url.searchParams.get("q") ?? "");
@@ -62,6 +66,13 @@
     </div>
   </header>
 
+  {#if !toolsAvailable}
+    <div class="tools-empty">
+      <img class="empty-state-art" src="/emoji/warning.png" alt="" width="72" height="72" />
+      <h2>{$t("mobile.desktop_only_title")}</h2>
+      <p>{$t("mobile.desktop_only_desc")}</p>
+    </div>
+  {:else}
   <ToolsSearchBar bind:query bind:filter autofocus resultCount={browsing ? undefined : resultCount} />
 
   {#if browsing}
@@ -135,6 +146,7 @@
         </div>
       </div>
     {/each}
+  {/if}
   {/if}
 </section>
 

@@ -244,9 +244,13 @@
         </button>
       </div>
     {:else}
-      <p class="installed-hint">{$t("marketplace.installed_hint")}</p>
+      <p class="installed-hint">
+        {$t(android ? "marketplace.installed_hint_mobile" : "marketplace.installed_hint")}
+      </p>
       {#if sidebarPlugins.length > 0}
-        <h5 class="plugin-section-label">{$t("marketplace.section_in_sidebar")}</h5>
+        <h5 class="plugin-section-label">
+          {$t(android ? "marketplace.section_in_quick_menu" : "marketplace.section_in_sidebar")}
+        </h5>
         <div class="plugin-list">
           {#each sidebarPlugins as plugin (plugin.id)}
             {@render installedCard(plugin)}
@@ -395,13 +399,15 @@
           </button>
         {/if}
         <div class="sidebar-toggle-row">
-          <span class="sidebar-toggle-label">{$t("marketplace.show_in_sidebar")}</span>
+          <span class="sidebar-toggle-label">
+            {$t(android ? "marketplace.show_in_quick_menu" : "marketplace.show_in_sidebar")}
+          </span>
           <button
             class="toggle"
             class:on={plugin.enabled}
             role="switch"
             aria-checked={plugin.enabled}
-            aria-label={$t("marketplace.show_in_sidebar")}
+            aria-label={$t(android ? "marketplace.show_in_quick_menu" : "marketplace.show_in_sidebar")}
             onclick={() => togglePlugin(plugin.id, !plugin.enabled)}
           >
             <span class="toggle-knob"></span>

@@ -3937,7 +3937,8 @@
       "filter_all_files": "All files",
       "set_file_failed": "Failed to set file: {{msg}}",
       "open_folder_failed": "Failed to open folder: {{msg}}",
-      "system_font_suffix": "system"
+      "system_font_suffix": "system",
+      "source_bundled_apk": "همراه APK"
     },
     "typography": {
       "section_title": "Typography",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "تنظیم اشتراک خودکار کانال‌ها، فیدهای RSS و قوانین دانلود خودکار",
     "hero_desc_ai": "اتصال ارائه‌دهندگان هوش مصنوعی محلی یا ابری برای نام‌گذاری هوشمند",
     "hero_desc_plugins": "بررسی وضعیت باینری‌های yt-dlp و ffmpeg، به‌روزرسانی‌ها و پلاگین‌ها",
-    "hero_desc_advanced": "شتاب‌دهنده سخت‌افزاری، عیب‌یابی و بازنشانی برنامه"
+    "hero_desc_advanced": "شتاب‌دهنده سخت‌افزاری، عیب‌یابی و بازنشانی برنامه",
+    "all_categories": "همه تنظیمات"
   },
   "librebox": {
     "placeholder": "Paste a URL, magnet link, .torrent, or search",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "این ویدیو بخشی از یک میکس خودکار است. چه چیزی را می‌خواهید دانلود کنید؟",
     "video_or_list_video": "فقط این ویدیو",
     "video_or_list_list": "کل فهرست",
-    "video_or_list_mix_list": "میکس"
+    "video_or_list_mix_list": "میکس",
+    "placeholder_mobile": "پیوند یا مگنت را جای‌گذاری کنید..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "Plugin failed to load",
     "plugin_load_failed_hint": "LibreGet couldn't load this plugin. Try reinstalling it from the Marketplace.",
     "plugin_load_error_details": "Details: {{error}}",
-    "reinstall": "Reinstall"
+    "reinstall": "Reinstall",
+    "installed_hint_mobile": "افزونه‌های نصب‌شده در بخش «بیشتر» نمایش داده می‌شوند. برای پنهان‌کردن بدون حذف، آن را خاموش کنید.",
+    "section_in_quick_menu": "سنجاق‌شده در «بیشتر»",
+    "status_in_quick_menu": "در «بیشتر»",
+    "show_in_quick_menu": "نمایش در منوی سریع"
   },
   "services": {
     "title": "Supports YouTube, Instagram and 1000+ sites",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "آزمایش پل",
     "testing_cookies": "در حال آزمایش...",
     "cookies_bridge_hint": "پل بدون افزونه کوکی‌های نشست را برای استوری‌ها خودکار می‌خواند."
+  },
+  "mobile": {
+    "desktop_only_title": "فعلاً فقط برای دسکتاپ",
+    "desktop_only_desc": "این قابلیت به ابزارهای دسکتاپ وابسته است که هنوز در اندروید در دسترس نیستند."
   }
 }

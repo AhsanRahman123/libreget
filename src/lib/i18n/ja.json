@@ -3937,7 +3937,8 @@
       "filter_all_files": "すべてのファイル",
       "set_file_failed": "ファイルの設定に失敗しました: {{msg}}",
       "open_folder_failed": "フォルダーを開けませんでした: {{msg}}",
-      "system_font_suffix": "システム"
+      "system_font_suffix": "システム",
+      "source_bundled_apk": "APK に同梱"
     },
     "typography": {
       "section_title": "タイポグラフィ",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "チャンネル登録、RSSフィード、自動ダウンロードルールの設定",
     "hero_desc_ai": "スマート命名と要約のためのローカルまたはクラウドAI連携",
     "hero_desc_plugins": "yt-dlp、ffmpegの状態確認、更新、拡張プラグインの管理",
-    "hero_desc_advanced": "ハードウェアアクセラレーション、デバッグ診断、アプリのリセット"
+    "hero_desc_advanced": "ハードウェアアクセラレーション、デバッグ診断、アプリのリセット",
+    "all_categories": "すべての設定"
   },
   "librebox": {
     "placeholder": "URLを貼り付けるか検索",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "この動画は自動ミックスの一部です。何をダウンロードしますか？",
     "video_or_list_video": "この動画のみ",
     "video_or_list_list": "リスト全体",
-    "video_or_list_mix_list": "ミックス"
+    "video_or_list_mix_list": "ミックス",
+    "placeholder_mobile": "リンクやマグネットを貼り付け..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "プラグインの読み込みに失敗",
     "plugin_load_failed_hint": "LibreGetはこのプラグインを読み込めませんでした。マーケットプレイスから再インストールしてください。",
     "plugin_load_error_details": "詳細: {{error}}",
-    "reinstall": "再インストール"
+    "reinstall": "再インストール",
+    "installed_hint_mobile": "インストール済みプラグインは「その他」に表示されます。オフにするとアンインストールせずに非表示にできます。",
+    "section_in_quick_menu": "「その他」に固定",
+    "status_in_quick_menu": "「その他」内",
+    "show_in_quick_menu": "クイックメニューに表示"
   },
   "services": {
     "title": "YouTube、Instagram、1000以上のサイトに対応",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "ブリッジをテスト",
     "testing_cookies": "テスト中...",
     "cookies_bridge_hint": "拡張機能なしでブラウザからセッション Cookie を自動的に読み込みます。"
+  },
+  "mobile": {
+    "desktop_only_title": "現在はデスクトップ専用です",
+    "desktop_only_desc": "この機能は Android でまだ利用できないデスクトップ向けツールに依存しています。"
   }
 }

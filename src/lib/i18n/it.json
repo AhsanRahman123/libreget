@@ -3937,7 +3937,8 @@
       "filter_all_files": "Tutti i file",
       "set_file_failed": "Impostazione file fallita: {{msg}}",
       "open_folder_failed": "Apertura cartella fallita: {{msg}}",
-      "system_font_suffix": "sistema"
+      "system_font_suffix": "sistema",
+      "source_bundled_apk": "Incluso nell'APK"
     },
     "typography": {
       "section_title": "Tipografia",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "Imposta iscrizioni automatiche ai canali, feed RSS e regole di download",
     "hero_desc_ai": "Collega provider locali o cloud per denominazioni intelligenti e riassunti",
     "hero_desc_plugins": "Verifica lo stato di yt-dlp e ffmpeg, aggiornamenti ed estensioni integrate",
-    "hero_desc_advanced": "Accelerazione hardware, diagnostica di debug e ripristino dell'app"
+    "hero_desc_advanced": "Accelerazione hardware, diagnostica di debug e ripristino dell'app",
+    "all_categories": "Tutte le impostazioni"
   },
   "librebox": {
     "placeholder": "Incolla un URL o cerca",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "Questo video fa parte di un mix automatico. Cosa vuoi scaricare?",
     "video_or_list_video": "Solo questo video",
     "video_or_list_list": "Tutto l'elenco",
-    "video_or_list_mix_list": "Il mix"
+    "video_or_list_mix_list": "Il mix",
+    "placeholder_mobile": "Incolla link o magnet..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "Caricamento del plugin non riuscito",
     "plugin_load_failed_hint": "LibreGet non e riuscito a caricare questo plugin. Prova a reinstallarlo dal Marketplace.",
     "plugin_load_error_details": "Dettagli: {{error}}",
-    "reinstall": "Reinstalla"
+    "reinstall": "Reinstalla",
+    "installed_hint_mobile": "I plugin installati compaiono in Altro. Disattiva un plugin per nasconderlo senza disinstallarlo.",
+    "section_in_quick_menu": "Fissati in Altro",
+    "status_in_quick_menu": "In Altro",
+    "show_in_quick_menu": "Mostra nel menu rapido"
   },
   "services": {
     "title": "Supporta YouTube, Instagram e oltre 1000 siti",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "Testa Bridge",
     "testing_cookies": "Test in corso...",
     "cookies_bridge_hint": "Il bridge zero-estensioni legge automaticamente i cookie di sessione dal browser."
+  },
+  "mobile": {
+    "desktop_only_title": "Solo su desktop per ora",
+    "desktop_only_desc": "Questa funzione si basa su strumenti desktop non ancora disponibili su Android."
   }
 }

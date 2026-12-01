@@ -33,6 +33,8 @@ export type ToolbarState = {
   activeSegment?: string;
   onSegment?: (id: string) => void;
   actions?: ToolbarAction[];
+  backLabel?: string;
+  onBack?: () => void;
 };
 
 let state = $state.raw<ToolbarState>({});

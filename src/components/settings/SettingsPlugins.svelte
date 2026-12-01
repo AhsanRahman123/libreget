@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { isAndroid } from "$lib/platform";
+  import { getCapabilities, loadCapabilities } from "$lib/stores/capabilities.svelte";
   import { t } from "$lib/i18n";
   import { getSettings, type DependencyStatus } from "./settings-helpers";
   import { showToast } from "$lib/stores/toast-store.svelte";
@@ -14,7 +14,7 @@
     onRefresh?: () => void | Promise<void>;
   } = $props();
 
-  const android = isAndroid();
+  const caps = $derived(getCapabilities());
   let settings = $derived(getSettings());
 
   type BrowserExtStatus = {
@@ -38,6 +38,8 @@
   let installModal = $state<{ browser: string; path: string; hint: string } | null>(null);
 
   onMount(async () => {
+    const c = await loadCapabilities();
+    if (!c.browserExtension) return;
     try {
       extStatuses = await invoke<BrowserExtStatus[]>("browser_extension_status");
     } catch (e) {
@@ -87,7 +89,7 @@
 </script>
 
 {#if settings}
-  {#if !android}
+  {#if caps.browserExtension}
     <section class="section">
     <h5 class="section-title">{$t("settings.browser_ext.title")}</h5>
     <p class="muted">{$t("settings.browser_ext.description")}</p>

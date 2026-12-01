@@ -10,11 +10,14 @@
   import { initDownloadListener } from "$lib/stores/download-listener";
   import { getCounts } from "$lib/stores/download-store.svelte";
   import { getSettings, loadSettings } from "$lib/stores/settings-store.svelte";
+  import { getCapabilities, isToolReady, loadCapabilities } from "$lib/stores/capabilities.svelte";
   import { queueExternalPrefill, type ExternalUrlEvent } from "$lib/stores/external-url-store.svelte";
   import Toast from "$components/toast/Toast.svelte";
   import AppSidebar from "$components/shell/AppSidebar.svelte";
   import AppToolbar from "$components/shell/AppToolbar.svelte";
   import MobileBottomNav from "$components/shell/MobileBottomNav.svelte";
+  import MobileShell from "$components/shell/MobileShell.svelte";
+  import { getToolbar } from "$lib/stores/toolbar-store.svelte";
   import CommandPalette from "$components/shell/CommandPalette.svelte";
   import GlobalDownloadBar from "$components/download/GlobalDownloadBar.svelte";
   import {
@@ -47,8 +50,16 @@
   import type { Component } from "svelte";
 
   let pluginNavItems = $state<NavItem[]>([]);
+  let android = $derived(isAndroid());
+  let caps = $derived(getCapabilities());
 
-  let coreNavItems = $derived(CORE_NAV_ITEMS);
+  let coreNavItems = $derived(
+    CORE_NAV_ITEMS.filter((item) => {
+      if (item.href === "/tools") return caps.toolsPage || caps.toolsReady.length > 0;
+      if (item.href === "/nami") return caps.namiReady;
+      return true;
+    }),
+  );
 
   let allNav = $derived([...coreNavItems, ...pluginNavItems].sort((a, b) => (a.order ?? 50) - (b.order ?? 50)));
   let primaryNav = $derived(allNav.filter((item) => item.group === "primary"));
@@ -187,7 +198,32 @@
     });
 
     refreshYtdlpStatus();
+    let imeBlurTimer: ReturnType<typeof setTimeout> | null = null;
+    const isTextField = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (!isAndroid()) return;
+      if (isTextField(e.target)) {
+        if (imeBlurTimer) clearTimeout(imeBlurTimer);
+        document.documentElement.setAttribute("data-ime-open", "1");
+      }
+    };
+    const onFocusOut = () => {
+      if (!isAndroid()) return;
+      if (imeBlurTimer) clearTimeout(imeBlurTimer);
+      imeBlurTimer = setTimeout(() => {
+        if (!isTextField(document.activeElement)) {
+          document.documentElement.removeAttribute("data-ime-open");
+        }
+      }, 120);
+    };
+
     if (isAndroid()) {
+      window.addEventListener("focusin", onFocusIn, true);
+      window.addEventListener("focusout", onFocusOut, true);
       void invoke<{ top: number; bottom: number; imeBottom: number }>(
         "plugin:libreget-android|get_viewport_insets",
       )
@@ -196,6 +232,7 @@
           root.style.setProperty("--android-top-inset", `${insets.top}px`);
           root.style.setProperty("--android-bottom-inset", `${insets.bottom}px`);
           root.style.setProperty("--android-ime-bottom", `${insets.imeBottom}px`);
+          if (insets.imeBottom > 0) root.setAttribute("data-ime-open", "1");
         })
         .catch(() => {});
 
@@ -270,6 +307,12 @@
         return true;
       }
 
+      const activeToolbar = getToolbar();
+      if (activeToolbar.onBack) {
+        activeToolbar.onBack();
+        return true;
+      }
+
       if (page.url.pathname !== "/") {
         if (window.history.length > 1) {
           window.history.back();
@@ -283,6 +326,9 @@
     };
 
     return () => {
+      window.removeEventListener("focusin", onFocusIn, true);
+      window.removeEventListener("focusout", onFocusOut, true);
+      if (imeBlurTimer) clearTimeout(imeBlurTimer);
       delete win.__LIBREGET_HANDLE_ANDROID_BACK__;
       if (unlistenExternalUrl) unlistenExternalUrl();
       if (unlistenPlugins) unlistenPlugins();
@@ -291,6 +337,7 @@
   });
 
   function buildCommandPaletteItems() {
+    const toolsAllowed = caps.toolsPage || caps.toolsReady.length > 0;
     setCommandPaletteItems([
       {
         id: "nav-home",
@@ -313,16 +360,20 @@
         keywords: "preferences options config",
         action: () => goto("/settings"),
       },
-      {
-        id: "nav-tools",
-        label: get(t)("nav.tools"),
-        group: get(t)("command_palette.group_nav"),
-        keywords: "ferramentas tools utilities apps",
-        action: () => goto("/tools"),
-      },
+      ...(toolsAllowed
+        ? [
+            {
+              id: "nav-tools",
+              label: get(t)("nav.tools"),
+              group: get(t)("command_palette.group_nav"),
+              keywords: "ferramentas tools utilities apps",
+              action: () => goto("/tools"),
+            },
+          ]
+        : []),
       // Cada ferramenta do catálogo entra na paleta com as mesmas
       // palavras-chave da busca do hub, então ⌘K acha "instagram" também.
-      ...TOOLS.map((tool) => ({
+      ...TOOLS.filter((tool) => isToolReady(tool.id)).map((tool) => ({
         id: `tool-${tool.id}`,
         label: get(t)(`tools.catalog.${tool.id}.name`),
         group: get(t)("tools.hub.title"),
@@ -418,6 +469,8 @@
   const VACUUM_LAST_RUN_KEY = "libreget.library.auto_vacuum.last_run";
 
   async function checkAutoVacuum() {
+    const c = await loadCapabilities();
+    if (!c.dedupe) return;
     try {
       const now = Date.now();
       const lastRunStr = localStorage.getItem(VACUUM_LAST_RUN_KEY);
@@ -457,12 +510,38 @@
   }
 
   onMount(() => {
+    void loadCapabilities().then(() => {
+      buildCommandPaletteItems();
+    });
     void checkAutoVacuum();
   });
 </script>
 
 <svelte:window onkeydown={onSidebarShortcut} />
 
+{#if android}
+  <MobileShell
+    {primaryNav}
+    {appNav}
+    {pluginNav}
+    {badgeLabel}
+    badgeCount={counts.badge}
+    reduceMotion={settings?.accessibility?.reduce_motion}
+    reduceTransparency={settings?.accessibility?.reduce_transparency}
+    {isFlushRoute}
+    updateAvailable={updateInfo.available}
+    {updateDismissed}
+    updateVersion={updateInfo.version}
+    {isUpdating}
+    onUpdate={handleUpdate}
+    onDismissUpdate={dismissUpdate}
+    {ytdlpMissing}
+    {ytdlpDismissed}
+    onDismissYtdlp={() => (ytdlpDismissed = true)}
+  >
+    {@render children()}
+  </MobileShell>
+{:else}
 <div class="shell" data-reduce-motion={settings?.accessibility?.reduce_motion} data-reduce-transparency={settings?.accessibility?.reduce_transparency}>
   <AppSidebar
     {primaryNav}
@@ -550,6 +629,7 @@
     />
   </div>
 </div>
+{/if}
 
 <Toast />
 <CommandPalette />

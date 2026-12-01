@@ -3937,7 +3937,8 @@
       "filter_all_files": "所有文件",
       "set_file_failed": "设置文件失败：{{msg}}",
       "open_folder_failed": "打开文件夹失败：{{msg}}",
-      "system_font_suffix": "系统"
+      "system_font_suffix": "系统",
+      "source_bundled_apk": "内置于 APK"
     },
     "typography": {
       "section_title": "排版",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "设置自动频道订阅、RSS 订阅源和定时下载规则",
     "hero_desc_ai": "连接本地 Ollama 或云端 AI 提供商以实现智能命名与摘要",
     "hero_desc_plugins": "检查 yt-dlp、ffmpeg 二进制文件状态、更新和内置扩展",
-    "hero_desc_advanced": "硬件加速、调试诊断、存储路径和应用重置"
+    "hero_desc_advanced": "硬件加速、调试诊断、存储路径和应用重置",
+    "all_categories": "全部设置"
   },
   "librebox": {
     "placeholder": "粘贴链接或搜索",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "此视频属于一个自动合辑。你想下载什么？",
     "video_or_list_video": "只下载此视频",
     "video_or_list_list": "整个列表",
-    "video_or_list_mix_list": "整个合辑"
+    "video_or_list_mix_list": "整个合辑",
+    "placeholder_mobile": "粘贴链接或磁力链..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "插件加载失败",
     "plugin_load_failed_hint": "LibreGet 无法加载此插件。请尝试从 Marketplace 重新安装。",
     "plugin_load_error_details": "详情: {{error}}",
-    "reinstall": "重新安装"
+    "reinstall": "重新安装",
+    "installed_hint_mobile": "已安装的插件会显示在“更多”中。关闭开关可隐藏而不卸载。",
+    "section_in_quick_menu": "已固定在“更多”",
+    "status_in_quick_menu": "在“更多”中",
+    "show_in_quick_menu": "在快捷菜单中显示"
   },
   "services": {
     "title": "支持 YouTube、Instagram 及 1000+ 网站",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "测试桥接",
     "testing_cookies": "正在测试...",
     "cookies_bridge_hint": "无插件桥接会自动从您的浏览器读取会话 Cookie，用于下载快拍与精选。"
+  },
+  "mobile": {
+    "desktop_only_title": "目前仅限桌面端",
+    "desktop_only_desc": "此功能依赖于桌面端工具，暂不支持 Android。"
   }
 }

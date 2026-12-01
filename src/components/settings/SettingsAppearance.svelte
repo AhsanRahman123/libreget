@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
-  import { isAndroid } from "$lib/platform";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { getCapabilities } from "$lib/stores/capabilities.svelte";
   import RichPresencePanel from "./RichPresencePanel.svelte";
   import SettingsDrillBack from "./SettingsDrillBack.svelte";
   import SettingsDrillItem from "./SettingsDrillItem.svelte";
@@ -17,7 +17,7 @@
 
   let { searchActive = false }: { searchActive?: boolean } = $props();
 
-  const android = isAndroid();
+  const caps = $derived(getCapabilities());
   let settings = $derived(getSettings());
   let selectedInMore = $derived(MORE_THEME_IDS.has(settings?.appearance?.theme ?? ""));
   let moreThemesOpen = $state(false);
@@ -56,7 +56,7 @@
           <option value="lo">{$t('settings.appearance.lang_lo')}</option>
         </select>
       </div>
-      {#if !android}
+      {#if caps.autostart}
         <div class="divider"></div>
         <div class="setting-row">
           <div class="setting-col">
@@ -210,7 +210,7 @@
     </div>
   </section>
 
-  {#if !android}
+  {#if caps.rpc}
     {#if searchActive || rpcDrillOpen}
       {#if rpcDrillOpen && !searchActive}
         <SettingsDrillBack

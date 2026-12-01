@@ -3,6 +3,8 @@
   import { pickFile as pickPlatformFile } from "$lib/platform-picker";
   import { emit } from "@tauri-apps/api/event";
   import { mediaSrc } from "$lib/media-src";
+  import { getCapabilities } from "$lib/stores/capabilities.svelte";
+  import { t } from "$lib/i18n";
 
   type ClipResult = {
     output_path: string;
@@ -83,7 +85,7 @@
   }
 
   async function doClip() {
-    if (!sourcePath || busy) return;
+    if (!sourcePath || busy || !getCapabilities().videoOps) return;
     busy = true;
     lastError = null;
     lastResult = null;
@@ -155,6 +157,11 @@
     </p>
   </header>
 
+  {#if !getCapabilities().videoOps}
+    <div class="picker-card">
+      <p class="subtitle">{$t("mobile.desktop_only_desc")}</p>
+    </div>
+  {:else}
   <section class="picker-card">
     <div class="picker-row">
       <button type="button" class="pick-btn" onclick={pickFile} disabled={busy}>
@@ -255,6 +262,7 @@
     Tip: stream copy is instant but starts at the nearest keyframe (might begin 1-2s before/after the
     requested start). For precise cuts, the system falls back to re-encoding automatically.
   </p>
+  {/if}
 </section>
 
 <style>

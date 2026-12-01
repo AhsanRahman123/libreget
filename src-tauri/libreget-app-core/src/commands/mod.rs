@@ -154,4 +154,5 @@ shared_commands! {
     app_lifecycle::force_exit_app => "force_exit_app",
     app_lifecycle::get_debug_info => "get_debug_info",
     app_lifecycle::get_portable_info => "get_portable_info",
+    app_lifecycle::get_app_capabilities => "get_app_capabilities",
 }

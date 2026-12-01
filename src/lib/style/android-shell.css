@@ -1,0 +1,452 @@
+/*
+ * LibreGet Android shell & mobile-first overrides.
+ * Scoped strictly to `[data-platform="android"]` so desktop macOS / Linux / Windows
+ * layouts and baselines remain untouched across every viewport width (360px -> 1280px).
+ */
+
+[data-platform="android"] {
+  --material: var(--sidebar-bg);
+  --material-thick: var(--popup-bg);
+  --material-blur: none;
+  --control-h: 44px;
+  --control-h-lg: 48px;
+  --row-compact: 44px;
+  --row-base: 48px;
+}
+
+/* Hide desktop rail regardless of portrait/landscape/tablet size */
+[data-platform="android"] .mac-source-list,
+[data-platform="android"] .mac-titlebar {
+  display: none !important;
+}
+
+/* ---------- Mobile Shell Root & Material Top App Bar ---------- */
+
+.android-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--pane-bg);
+  color: var(--text);
+}
+
+.android-appbar {
+  display: flex;
+  flex-direction: column;
+  padding: var(--safe-area-top) var(--space-3) 0;
+  background: var(--sidebar-bg);
+  border-bottom: var(--hairline) solid var(--separator);
+  flex-shrink: 0;
+  z-index: 30;
+  user-select: none;
+}
+
+.android-appbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 56px;
+}
+
+.android-appbar-leading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 1;
+}
+
+.android-appbar-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 700;
+  letter-spacing: var(--track-snug);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.android-appbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.android-appbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-base);
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+
+.android-appbar-btn:active:not(:disabled) {
+  background: var(--fill-2);
+}
+
+.android-appbar-btn.active {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.android-appbar-btn.prominent {
+  background: var(--cta);
+  color: var(--on-cta);
+  padding: 0 var(--space-3);
+}
+
+.android-appbar-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.android-appbar-btn:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.android-appbar-segments {
+  display: flex;
+  align-items: center;
+  padding: 0 0 var(--space-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.android-appbar-segments::-webkit-scrollbar {
+  display: none;
+}
+
+.android-appbar-segments .segmented {
+  width: 100%;
+  display: flex;
+  gap: var(--space-1);
+}
+
+.android-appbar-segments .segmented-btn {
+  flex: 1 0 auto;
+  min-height: 44px;
+  padding: 0 var(--space-3);
+  font-size: var(--text-base);
+}
+
+/* ---------- Full-bleed Content Pane ---------- */
+
+[data-platform="android"] .content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+[data-platform="android"] .mac-pane {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+  flex: 1;
+  min-height: 0;
+  background: var(--pane-bg);
+}
+
+[data-platform="android"] .mac-pane-scroll {
+  padding-bottom: var(--space-3);
+}
+
+[data-platform="android"] .mac-pane-scroll.core-shell--flush {
+  padding-bottom: 0;
+}
+
+[data-platform="android"] .page {
+  max-width: none;
+  padding: var(--space-4) var(--space-4) var(--space-6);
+}
+
+[data-platform="android"] .home-stage {
+  padding: clamp(20px, 7vh, 56px) var(--space-4) var(--space-6);
+}
+
+/* ---------- Touch Targets (44dp floor across controls & inputs) ---------- */
+
+[data-platform="android"] .btn,
+[data-platform="android"] .button,
+[data-platform="android"] .btn-sm,
+[data-platform="android"] .btn-secondary,
+[data-platform="android"] .btn-primary,
+[data-platform="android"] .btn-ghost,
+[data-platform="android"] .btn-destructive,
+[data-platform="android"] .reset-btn,
+[data-platform="android"] .filter-pill,
+[data-platform="android"] .segmented-btn,
+[data-platform="android"] .select,
+[data-platform="android"] .input,
+[data-platform="android"] .input-lg,
+[data-platform="android"] .input-text,
+[data-platform="android"] .input-number,
+[data-platform="android"] .settings-search,
+[data-platform="android"] .tools-search-input,
+[data-platform="android"] .search-input,
+[data-platform="android"] .variant-select,
+[data-platform="android"] .update-btn,
+[data-platform="android"] .uninstall-btn,
+[data-platform="android"] .install-btn,
+[data-platform="android"] .retry-btn,
+[data-platform="android"] .media-download-btn,
+[data-platform="android"] .view-tab,
+[data-platform="android"] .create-folder-btn,
+[data-platform="android"] .filter-btn,
+[data-platform="android"] .courses-tab,
+[data-platform="android"] .card-action,
+[data-platform="android"] .convert-btn,
+[data-platform="android"] .cancel-btn,
+[data-platform="android"] .location-picker-trigger,
+[data-platform="android"] .location-picker-option,
+[data-platform="android"] .global-update-btn,
+[data-platform="android"] .ytdlp-banner-link,
+[data-platform="android"] .added-notice-link,
+[data-platform="android"] .guard-link,
+[data-platform="android"] .show-more-btn,
+[data-platform="android"] .settings-drill-back-btn,
+[data-platform="android"] .more-themes-toggle {
+  min-height: 44px;
+}
+
+[data-platform="android"] .action-icon-btn,
+[data-platform="android"] .more-trigger,
+[data-platform="android"] .clear,
+[data-platform="android"] .librebox-plus-btn,
+[data-platform="android"] .clear-btn,
+[data-platform="android"] .go,
+[data-platform="android"] .chat-info-btn,
+[data-platform="android"] .menu-btn,
+[data-platform="android"] .global-update-close,
+[data-platform="android"] .ytdlp-banner-close,
+[data-platform="android"] .dismiss-btn,
+[data-platform="android"] .hint-trigger,
+[data-platform="android"] .hint-dismiss {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+[data-platform="android"] .paste,
+[data-platform="android"] .librebox-paste-btn {
+  min-height: 44px;
+  padding: 0 var(--space-3);
+}
+
+/* Material 3 tactile switch inside 44x52 hit area */
+[data-platform="android"] .toggle {
+  width: 52px;
+  height: 44px;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+[data-platform="android"] .toggle::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  left: 0;
+  width: 52px;
+  height: 30px;
+  border-radius: var(--radius-full);
+  background: var(--fill-3);
+  box-shadow: inset 0 0 0 var(--hairline) var(--content-border);
+  transition: background var(--duration-base) var(--ease-out);
+}
+
+[data-platform="android"] .toggle.on,
+[data-platform="android"] .toggle[aria-checked="true"] {
+  background: transparent;
+}
+
+[data-platform="android"] .toggle.on::before,
+[data-platform="android"] .toggle[aria-checked="true"]::before {
+  background: var(--accent);
+  box-shadow: none;
+}
+
+[data-platform="android"] .toggle .toggle-knob {
+  top: 10px;
+  left: 3px;
+  width: 24px;
+  height: 24px;
+}
+
+[data-platform="android"] .toggle.on .toggle-knob,
+[data-platform="android"] .toggle[aria-checked="true"] .toggle-knob {
+  transform: translateX(22px);
+}
+
+/* ---------- Settings Android Two-Level Drill-Down & Deps Cards ---------- */
+
+[data-platform="android"] .settings-mac-body {
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+[data-platform="android"] .settings-mac-content {
+  width: 100%;
+  padding: var(--space-4) var(--space-4) var(--space-7);
+  overflow-y: visible;
+}
+
+[data-platform="android"] .settings-mac-content > * {
+  width: 100%;
+  max-width: 720px;
+}
+
+.settings-android-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-4) var(--space-7);
+}
+
+.settings-android-group-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-dim);
+  margin: 0 0 var(--space-2) var(--space-2);
+}
+
+.settings-android-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  flex-shrink: 0;
+}
+
+.settings-android-row-icon img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  display: block;
+}
+
+[data-platform="android"] .deps-table-wrap {
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+}
+
+[data-platform="android"] .deps-table,
+[data-platform="android"] .deps-table tbody {
+  display: block;
+  width: 100%;
+}
+
+[data-platform="android"] .deps-table thead {
+  display: none;
+}
+
+[data-platform="android"] .deps-table .deps-table-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-3) 0;
+}
+
+[data-platform="android"] .deps-table td {
+  display: block;
+  width: auto !important;
+  min-height: 0;
+  padding: 0 !important;
+  text-align: left !important;
+}
+
+[data-platform="android"] .deps-table .deps-cell-action {
+  grid-column: 1 / -1;
+  text-align: left;
+  margin-top: var(--space-2);
+}
+
+[data-platform="android"] .deps-table .deps-actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+[data-platform="android"] .button.dep-btn {
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  font-size: var(--text-base);
+}
+
+/* ---------- Downloads & Plugin Android Card Ergonomics ---------- */
+
+[data-platform="android"] .downloads-mac.downloads-page {
+  padding: var(--space-3) var(--space-3) var(--space-6);
+}
+
+[data-platform="android"] .downloads-header {
+  align-items: stretch;
+}
+
+[data-platform="android"] .filter-pills {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+[data-platform="android"] .filter-pills::-webkit-scrollbar {
+  display: none;
+}
+
+[data-platform="android"] .bulk-actions {
+  margin-left: 0;
+  width: 100%;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+[data-platform="android"] .item-body :global(.phase-rail) {
+  display: none;
+}
+
+[data-platform="android"] .url-bar,
+[data-platform="android"] .librebox-wrapper.prominent {
+  min-height: 56px;
+  height: auto;
+  padding: 6px 8px;
+}
+
+[data-platform="android"] .url-bar .url-input,
+[data-platform="android"] .librebox-wrapper.prominent .librebox {
+  font-size: var(--text-md);
+}
+
+/* Bottom Navigation visibility & IME auto-hide on Android */
+[data-platform="android"] .mobile-bottom-nav {
+  display: grid;
+}
+
+:root[data-platform="android"][data-ime-open="1"] .mobile-bottom-nav {
+  display: none !important;
+}

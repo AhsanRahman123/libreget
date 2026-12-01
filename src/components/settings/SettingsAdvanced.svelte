@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { isAndroid } from "$lib/platform";
+  import { getCapabilities } from "$lib/stores/capabilities.svelte";
   import { t } from "$lib/i18n";
   import { isDebugEnabled, setDebugEnabled, setDebugPanelOpen } from "$lib/stores/debug-store.svelte";
   import { getSettings, updateSettings, toggleBool, changeNumber } from "./settings-helpers";
@@ -19,7 +19,7 @@
 
   type AdvancedDrill = "performance" | "torrent" | "expert" | "debug";
   let subView = $state<AdvancedDrill | null>(null);
-  const android = isAndroid();
+  const caps = $derived(getCapabilities());
   let settings = $derived(getSettings());
 
   const DRILL_ITEMS: { id: AdvancedDrill; titleKey: string; hintKey: string }[] = [
@@ -125,7 +125,7 @@
       <p class="settings-section-hint">{$t('settings.advanced.section_expert_desc')}</p>
     </div>
     <div class="card">
-      {#if !android}
+      {#if caps.cookiesFromBrowser}
         <div class="setting-row">
           <div class="setting-col">
             <span class="setting-label">{$t('settings.advanced.cookies_from_browser')}</span>
@@ -287,7 +287,7 @@
       </div>
     {:else if subView === "expert"}
       <div class="card">
-        {#if !android}
+        {#if caps.cookiesFromBrowser}
           <div class="setting-row">
             <div class="setting-col">
               <span class="setting-label">{$t('settings.advanced.cookies_from_browser')}</span>

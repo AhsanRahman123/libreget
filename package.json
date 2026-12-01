@@ -20,6 +20,8 @@
     "update:clippy-baseline": "node scripts/clippy-baseline.mjs --update",
     "lint:ui": "node scripts/lint-ui.mjs",
     "lint:ui:update": "node scripts/lint-ui.mjs --update",
+    "lint:ui:mobile": "node scripts/lint-ui.mjs --mobile",
+    "lint:ui:mobile:update": "node scripts/lint-ui.mjs --mobile --update",
     "plugins:deploy": "node scripts/deploy-plugins-local.mjs",
     "extension:sync": "node browser-extension/sync.mjs",
     "clean:cargo": "cargo sweep -t 3 -r src-tauri",

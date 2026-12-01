@@ -1,0 +1,19 @@
+{
+  "updated_at": "2026-12-01",
+  "targets": {
+    "/": {},
+    "/about": {},
+    "/convert": {},
+    "/courses": {
+      "control-size": 1
+    },
+    "/downloads": {
+      "control-size": 2
+    },
+    "/marketplace": {},
+    "/settings": {},
+    "/telegram": {
+      "control-size": 1
+    }
+  }
+}

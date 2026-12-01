@@ -8,6 +8,7 @@
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { getSettings } from "$lib/stores/settings-store.svelte";
+  import { getCapabilities } from "$lib/stores/capabilities.svelte";
   import SubtitleWorkshop from "$components/downloads/SubtitleWorkshop.svelte";
 
   /**
@@ -15,7 +16,9 @@
    * continua mostrando todas. Sem `only`, nada muda.
    */
   let { only }: { only?: ToolSection[] } = $props();
-  const show = (s: ToolSection) => !only || only.includes(s);
+  const caps = $derived(getCapabilities());
+  const show = (s: ToolSection) =>
+    (!only || only.includes(s)) && (s !== "workshop" || caps.subtitleWorkshop);
 
   let wsOpen = $state(false);
 
@@ -748,7 +751,7 @@
   {/if}
 </div>
 
-{#if wsOpen}
+{#if wsOpen && caps.subtitleWorkshop}
   <SubtitleWorkshop onClose={() => (wsOpen = false)} />
 {/if}
 

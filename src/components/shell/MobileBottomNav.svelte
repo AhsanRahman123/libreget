@@ -1,6 +1,7 @@
 <script lang="ts">
   import { page } from "$app/state";
   import { t } from "$lib/i18n";
+  import { isAndroid } from "$lib/platform";
   import NavIcon from "$components/shell/NavIcon.svelte";
   import { getUpdateInfo } from "$lib/stores/update-store.svelte";
   import type { NavItem } from "$lib/nav-config";
@@ -21,9 +22,37 @@
     badgeCount = 0,
   }: Props = $props();
 
+  const android = isAndroid();
   let moreOpen = $state(false);
   let updateInfo = $derived(getUpdateInfo());
-  let secondaryItems = $derived([...appNav, ...pluginNav]);
+
+  const TAB_VECTORS: Record<string, string> = {
+    home: "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1z",
+    downloads: "M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16",
+    courses: "M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z",
+    tools: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z",
+    nami: "M12 3c4.97 0 9 3.58 9 8s-4.03 8-9 8a9.86 9.86 0 0 1-4.3-.98L3 20l1.42-3.79C3.52 14.87 3 13.01 3 11c0-4.42 4.03-8 9-8z",
+    settings: "M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+  };
+
+  let tabItems = $derived.by(() => {
+    if (!android) return primaryNav;
+    const items: NavItem[] = [...primaryNav];
+    const courses = pluginNav.find((p) => p.href === "/courses");
+    if (courses && !items.some((i) => i.href === "/courses")) {
+      items.push(courses);
+    }
+    const settingsItem = appNav.find((a) => a.href === "/settings");
+    if (settingsItem && !items.some((i) => i.href === "/settings")) {
+      items.push(settingsItem);
+    }
+    return items.slice(0, 4);
+  });
+
+  let barHrefSet = $derived(new Set(tabItems.map((i) => i.href)));
+  let sheetAppNav = $derived(android ? appNav.filter((i) => !barHrefSet.has(i.href)) : appNav);
+  let sheetPluginNav = $derived(android ? pluginNav.filter((i) => !barHrefSet.has(i.href)) : pluginNav);
+  let secondaryItems = $derived([...sheetAppNav, ...sheetPluginNav]);
 
   function isActive(href: string): boolean {
     if (href === "/") return page.url.pathname === "/";
@@ -51,18 +80,32 @@
 <svelte:window onkeydown={onWindowKeydown} />
 
 <nav class="mobile-bottom-nav" aria-label={$t("nav.section_primary")}>
-  {#each primaryNav as item (item.href)}
+  {#each tabItems as item (item.href)}
     {@const title = itemTitle(item)}
     {@const active = isActive(item.href)}
+    {@const vectorPath = TAB_VECTORS[item.icon] ?? item.iconSvg ?? TAB_VECTORS.home}
     <a
       href={item.href}
       class="mobile-nav-tab"
       class:active
       aria-label={item.badge === "downloads" && badgeCount > 0 ? `${title} (${badgeLabel})` : title}
+      title={title}
       aria-current={active ? "page" : undefined}
     >
       <span class="mobile-nav-icon-wrap">
-        <NavIcon icon={item.icon} iconSvg={item.iconSvg} size={22} {active} />
+        <svg
+          viewBox="0 0 24 24"
+          width="24"
+          height="24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width={active ? "2.1" : "1.8"}
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d={vectorPath} />
+        </svg>
         {#if item.badge === "downloads" && badgeCount > 0}
           <span class="mobile-nav-badge">{badgeLabel}</span>
         {/if}
@@ -79,15 +122,16 @@
     aria-expanded={moreOpen}
     aria-haspopup="dialog"
     aria-label={$t("nav.more")}
+    title={$t("nav.more")}
   >
     <span class="mobile-nav-icon-wrap">
       <svg
         viewBox="0 0 24 24"
-        width="22"
-        height="22"
+        width="24"
+        height="24"
         fill="none"
         stroke="currentColor"
-        stroke-width="2"
+        stroke-width="1.9"
         stroke-linecap="round"
         stroke-linejoin="round"
         aria-hidden="true"
@@ -132,31 +176,33 @@
         </button>
       </div>
 
-      <div class="mobile-sheet-group">
-        <div class="mobile-sheet-section">{$t("nav.section_app")}</div>
-        {#each appNav as item (item.href)}
-          {@const title = itemTitle(item)}
-          {@const active = isActive(item.href)}
-          <a
-            href={item.href}
-            class="mobile-sheet-item"
-            class:active
-            aria-current={active ? "page" : undefined}
-            onclick={() => (moreOpen = false)}
-          >
-            <NavIcon icon={item.icon} iconSvg={item.iconSvg} size={28} {active} />
-            <span class="mobile-sheet-item-label">{title}</span>
-            {#if item.href === "/settings" && updateInfo.available}
-              <span class="mac-nav-badge live update-badge">UPDATE</span>
-            {/if}
-          </a>
-        {/each}
-      </div>
+      {#if sheetAppNav.length > 0}
+        <div class="mobile-sheet-group">
+          <div class="mobile-sheet-section">{$t("nav.section_app")}</div>
+          {#each sheetAppNav as item (item.href)}
+            {@const title = itemTitle(item)}
+            {@const active = isActive(item.href)}
+            <a
+              href={item.href}
+              class="mobile-sheet-item"
+              class:active
+              aria-current={active ? "page" : undefined}
+              onclick={() => (moreOpen = false)}
+            >
+              <NavIcon icon={item.icon} iconSvg={item.iconSvg} size={28} {active} />
+              <span class="mobile-sheet-item-label">{title}</span>
+              {#if item.href === "/settings" && updateInfo.available}
+                <span class="mac-nav-badge live update-badge">UPDATE</span>
+              {/if}
+            </a>
+          {/each}
+        </div>
+      {/if}
 
-      {#if pluginNav.length > 0}
+      {#if sheetPluginNav.length > 0}
         <div class="mobile-sheet-group">
           <div class="mobile-sheet-section">{$t("nav.section_plugins")}</div>
-          {#each pluginNav as item (item.href)}
+          {#each sheetPluginNav as item (item.href)}
             {@const title = itemTitle(item)}
             {@const active = isActive(item.href)}
             <a
@@ -179,21 +225,22 @@
 <style>
   .mobile-bottom-nav {
     display: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    align-items: center;
+    gap: 4px;
+    min-height: calc(58px + var(--safe-area-bottom));
+    padding: var(--space-1) var(--space-2) calc(var(--space-1) + var(--safe-area-bottom));
+    background: var(--sidebar-bg);
+    border-top: var(--hairline) solid var(--separator);
+    flex-shrink: 0;
+    z-index: 40;
+    user-select: none;
   }
 
   @media (max-width: 680px) {
     .mobile-bottom-nav {
       display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      align-items: center;
-      gap: 2px;
-      min-height: calc(56px + var(--safe-area-bottom));
-      padding: var(--space-1) var(--space-2) calc(var(--space-1) + var(--safe-area-bottom));
-      background: var(--sidebar-bg);
-      border-top: var(--hairline) solid var(--separator);
-      flex-shrink: 0;
-      z-index: 40;
-      user-select: none;
     }
   }
 
@@ -221,8 +268,15 @@
   }
 
   .mobile-nav-tab.active {
-    color: var(--accent-hi);
+    color: var(--text);
     font-weight: 600;
+  }
+
+  .mobile-nav-tab.active .mobile-nav-icon-wrap {
+    background: var(--accent-soft);
+    color: var(--text);
+    border-radius: var(--radius-full);
+    width: 44px;
   }
 
   .mobile-nav-tab:focus-visible {

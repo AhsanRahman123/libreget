@@ -1,6 +1,7 @@
 import { get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 import { t, locale } from "$lib/i18n";
+import { getCapabilities } from "$lib/stores/capabilities.svelte";
 
 type Translate = (key: string, values?: Record<string, unknown>) => string;
 
@@ -40,6 +41,9 @@ let syncedLocale: string | null = null;
 
 /** Pushes the labels for the active locale to the native tray. */
 export async function syncTrayLabels(force = false): Promise<void> {
+  if (!getCapabilities().systemTray) {
+    return;
+  }
   const active = get(locale);
   if (!force && active === syncedLocale) {
     return;

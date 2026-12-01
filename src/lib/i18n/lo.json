@@ -3937,7 +3937,8 @@
       "filter_all_files": "ໄຟລ໌ທັງໝົດ",
       "set_file_failed": "ຕັ້ງໄຟລ໌ບໍ່ສຳເລັດ: {{msg}}",
       "open_folder_failed": "ເປີດໂຟລເດີບໍ່ສຳເລັດ: {{msg}}",
-      "system_font_suffix": "ລະບົບ"
+      "system_font_suffix": "ລະບົບ",
+      "source_bundled_apk": "ລວມຢູ່ໃນ APK"
     },
     "typography": {
       "section_title": "ຕົວອັກສອນ",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "ຕັ້ງຄ່າການຕິດຕາມຊ່ອງອັດຕະໂນມັດ, ຟີດ RSS ແລະ ກົດລະບຽບການດາວໂຫຼດ",
     "hero_desc_ai": "ເຊື່ອມຕໍ່ AI ທ້ອງຖິ່ນ ຫຼື ຄລາວ ສຳລັບການຕັ້ງຊື່ໄຟລ໌ ແລະ ສະຫຼຸບອັດສະລິຍະ",
     "hero_desc_plugins": "ກວດສອບສະຖານະ yt-dlp, ffmpeg, ການອັບເດດ ແລະ ປລັກອິນເສີມ",
-    "hero_desc_advanced": "ການເລັ່ງຮາດແວ, ການວິນິດໄສດີບັກ ແລະ ການຣີເຊັດແອັບ"
+    "hero_desc_advanced": "ການເລັ່ງຮາດແວ, ການວິນິດໄສດີບັກ ແລະ ການຣີເຊັດແອັບ",
+    "all_categories": "ການຕັ້ງຄ່າທັງໝົດ"
   },
   "librebox": {
     "placeholder": "ວາງ URL, ລິ້ງ magnet, .torrent ຫຼື ຄົ້ນຫາ",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "ວິດີໂອນີ້ເປັນສ່ວນໜຶ່ງຂອງມິກອັດຕະໂນມັດ. ທ່ານຕ້ອງການດາວໂຫຼດຫຍັງ?",
     "video_or_list_video": "ສະເພາະວິດີໂອນີ້",
     "video_or_list_list": "ລາຍການທັງໝົດ",
-    "video_or_list_mix_list": "ມິກ"
+    "video_or_list_mix_list": "ມິກ",
+    "placeholder_mobile": "ວາງລິ້ງ ຫຼື magnet..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "ໂຫຼດປລັກອິນບໍ່ສຳເລັດ",
     "plugin_load_failed_hint": "LibreGet ບໍ່ສາມາດໂຫຼດປລັກອິນນີ້ໄດ້. ລອງຕິດຕັ້ງຄືນຈາກຕະຫຼາດ.",
     "plugin_load_error_details": "ລາຍລະອຽດ: {{error}}",
-    "reinstall": "ຕິດຕັ້ງຄືນ"
+    "reinstall": "ຕິດຕັ້ງຄືນ",
+    "installed_hint_mobile": "ປລັກອິນທີ່ຕິດຕັ້ງແລ້ວຈະສະແດງໃນ ເພີ່ມເຕີມ. ປິດສະວິດເພື່ອເຊື່ອງໂດຍບໍ່ຖອນການຕິດຕັ້ງ.",
+    "section_in_quick_menu": "ປັກໝຸດໃນ ເພີ່ມເຕີມ",
+    "status_in_quick_menu": "ໃນ ເພີ່ມເຕີມ",
+    "show_in_quick_menu": "ສະແດງໃນເມນູດ່ວນ"
   },
   "services": {
     "title": "ຮອງຮັບ YouTube, Instagram ແລະ 1000+ ເວັບໄຊ",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "ທົດສອບການເຊື່ອມຕໍ່",
     "testing_cookies": "ກຳລັງທົດສອບ...",
     "cookies_bridge_hint": "ລະບົບຈະອ່ານຄຸກກີ້ເຊດຊັນຈາກບຣາວເຊີຂອງທ່ານໂດຍອັດຕະໂນມັດ."
+  },
+  "mobile": {
+    "desktop_only_title": "ສຳລັບເດັສທັອບເທົ່ານັ້ນໃນຕອນນີ້",
+    "desktop_only_desc": "ຄຸນສົມບັດນີ້ອາໄສເຄື່ອງມືເດັສທັອບທີ່ຍັງບໍ່ທັນຮອງຮັບໃນ Android."
   }
 }

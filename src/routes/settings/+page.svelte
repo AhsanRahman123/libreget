@@ -7,12 +7,15 @@
   import { t, locale, loadTranslations } from "$lib/i18n";
   import { syncTrayLabels } from "$lib/tray-labels";
   import { getSettings, updateSettings, resetSettings } from "$lib/stores/settings-store.svelte";
+  import { getCapabilities } from "$lib/stores/capabilities.svelte";
   import { getUpdateInfo, getIsUpdating, performUpdate } from "$lib/stores/update-store.svelte";
   import { getUpdateErrorMessage } from "$lib/updater";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { refreshYtdlpStatus } from "$lib/stores/dependency-store.svelte";
   import { isDebugEnabled, setDebugEnabled, setDebugPanelOpen } from "$lib/stores/debug-store.svelte";
   import ContextHint from "$components/hints/ContextHint.svelte";
+  import SettingsDrillBack from "$components/settings/SettingsDrillBack.svelte";
+  import { setToolbar } from "$lib/stores/toolbar-store.svelte";
   import SettingsPlugins from "$components/settings/SettingsPlugins.svelte";
   import SettingsAdvanced from "$components/settings/SettingsAdvanced.svelte";
   import SettingsRules from "$components/settings/SettingsRules.svelte";
@@ -37,6 +40,7 @@
   };
 
   const android = isAndroid();
+  const caps = $derived(getCapabilities());
   let settings = $derived(getSettings());
   let updateInfo = $derived(getUpdateInfo());
   let isWindows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
@@ -47,7 +51,33 @@
 
   async function loadDeps() {
     try {
-      deps = await invoke<DependencyStatus[]>("check_dependencies");
+      const baseDeps = await invoke<DependencyStatus[]>("check_dependencies");
+      if (!android) {
+        deps = baseDeps;
+        return;
+      }
+      let next = baseDeps
+        .filter((d) => d.name === "yt-dlp" || d.name === "FFmpeg")
+        .map((d) =>
+          d.name === "FFmpeg" && d.installed && d.source === "bundled"
+            ? { ...d, source: "bundled_apk" }
+            : d,
+        );
+      try {
+        const status = await invoke<{ quickjsReady?: boolean }>("android_runtime_status");
+        next = [
+          ...next,
+          {
+            name: "QuickJS",
+            installed: Boolean(status?.quickjsReady),
+            version: status?.quickjsReady ? "ES2023" : null,
+            source: status?.quickjsReady ? "bundled_apk" : "missing",
+            path: null,
+            outdated: false,
+          },
+        ];
+      } catch {}
+      deps = next;
     } catch {}
   }
 
@@ -210,10 +240,27 @@
     },
   ];
 
+  function isCategoryAvailable(cat: SettingsCategory): boolean {
+    if (cat === "channels") return caps.channels;
+    if (cat === "ai") return caps.ai;
+    return true;
+  }
+
+  let visibleNavGroups = $derived(
+    SETTINGS_NAV_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter(([cat]) => isCategoryAvailable(cat)),
+    })).filter((group) => group.items.length > 0),
+  );
+
   let activeCategory = $state<SettingsCategory>("downloads");
+  let androidSubpageOpen = $state(false);
   let visitedCategories = $state<Partial<Record<SettingsCategory, boolean>>>({ downloads: true });
 
   $effect(() => {
+    if (!isCategoryAvailable(activeCategory)) {
+      activeCategory = "downloads";
+    }
     visitedCategories[activeCategory] = true;
   });
 
@@ -223,8 +270,9 @@
     tabApplied = true;
     const tab = new URLSearchParams(window.location.search).get("tab");
     const valid = ["downloads", "appearance", "typography", "network", "cookies", "channels", "ai", "plugins", "advanced"];
-    if (tab && valid.includes(tab)) {
+    if (tab && valid.includes(tab) && isCategoryAvailable(tab as SettingsCategory)) {
       activeCategory = tab as SettingsCategory;
+      if (android) androidSubpageOpen = true;
     }
   });
 
@@ -232,6 +280,27 @@
   let normalizedQuery = $derived(searchQuery.trim().toLowerCase());
   let isSearching = $derived(normalizedQuery.length > 0);
   let categoryMatchCounts = $state<Partial<Record<SettingsCategory, number>>>({});
+
+  $effect(() => {
+    if (!android) return;
+    if (isSearching) {
+      return setToolbar({
+        backLabel: $t("common.clear") as string,
+        onBack: () => {
+          searchQuery = "";
+        },
+      });
+    }
+    if (androidSubpageOpen) {
+      return setToolbar({
+        backLabel: $t("settings.all_categories") as string,
+        onBack: () => {
+          androidSubpageOpen = false;
+        },
+      });
+    }
+    return setToolbar({});
+  });
 
   const PANEL_MATCH_SELECTORS =
     ".setting-row, .preset-card, .settings-section-head, .section-title, .deps-table-row";
@@ -606,64 +675,130 @@
     {/if}
 
     <div class="settings-mac-body">
-      <aside class="settings-mac-sidebar">
-        <div class="settings-search-row">
-          <input
-            type="search"
-            class="settings-search"
-            placeholder={$t('settings.search_placeholder')}
-            value={searchQuery}
-            oninput={(e) => searchQuery = (e.target as HTMLInputElement).value}
-            spellcheck="false"
-            aria-label={$t('settings.search_placeholder')}
-          />
-        </div>
-        <div class="settings-mac-nav-groups">
-          {#each SETTINGS_NAV_GROUPS as group (group.labelKey)}
-            {#if groupHasSearchMatch(group)}
-              <div class="settings-mac-nav-group">
-                <div class="mac-nav-section-header">{$t(group.labelKey)}</div>
+      {#if android && !androidSubpageOpen && !isSearching}
+        <div class="settings-android-root">
+          <div class="settings-search-row">
+            <input
+              type="search"
+              class="settings-search"
+              placeholder={$t('settings.search_placeholder')}
+              value={searchQuery}
+              oninput={(e) => searchQuery = (e.target as HTMLInputElement).value}
+              spellcheck="false"
+              aria-label={$t('settings.search_placeholder')}
+            />
+          </div>
+
+          {#each visibleNavGroups as group (group.labelKey)}
+            <section class="settings-android-group">
+              <h2 class="settings-android-group-title">{$t(group.labelKey)}</h2>
+              <div class="settings-drill-list">
                 {#each group.items as [cat, key] (cat)}
-                  {#if !isSearching || (categoryMatchCounts[cat] ?? 0) > 0}
-                    <button
-                      class="settings-mac-cat"
-                      class:active={!isSearching && activeCategory === cat}
-                      class:search-match={isSearching && (categoryMatchCounts[cat] ?? 0) > 0}
-                      onclick={() => { activeCategory = cat; searchQuery = ""; }}
-                    >
-                      <span class="settings-mac-cat-icon" aria-hidden="true">
-                        <img
-                          src={SETTINGS_CATEGORY_ICONS[cat]}
-                          alt=""
-                          width="24"
-                          height="24"
-                          class="settings-cat-icon-img"
-                          draggable="false"
-                        />
-                      </span>
-                      <span class="settings-mac-cat-label">{$t(key)}</span>
-                      {#if isSearching && (categoryMatchCounts[cat] ?? 0) > 0}
-                        <span class="settings-cat-match-count">{categoryMatchCounts[cat]}</span>
-                      {/if}
-                    </button>
-                  {/if}
+                  {@const hero = SETTINGS_CATEGORY_HERO[cat]}
+                  <button
+                    type="button"
+                    class="settings-drill-item"
+                    onclick={() => {
+                      activeCategory = cat;
+                      androidSubpageOpen = true;
+                    }}
+                  >
+                    <span class="settings-android-row-icon" aria-hidden="true">
+                      <img src={SETTINGS_CATEGORY_ICONS[cat]} alt="" width="22" height="22" draggable="false" />
+                    </span>
+                    <span class="settings-drill-item-text">
+                      <span class="settings-drill-item-title">{$t(key)}</span>
+                      <span class="settings-drill-item-hint">{$t(hero.descKey)}</span>
+                    </span>
+                    <span class="settings-drill-item-chevron" aria-hidden="true">›</span>
+                  </button>
                 {/each}
               </div>
-            {/if}
+            </section>
           {/each}
         </div>
-      </aside>
+      {:else}
+        {#if !android}
+          <aside class="settings-mac-sidebar">
+            <div class="settings-search-row">
+              <input
+                type="search"
+                class="settings-search"
+                placeholder={$t('settings.search_placeholder')}
+                value={searchQuery}
+                oninput={(e) => searchQuery = (e.target as HTMLInputElement).value}
+                spellcheck="false"
+                aria-label={$t('settings.search_placeholder')}
+              />
+            </div>
+            <div class="settings-mac-nav-groups">
+              {#each visibleNavGroups as group (group.labelKey)}
+                {#if groupHasSearchMatch(group)}
+                  <div class="settings-mac-nav-group">
+                    <div class="mac-nav-section-header">{$t(group.labelKey)}</div>
+                    {#each group.items as [cat, key] (cat)}
+                      {#if !isSearching || (categoryMatchCounts[cat] ?? 0) > 0}
+                        <button
+                          class="settings-mac-cat"
+                          class:active={!isSearching && activeCategory === cat}
+                          class:search-match={isSearching && (categoryMatchCounts[cat] ?? 0) > 0}
+                          onclick={() => { activeCategory = cat; searchQuery = ""; }}
+                        >
+                          <span class="settings-mac-cat-icon" aria-hidden="true">
+                            <img
+                              src={SETTINGS_CATEGORY_ICONS[cat]}
+                              alt=""
+                              width="24"
+                              height="24"
+                              class="settings-cat-icon-img"
+                              draggable="false"
+                            />
+                          </span>
+                          <span class="settings-mac-cat-label">{$t(key)}</span>
+                          {#if isSearching && (categoryMatchCounts[cat] ?? 0) > 0}
+                            <span class="settings-cat-match-count">{categoryMatchCounts[cat]}</span>
+                          {/if}
+                        </button>
+                      {/if}
+                    {/each}
+                  </div>
+                {/if}
+              {/each}
+            </div>
+          </aside>
+        {/if}
 
       <div class="settings-mac-content settings-content">
+        {#if android && isSearching}
+          <div class="settings-search-row">
+            <input
+              type="search"
+              class="settings-search"
+              placeholder={$t('settings.search_placeholder')}
+              value={searchQuery}
+              oninput={(e) => searchQuery = (e.target as HTMLInputElement).value}
+              spellcheck="false"
+              aria-label={$t('settings.search_placeholder')}
+            />
+          </div>
+        {/if}
         {#if !isSearching}
           {@const hero = SETTINGS_CATEGORY_HERO[activeCategory]}
-          <header class="settings-hero">
-            <img src={hero.icon} alt="" class="settings-app-icon" width="56" height="56" draggable="false" />
-            <div class="settings-identity">
-              <h1>{$t(hero.titleKey)}</h1>
-              <p class="settings-subtitle">{$t(hero.descKey)}</p>
-            </div>
-          </header>
+          {#if android}
+            <SettingsDrillBack
+              title={$t(hero.titleKey)}
+              hint={$t(hero.descKey)}
+              onBack={() => { androidSubpageOpen = false; }}
+            />
+          {:else}
+            <header class="settings-hero">
+              <img src={hero.icon} alt="" class="settings-app-icon" width="56" height="56" draggable="false" />
+              <div class="settings-identity">
+                <h1>{$t(hero.titleKey)}</h1>
+                <p class="settings-subtitle">{$t(hero.descKey)}</p>
+              </div>
+            </header>
+          {/if}
         {/if}
 
     {#if isSearching || visitedCategories.appearance}
@@ -687,7 +822,7 @@
     {#if isSearching || visitedCategories.plugins}
       <div class="settings-panel" class:is-hidden={!isSearching && activeCategory !== "plugins"} data-settings-cat="plugins">
         <SettingsPlugins
-          deps={android ? deps.filter((d) => d.name === "yt-dlp" || d.name === "FFmpeg") : deps}
+          {deps}
           {installingDep}
           onInstallDep={handleInstallDep}
           onRefresh={loadDeps}
@@ -697,7 +832,7 @@
 
     {#if isSearching || visitedCategories.network}
       <div class="settings-panel" class:is-hidden={!isSearching && activeCategory !== "network"} data-settings-cat="network">
-        {#if !android}
+        {#if caps.browserExtension}
           <SettingsBrowserExtension />
         {/if}
         <SettingsNetwork />
@@ -710,13 +845,13 @@
       </div>
     {/if}
 
-    {#if isSearching || visitedCategories.channels}
+    {#if caps.channels && (isSearching || visitedCategories.channels)}
       <div class="settings-panel" class:is-hidden={!isSearching && activeCategory !== "channels"} data-settings-cat="channels">
         <SettingsChannels />
       </div>
     {/if}
 
-    {#if isSearching || visitedCategories.ai}
+    {#if caps.ai && (isSearching || visitedCategories.ai)}
       <div class="settings-panel" class:is-hidden={!isSearching && activeCategory !== "ai"} data-settings-cat="ai">
         <SettingsAI />
       </div>
@@ -730,6 +865,7 @@
       </div>
     {/if}
       </div>
+      {/if}
     </div>
   </div>
 {:else}

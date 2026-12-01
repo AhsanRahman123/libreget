@@ -3937,7 +3937,8 @@
       "filter_all_files": "Все файлы",
       "set_file_failed": "Не удалось установить файл: {{msg}}",
       "open_folder_failed": "Не удалось открыть папку: {{msg}}",
-      "system_font_suffix": "системный"
+      "system_font_suffix": "системный",
+      "source_bundled_apk": "В составе APK"
     },
     "typography": {
       "section_title": "Типографика",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "Автоматическая подписка на каналы, RSS-ленты и правила автозагрузки",
     "hero_desc_ai": "Подключение локальных или облачных ИИ-провайдеров для умных названий и саммари",
     "hero_desc_plugins": "Проверка статуса yt-dlp и ffmpeg, обновлений и встроенных плагинов",
-    "hero_desc_advanced": "Аппаратное ускорение, диагностика отладки и сброс настроек"
+    "hero_desc_advanced": "Аппаратное ускорение, диагностика отладки и сброс настроек",
+    "all_categories": "Все настройки"
   },
   "librebox": {
     "placeholder": "Вставьте URL, magnet-ссылку, .torrent или поисковый запрос",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "Это видео входит в автоматический микс. Что скачать?",
     "video_or_list_video": "Только это видео",
     "video_or_list_list": "Весь список",
-    "video_or_list_mix_list": "Микс"
+    "video_or_list_mix_list": "Микс",
+    "placeholder_mobile": "Вставьте ссылку или magnet..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "Не удалось загрузить плагин",
     "plugin_load_failed_hint": "LibreGet не смог загрузить этот плагин. Попробуйте переустановить его из Маркетплейса.",
     "plugin_load_error_details": "Подробности: {{error}}",
-    "reinstall": "Переустановить"
+    "reinstall": "Переустановить",
+    "installed_hint_mobile": "Установленные плагины отображаются в меню «Ещё». Отключите плагин, чтобы скрыть его без удаления.",
+    "section_in_quick_menu": "В меню «Ещё»",
+    "status_in_quick_menu": "В меню «Ещё»",
+    "show_in_quick_menu": "Показывать в быстром меню"
   },
   "services": {
     "title": "Поддерживаются YouTube, Instagram и более 1000 сайтов",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "Проверить cookie-мост",
     "testing_cookies": "Проверка...",
     "cookies_bridge_hint": "Cookie-мост без расширений автоматически читает сессионные cookies из браузера для историй и актуального."
+  },
+  "mobile": {
+    "desktop_only_title": "Пока только для ПК",
+    "desktop_only_desc": "Эта функция использует инструменты для ПК, которые пока недоступны на Android."
   }
 }

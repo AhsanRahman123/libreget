@@ -3937,7 +3937,8 @@
       "filter_all_files": "Όλα τα αρχεία",
       "set_file_failed": "Αποτυχία ορισμού αρχείου: {{msg}}",
       "open_folder_failed": "Αποτυχία ανοίγματος φακέλου: {{msg}}",
-      "system_font_suffix": "σύστημα"
+      "system_font_suffix": "σύστημα",
+      "source_bundled_apk": "Ενσωματωμένο στο APK"
     },
     "typography": {
       "section_title": "Τυπογραφία",
@@ -4267,7 +4268,8 @@
     "hero_desc_channels": "Ρύθμιση αυτόματων συνδρομών καναλιών, ροών RSS και κανόνων λήψης",
     "hero_desc_ai": "Σύνδεση τοπικών ή cloud παρόχων AI για έξυπνη ονοματοδοσία και περιλήψεις",
     "hero_desc_plugins": "Έλεγχος κατάστασης των yt-dlp και ffmpeg, ενημερώσεων και επεκτάσεων",
-    "hero_desc_advanced": "Επιτάχυνση υλικού, διαγνωστικά αποσφαλμάτωσης και επαναφορά εφαρμογής"
+    "hero_desc_advanced": "Επιτάχυνση υλικού, διαγνωστικά αποσφαλμάτωσης και επαναφορά εφαρμογής",
+    "all_categories": "Όλες οι ρυθμίσεις"
   },
   "librebox": {
     "placeholder": "Επικόλληση διεύθυνσης URL ή αναζήτηση",
@@ -4399,7 +4401,8 @@
     "video_or_list_mix": "Αυτό το βίντεο ανήκει σε αυτόματο μείγμα. Τι θέλετε να κατεβάσετε;",
     "video_or_list_video": "Μόνο αυτό το βίντεο",
     "video_or_list_list": "Ολόκληρη τη λίστα",
-    "video_or_list_mix_list": "Το μείγμα"
+    "video_or_list_mix_list": "Το μείγμα",
+    "placeholder_mobile": "Επικόλληση συνδέσμου ή magnet..."
   },
   "about": {
     "tab": {
@@ -4506,7 +4509,11 @@
     "plugin_load_failed_title": "Αποτυχια φορτωσης plugin",
     "plugin_load_failed_hint": "Το LibreGet δεν μπορεσε να φορτωσει αυτο το plugin. Δοκιμαστε να το επανεγκαταστησετε απο το Marketplace.",
     "plugin_load_error_details": "Λεπτομερειες: {{error}}",
-    "reinstall": "Επανεγκατασταση"
+    "reinstall": "Επανεγκατασταση",
+    "installed_hint_mobile": "Τα εγκατεστημένα πρόσθετα εμφανίζονται στο «Περισσότερα». Απενεργοποιήστε ένα για να το κρύψετε.",
+    "section_in_quick_menu": "Καρφιτσωμένα στο «Περισσότερα»",
+    "status_in_quick_menu": "Στο «Περισσότερα»",
+    "show_in_quick_menu": "Εμφάνιση στο γρήγορο μενού"
   },
   "services": {
     "title": "Υποστηριζει YouTube, Instagram και 1000+ ιστοτοπους",
@@ -5451,5 +5458,9 @@
     "test_extract_cookies": "Δοκιμή Γέφυρας",
     "testing_cookies": "Δοκιμή...",
     "cookies_bridge_hint": "Αυτόματη ανάγνωση cookies σύνδεσης από το πρόγραμμα περιήγησης χωρίς επεκτάσεις."
+  },
+  "mobile": {
+    "desktop_only_title": "Μόνο για υπολογιστή προς το παρόν",
+    "desktop_only_desc": "Αυτή η λειτουργία βασίζεται σε εργαλεία υπολογιστή που δεν είναι ακόμη διαθέσιμα στο Android."
   }
 }

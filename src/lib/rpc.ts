@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCapabilities } from "$lib/stores/capabilities.svelte";
 import { getDownloadStats } from "$lib/stores/download-stats.svelte";
 
 export type RpcSource = "focus" | "music" | "video" | "course" | "reading";
@@ -14,6 +15,7 @@ export type RpcSetSourceArgs = {
 };
 
 export async function rpcSetSource(args: RpcSetSourceArgs): Promise<void> {
+  if (!getCapabilities().rpc) return;
   try {
     await invoke("rpc_set_source", {
       source: args.source,
@@ -28,12 +30,14 @@ export async function rpcSetSource(args: RpcSetSourceArgs): Promise<void> {
 }
 
 export async function rpcClearSource(source: RpcSource): Promise<void> {
+  if (!getCapabilities().rpc) return;
   try {
     await invoke("rpc_clear_source", { source });
   } catch {}
 }
 
 export async function rpcSyncIdleStats(): Promise<void> {
+  if (!getCapabilities().rpc) return;
   const stats = getDownloadStats();
   try {
     await invoke("rpc_set_idle_stats", {
@@ -44,5 +48,8 @@ export async function rpcSyncIdleStats(): Promise<void> {
 }
 
 export async function rpcTestConnection(): Promise<{ ok: boolean; reason?: string }> {
+  if (!getCapabilities().rpc) {
+    return { ok: false, reason: "unsupported" };
+  }
   return await invoke("rpc_test_connection");
 }

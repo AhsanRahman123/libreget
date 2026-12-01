@@ -2,6 +2,7 @@
   import { page } from "$app/state";
   import { t } from "$lib/i18n";
   import { currentOs } from "$lib/platform";
+  import { isToolReady } from "$lib/stores/capabilities.svelte";
   import ToolIcon from "$components/tools/ToolIcon.svelte";
   import ToolsPanel, { type ToolSection } from "$components/downloads/ToolsPanel.svelte";
   import SpicetifyTool from "$components/tools/spotify/SpicetifyTool.svelte";
@@ -355,22 +356,28 @@
       </div>
     </header>
 
-    {#if !runsHere}
+    {#if !isToolReady(tool.id)}
+      <div class="tool-notice" role="status">
+        {$t("mobile.desktop_only_desc")}
+      </div>
+    {:else if !runsHere}
       <div class="tool-notice" role="status">
         {$t("tools.hub.not_on_this_os", { os: OS_NAME[os] })}
       </div>
     {/if}
 
-    {#if section}
-      <ToolsPanel only={[section]} />
-    {:else if Runner}
-      <Runner {...(RUNNER_PROPS[tool.id] ?? RUNNER_PROPS[tool.runner ?? ""] ?? {})} />
-    {:else if tool.status === "soon"}
-      <div class="tools-empty tool-soon">
-        <img class="empty-state-art" src="/emoji/hourglass_not_done.png" alt="" width="96" height="96" />
-        <h2>{$t("tools.hub.soon_title")}</h2>
-        <p>{$t("tools.hub.soon_desc")}</p>
-      </div>
+    {#if isToolReady(tool.id)}
+      {#if section}
+        <ToolsPanel only={[section]} />
+      {:else if Runner}
+        <Runner {...(RUNNER_PROPS[tool.id] ?? RUNNER_PROPS[tool.runner ?? ""] ?? {})} />
+      {:else if tool.status === "soon"}
+        <div class="tools-empty tool-soon">
+          <img class="empty-state-art" src="/emoji/hourglass_not_done.png" alt="" width="96" height="96" />
+          <h2>{$t("tools.hub.soon_title")}</h2>
+          <p>{$t("tools.hub.soon_desc")}</p>
+        </div>
+      {/if}
     {/if}
   {/if}
 </section>

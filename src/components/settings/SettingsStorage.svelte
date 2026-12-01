@@ -3,6 +3,7 @@
   import { pickFile, pickFiles } from "$lib/platform-picker";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { getCapabilities, loadCapabilities } from "$lib/stores/capabilities.svelte";
 
   type StoreStats = {
     objects: number;
@@ -32,6 +33,7 @@
   };
 
   let stats = $state<StoreStats | null>(null);
+  const caps = $derived(getCapabilities());
   let portable = $state<PortableInfo | null>(null);
   let running = $state(false);
   let probing = $state(false);
@@ -58,6 +60,11 @@
   );
 
   async function loadStats() {
+    const c = await loadCapabilities();
+    if (!c.dedupe) {
+      stats = null;
+      return;
+    }
     try {
       stats = await invoke<StoreStats>("content_store_stats");
     } catch {
@@ -66,6 +73,11 @@
   }
 
   async function loadPortable() {
+    const c = await loadCapabilities();
+    if (c.isMobile) {
+      portable = null;
+      return;
+    }
     try {
       portable = await invoke<PortableInfo>("get_portable_info");
     } catch {
@@ -172,6 +184,7 @@
   {/if}
 
   <div class="card">
+    {#if caps.dedupe}
     <div class="setting-row">
       <div class="setting-col">
         <span class="setting-label">{$t("settings.storage.dedupe_label")}</span>
@@ -196,6 +209,7 @@
     </div>
 
     <div class="divider"></div>
+    {/if}
 
     <div class="setting-row">
       <div class="setting-col">

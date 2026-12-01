@@ -2440,4 +2440,35 @@
       padding: 0 6px;
     }
   }
+
+  :global([data-platform="android"]) .login-card {
+    padding: var(--space-4);
+    gap: var(--space-3);
+  }
+
+  :global([data-platform="android"]) .login-card h2 {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  :global([data-platform="android"]) .qr-placeholder {
+    min-height: 120px;
+  }
+
+  :global([data-platform="android"]) .qr-instruction,
+  :global([data-platform="android"]) .separator-text,
+  :global([data-platform="android"]) .field-label,
+  :global([data-platform="android"]) .field-hint,
+  :global([data-platform="android"]) .spinner-text {
+    color: var(--text-muted);
+    opacity: 1;
+  }
+
+  :global([data-platform="android"]) .error-msg {
+    color: var(--text);
+    background: color-mix(in srgb, var(--danger) 18%, transparent);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+  }
 </style>

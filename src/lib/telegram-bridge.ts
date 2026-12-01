@@ -1417,16 +1417,6 @@ export async function telegramUploadFile(args: TelegramUploadArgs): Promise<{ su
       customThumbnailPath: args.customThumbnailPath ?? null,
       caption: args.caption ?? null,
       sendAs,
-    }).catch(async () => {
-      return invoke<{ success: boolean; messageId?: number }>("telegram_bot_upload_file", {
-        botToken: args.botToken,
-        chatId: String(args.destChatId),
-        filePath: args.filePath,
-        customFileName: args.customFileName ?? null,
-        customThumbnailPath: args.customThumbnailPath ?? null,
-        caption: args.caption ?? null,
-        sendAs,
-      });
     });
   }
   return pluginInvoke<{ success: boolean; messageId?: number }>("telegram", "telegram_user_upload_file", {
@@ -1436,14 +1426,5 @@ export async function telegramUploadFile(args: TelegramUploadArgs): Promise<{ su
     customThumbnailPath: args.customThumbnailPath ?? null,
     caption: args.caption ?? null,
     sendAs,
-  }).catch(async () => {
-    return invoke<{ success: boolean; messageId?: number }>("telegram_user_upload_file", {
-      chatId: args.destChatId,
-      filePath: args.filePath,
-      customFileName: args.customFileName ?? null,
-      customThumbnailPath: args.customThumbnailPath ?? null,
-      caption: args.caption ?? null,
-      sendAs,
-    });
   });
 }

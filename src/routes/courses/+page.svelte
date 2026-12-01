@@ -218,6 +218,7 @@
     class="search-input"
     type="text"
     placeholder={$t("courses.search_placeholder")}
+    aria-label={$t("courses.search_placeholder")}
     bind:value={searchQuery}
   />
 
@@ -227,6 +228,7 @@
         class="platform-card"
         role="button"
         tabindex={0}
+        title={platform.name}
         onclick={() => handleCardClick(platform)}
         onkeydown={(e) => handleKeyDown(e, platform)}
       >
@@ -440,6 +442,19 @@
   .guard-link { padding: 10px 24px; font-size: 14px; font-weight: 500; background: var(--cta); color: var(--on-cta); border-radius: var(--border-radius); text-decoration: none; }
   .guard-detail { font-size: 12px; color: var(--tertiary); max-width: 480px; margin-top: calc(var(--padding) * 0.5); }
   .guard-detail code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; word-break: break-word; background: var(--surface); padding: 2px 6px; border-radius: 4px; }
+
+  :global([data-platform="android"]) h1 {
+    font-size: var(--text-xl);
+  }
+
+  :global([data-platform="android"]) .search-input {
+    font-size: var(--text-md);
+  }
+
+  :global([data-platform="android"]) .card-status {
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+  }
   .spinner { width: 24px; height: 24px; border: 2px solid var(--input-border); border-top-color: var(--secondary); border-radius: 50%; animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 </style>

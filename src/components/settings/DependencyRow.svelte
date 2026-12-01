@@ -231,6 +231,8 @@
         <span class="deps-source deps-source-flatpak">Flatpak</span>
       {:else if source === "bundled"}
         <span class="deps-source deps-source-bundled">Bundled</span>
+      {:else if source === "bundled_apk"}
+        <span class="deps-source deps-source-bundled">{$t("settings.dependencies.source_bundled_apk")}</span>
       {/if}
     </div>
   </td>

@@ -35,6 +35,7 @@
   import ToolsPanel from "$components/downloads/ToolsPanel.svelte";
   import VideoOpsOverlay from "$components/downloads/VideoOpsOverlay.svelte";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
+  import { getCapabilities } from "$lib/stores/capabilities.svelte";
   import { locale as i18nLocale } from "$lib/i18n";
   import { get } from "svelte/store";
   import timeAgo from "$lib/time-ago";
@@ -368,8 +369,10 @@
   }
 
   let reencodePath = $state<string | null>(null);
+  const caps = $derived(getCapabilities());
 
   function openReencode(path: string) {
+    if (!caps.reencode) return;
     reencodePath = path;
   }
 
@@ -755,7 +758,7 @@
                       </svg>
                     </button>
                   {/if}
-                  {#if entry.success && entry.file_path && entry.kind === "video"}
+                  {#if caps.reencode && entry.success && entry.file_path && entry.kind === "video"}
                     <button
                       class="action-icon-btn"
                       onclick={() => openReencode(entry.file_path!)}
@@ -820,7 +823,9 @@
   </div>
 {/if}
 
-<ReencodeDialog bind:inputPath={reencodePath} />
+{#if caps.reencode}
+  <ReencodeDialog bind:inputPath={reencodePath} />
+{/if}
 
 <FailedLeftoversDialog
   bind:open={leftoversOpen}
@@ -830,7 +835,7 @@
   }}
 />
 
-{#if vopPath}
+{#if vopPath && caps.videoOps}
   <VideoOpsOverlay filePath={vopPath} onClose={() => (vopPath = null)} />
 {/if}
 
@@ -956,7 +961,7 @@
                   <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
                 </svg>
               </button>
-              {#if item.queueKind === "video"}
+              {#if caps.reencode && item.queueKind === "video"}
                 <button
                   class="action-icon-btn"
                   onclick={() => openReencode(item.filePath!)}
@@ -1001,7 +1006,7 @@
                   </svg>
                 </button>
               {/if}
-              {#if item.filePath && item.queueKind === "video"}
+              {#if caps.videoOps && item.filePath && item.queueKind === "video"}
                 <button
                   class="action-icon-btn"
                   onclick={() => (vopPath = item.filePath!)}
@@ -2046,5 +2051,24 @@
     .item-row :global(.poster) { width: 84px; }
     .item-body :global(.phase-rail) { display: none; }
     .meta-author { max-width: 120px; }
+  }
+
+  :global([data-platform="android"]) .history-link {
+    min-height: 44px;
+    height: auto;
+  }
+
+  :global([data-platform="android"]) .downloads-mac-empty {
+    flex: initial;
+    min-height: 0;
+    padding: var(--space-3);
+    gap: var(--space-2);
+  }
+
+  @media (max-height: 460px) {
+    :global([data-platform="android"]) .downloads-mac-empty :global(.empty-state-art) {
+      width: 40px;
+      height: 40px;
+    }
   }
 </style>

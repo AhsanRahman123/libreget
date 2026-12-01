@@ -35,6 +35,7 @@
   import { getDownloads, formatBytes } from "$lib/stores/download-store.svelte";
   import { getDownloadStats } from "$lib/stores/download-stats.svelte";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
+  import { getCapabilities } from "$lib/stores/capabilities.svelte";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { onClipboardUrl } from "$lib/stores/clipboard-monitor";
   import { getMediaPreview, clearMediaPreview } from "$lib/stores/media-preview-store.svelte";
@@ -450,6 +451,10 @@
     }
 
     if (trimmed.length >= 2) {
+      if (!getCapabilities().searchVideos) {
+        libreState = { kind: "idle" };
+        return;
+      }
       libreState = { kind: "searching" };
       debounceTimer = setTimeout(() => {
         performSearch(trimmed);
@@ -617,6 +622,10 @@
   }
 
   async function performSearch(query: string) {
+    if (!getCapabilities().searchVideos) {
+      libreState = { kind: "idle" };
+      return;
+    }
     try {
       const results = await invoke<SearchResult[]>("search_videos", {
         query,
