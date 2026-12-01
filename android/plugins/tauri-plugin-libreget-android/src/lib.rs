@@ -285,8 +285,7 @@ impl QueueObserver for AndroidQueueObserver {
         if active_count == 0 && prev_active == 0 {
             return;
         }
-        if active_count > 0 && active_count == prev_active && now_ms.saturating_sub(last_ms) < 500
-        {
+        if active_count > 0 && active_count == prev_active && now_ms.saturating_sub(last_ms) < 500 {
             return;
         }
         LAST_FG_UPDATE_MS.store(now_ms, Ordering::Relaxed);
@@ -455,9 +454,8 @@ pub fn extract_url_from_share_text(raw: &str) -> Option<String> {
         return Some(trimmed.to_string());
     }
     for token in trimmed.split_whitespace() {
-        let candidate = token.trim_matches(|c: char| {
-            matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | ',' | ';')
-        });
+        let candidate = token
+            .trim_matches(|c: char| matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | ',' | ';'));
         if candidate.starts_with("https://")
             || candidate.starts_with("http://")
             || candidate.starts_with("libreget://")

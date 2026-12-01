@@ -51,7 +51,9 @@ impl<R: Runtime> LibreGetAndroid<R> {
         _on_stderr: Option<LineCallback>,
         _cancel: Option<tokio_util::sync::CancellationToken>,
     ) -> anyhow::Result<(bool, Option<i32>, Vec<u8>, Vec<u8>)> {
-        Err(anyhow!("Android native process bridge is only available on Android"))
+        Err(anyhow!(
+            "Android native process bridge is only available on Android"
+        ))
     }
 
     pub async fn update_foreground_service(
@@ -81,7 +83,9 @@ impl<R: Runtime> LibreGetAndroid<R> {
     }
 
     pub async fn udemy_api_get(&self, _portal_name: &str, _url: &str) -> anyhow::Result<String> {
-        Err(anyhow!("Android udemy API webview is only available on Android"))
+        Err(anyhow!(
+            "Android udemy API webview is only available on Android"
+        ))
     }
 
     pub async fn activate_share_handler<F>(&self, _on_share: F)
