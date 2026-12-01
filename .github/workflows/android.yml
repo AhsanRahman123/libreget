@@ -139,7 +139,7 @@ jobs:
           p.write_text("\n".join(lines) + "\n")
           PY
           cd android/gen/android
-          ../../../.github/gradle/run-gradle.sh ./gradlew :tauri-plugin-libreget-android:testDebugUnitTest --no-daemon
+          bash ../../../.github/gradle/run-gradle.sh ./gradlew :tauri-plugin-libreget-android:testDebugUnitTest --no-daemon
 
   android-build:
     name: Android Check & Debug APK
@@ -236,7 +236,7 @@ jobs:
 
       - name: Build Android Debug APK (arm64 split ABI)
         working-directory: android
-        run: ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --debug --split-per-abi --target aarch64
+        run: bash ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --debug --split-per-abi --target aarch64
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -274,7 +274,7 @@ jobs:
             export ANDROID_KEY_ALIAS="libreget-ci"
             export ANDROID_KEY_PASSWORD="ci-ephemeral-pass"
           fi
-          ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --split-per-abi --target aarch64
+          bash ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --split-per-abi --target aarch64
           RELEASE_APK="$(find gen/android/app/build/outputs/apk/arm64/release -maxdepth 1 -name '*.apk' | head -n 1)"
           if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
             echo "Release APK not found under gen/android/app/build/outputs/apk/arm64/release"
@@ -427,7 +427,7 @@ jobs:
           export ANDROID_KEYSTORE_PASSWORD="ci-ephemeral-pass"
           export ANDROID_KEY_ALIAS="libreget-ci"
           export ANDROID_KEY_PASSWORD="ci-ephemeral-pass"
-          ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --split-per-abi --target x86_64
+          bash ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --split-per-abi --target x86_64
           rm -f "$KEYSTORE_FILE"
 
       - name: Boot emulator & verify cold start + runtime init
