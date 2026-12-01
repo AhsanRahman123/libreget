@@ -1,3 +1,4 @@
+pub mod commands;
 pub mod parsers;
 pub mod platform;
 pub mod storage;

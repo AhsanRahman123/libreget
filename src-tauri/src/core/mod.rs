@@ -20,6 +20,7 @@ pub use libreget_core::core::redirect;
 pub use libreget_core::core::registry;
 pub use libreget_core::core::ytdlp;
 
+pub use libreget_app_core::core::binary_versions;
 pub use libreget_app_core::core::db;
 pub use libreget_app_core::core::download_log;
 pub use libreget_app_core::core::flight_recorder;
@@ -40,12 +41,12 @@ pub use libreget_app_core::core::trackers;
 pub use libreget_app_core::core::url_parser;
 pub use libreget_app_core::core::url_resolver;
 
+pub use libreget_app_core::core::torrent_stream;
+
 pub mod awake;
-pub mod binary_versions;
 pub mod cas;
 pub mod channel_poller;
 pub mod channels;
 pub mod events;
 pub mod portable;
 pub mod rpc;
-pub mod torrent_stream;

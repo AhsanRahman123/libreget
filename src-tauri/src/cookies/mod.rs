@@ -12,7 +12,7 @@
 //! * `storage`  — on-disk layout, `_meta.json` registry, transactional writes
 //! * `commands` — Tauri commands consumed by Settings → Cookies UI
 
-pub mod commands;
+pub use libreget_app_core::cookies::commands;
 pub use libreget_app_core::cookies::{
     account_path_for_consumer, ingest_batch, ingest_to_account, load_registry,
     migrate_legacy_if_needed, parsers, platform, root_domain_of, storage, touch_last_used,

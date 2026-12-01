@@ -3,29 +3,126 @@ use std::sync::Arc;
 use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
 
-use tokio_util::sync::CancellationToken;
-
-pub struct P2pSendHandle {
-    pub cancel_token: CancellationToken,
-    pub paused: Arc<std::sync::atomic::AtomicBool>,
-}
-pub type ActiveP2pSends = Arc<tokio::sync::Mutex<HashMap<String, P2pSendHandle>>>;
-
 pub use libreget_app_core::extension_storage;
+pub use libreget_app_core::external_url;
+pub use libreget_app_core::local_bridge;
 pub use libreget_app_core::plugin_host;
+pub use libreget_app_core::plugin_loader;
+pub use libreget_app_core::{ActiveP2pSends, AppState, P2pSendHandle};
 
 pub mod commands;
 pub mod cookies;
 pub mod core;
-pub mod external_url;
 pub mod hotkey;
-pub mod local_bridge;
 pub mod mcp;
 pub mod models;
 pub mod platforms;
-pub mod plugin_loader;
 pub mod storage;
 pub mod tray;
+
+struct DesktopAppHooks;
+
+#[async_trait::async_trait]
+impl libreget_app_core::providers::AppHooks for DesktopAppHooks {
+    fn show_window(&self, app: &tauri::AppHandle) {
+        tray::show_window(app);
+    }
+
+    fn on_settings_updated(
+        &self,
+        app: &tauri::AppHandle,
+        previous: &models::settings::AppSettings,
+        current: &models::settings::AppSettings,
+    ) -> Result<(), String> {
+        if previous.download.hotkey_enabled != current.download.hotkey_enabled
+            || previous.download.hotkey_binding != current.download.hotkey_binding
+            || previous.download.clip_hotkey_enabled != current.download.clip_hotkey_enabled
+            || previous.download.clip_hotkey_binding != current.download.clip_hotkey_binding
+            || previous.download.music_hotkey_enabled != current.download.music_hotkey_enabled
+            || previous.download.music_hotkey_binding != current.download.music_hotkey_binding
+        {
+            hotkey::reregister(app);
+        }
+
+        if previous.start_with_system != current.start_with_system {
+            commands::autostart::apply_autostart(app, current.start_with_system)?;
+        }
+
+        if previous.rpc.enabled != current.rpc.enabled
+            || previous.rpc.app_id != current.rpc.app_id
+            || previous.rpc.large_image_key != current.rpc.large_image_key
+        {
+            let new_rpc = current.rpc.clone();
+            let prev_app_id = previous.rpc.app_id.clone();
+            tauri::async_runtime::spawn(async move {
+                core::rpc::handle_settings_changed(new_rpc, prev_app_id).await;
+            });
+        }
+
+        Ok(())
+    }
+
+    fn on_settings_reset(&self, app: &tauri::AppHandle, defaults: &models::settings::AppSettings) {
+        hotkey::reregister(app);
+        let _ = commands::autostart::apply_autostart(app, defaults.start_with_system);
+    }
+
+    fn cancel_fallback_download(&self, download_id: u64) -> bool {
+        commands::nami::dispatcher::cancel_running_download(&download_id.to_string()).is_ok()
+    }
+
+    fn mcp_enabled(&self) -> bool {
+        mcp::enabled()
+    }
+
+    async fn mcp_handle_body(
+        &self,
+        app: &tauri::AppHandle,
+        body: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        mcp::handle_body(app, body).await
+    }
+
+    async fn bilibili_webview_auth(
+        &self,
+        app: &tauri::AppHandle,
+    ) -> Result<Vec<(String, String)>, String> {
+        use commands::auth_webview::{open_auth_webview, AuthWebviewRequest};
+
+        let request = AuthWebviewRequest {
+            url: "https://passport.bilibili.com/login".to_string(),
+            title: "Sign in to Bilibili".to_string(),
+            cookie_domains: vec![
+                ".bilibili.com".to_string(),
+                "passport.bilibili.com".to_string(),
+                "www.bilibili.com".to_string(),
+            ],
+            success_url_contains: None,
+            wait_for_cookie: Some("SESSDATA".to_string()),
+            initialization_script: None,
+            width: Some(480.0),
+            height: Some(720.0),
+        };
+
+        let result = open_auth_webview(app.clone(), request)
+            .await
+            .map_err(|e| format!("errors.bilibili.network_failed: {}", e))?;
+
+        let cookies = result
+            .cookies
+            .into_iter()
+            .filter(|c| {
+                matches!(
+                    c.name.as_str(),
+                    "SESSDATA" | "bili_jct" | "DedeUserID" | "DedeUserID__ckMd5" | "sid"
+                )
+            })
+            .map(|c| (c.name, c.value))
+            .collect();
+
+        Ok(cookies)
+    }
+}
 
 struct DesktopQueueObserver;
 
@@ -59,34 +156,6 @@ impl core::queue::QueueObserver for DesktopQueueObserver {
         }
     }
 }
-
-pub struct AppState {
-    pub active_downloads: Arc<tokio::sync::Mutex<HashMap<u64, CancellationToken>>>,
-    pub active_generic_downloads:
-        Arc<tokio::sync::Mutex<HashMap<u64, (String, CancellationToken)>>>,
-    pub registry: core::registry::PlatformRegistry,
-    pub download_queue: Arc<tokio::sync::Mutex<core::queue::DownloadQueue>>,
-    pub torrent_session: Arc<tokio::sync::Mutex<Option<Arc<librqbit::Session>>>>,
-    pub active_p2p_sends: ActiveP2pSends,
-    pub frontend_ready: Arc<tokio::sync::Mutex<bool>>,
-    pub pending_external_events: Arc<tokio::sync::Mutex<Vec<external_url::ExternalUrlEvent>>>,
-}
-
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    tracing_subscriber::fmt::init();
-
-    // Emitido antes do single-instance poder sair em silencio: ver
-    // core::portable::startup_banner.
-    tracing::info!(
-        "{}",
-        core::portable::startup_banner(
-            env!("CARGO_PKG_VERSION"),
-            std::process::id(),
-            std::env::var("LIBREGET_PORTABLE").ok().as_deref() == Some("1"),
-            core::paths::app_data_dir().as_deref(),
-        )
-    );
 
     let mut registry = core::registry::PlatformRegistry::new();
     // gallery-dl first: it claims bulk-listing URLs (profiles, subreddits)
@@ -292,6 +361,7 @@ pub fn run() {
                 settings.advanced.max_concurrent_segments as usize,
             );
             libreget_app_core::providers::install_default_core_providers();
+            libreget_app_core::providers::set_app_hooks(Arc::new(DesktopAppHooks));
             core::queue::set_queue_observer(Arc::new(DesktopQueueObserver));
             core::ytdlp::set_per_domain_cookie_fn(|url| {
                 let parsed = url::Url::parse(url).ok()?;
@@ -741,48 +811,17 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![
-            local_bridge::media_stream_url,
+        .invoke_handler(move |invoke| {
+            if libreget_app_core::commands::is_shared_command(invoke.message.command()) {
+                libreget_app_core::commands::handle_shared_invoke(invoke)
+            } else {
+                let desktop_handler = tauri::generate_handler![
             commands::auth_webview::open_auth_webview,
-            commands::bilibili_auth::bilibili_qr_generate,
-            commands::bilibili_auth::bilibili_qr_poll,
-            commands::bilibili_auth::bilibili_captcha_challenge,
-            commands::bilibili_auth::bilibili_sms_send,
-            commands::bilibili_auth::bilibili_sms_verify,
-            commands::bilibili_auth::bilibili_account_status,
-            commands::bilibili_auth::bilibili_import_watch_later,
-            commands::bilibili_auth::bilibili_import_history,
-            commands::bilibili_auth::bilibili_preview_info,
-            commands::bilibili_auth::bilibili_webview_login,
             commands::browser_extension::browser_extension_status,
             commands::browser_extension::browser_extension_export,
             commands::browser_extension::browser_extension_open_folder,
-            cookies::commands::cookies_list,
-            cookies::commands::cookies_read,
-            cookies::commands::cookies_import,
-            cookies::commands::cookies_clear,
-            cookies::commands::cookies_clear_batch,
-            cookies::commands::cookies_rename,
-            cookies::commands::cookies_accounts_for_url,
-            cookies::commands::cookies_read_as_json,
-            cookies::commands::cookies_import_file,
-            cookies::commands::cookies_export_to,
-            cookies::commands::cookies_add_account,
-            cookies::commands::cookies_set_bucket_enabled,
-            cookies::commands::cookies_health,
-            cookies::commands::cookies_test,
             commands::clip::clip_video,
             commands::reencode::reencode_video,
-            commands::diagnostics::get_hwaccel_info,
-            commands::diagnostics::diagnose_download_error,
-            commands::downloads::detect_platform,
-            commands::downloads::check_cookie_error,
-            commands::downloads::validate_output_path,
-            commands::downloads::get_media_formats,
-            commands::downloads::prefetch_media_info,
-            commands::downloads::download_from_url,
-            commands::downloads::playlist_entries,
-            commands::downloads::torrent_contents,
             commands::channels::channels_list,
             commands::channels::channel_add,
             commands::channels::channel_remove,
@@ -807,59 +846,13 @@ pub fn run() {
             commands::subtitle_ws::subtitle_save,
             commands::subtitle_ws::subtitle_translate,
             commands::subtitle_ws::subtitle_grammar_fix,
-            commands::downloads::metadata_fetch,
-            commands::downloads::thumbnails_list,
-            commands::downloads::thumbnail_save,
-            commands::downloads::subtitles_list,
-            commands::downloads::subtitles_save,
-            commands::downloads::subtitles_merge,
-            commands::downloads::comments_fetch,
-            commands::downloads::chapters_fetch,
-            commands::downloads::tools_save_text,
-            commands::downloads::livechat_fetch,
-            commands::downloads::download_with_custom_args,
-            commands::downloads::cancel_generic_download,
-            commands::yt_templates::yt_templates_list,
-            commands::yt_templates::yt_templates_save,
-            commands::yt_templates::yt_templates_delete,
-            commands::downloads::pause_download,
-            commands::downloads::resume_download,
-            commands::downloads::pause_all_downloads,
-            commands::downloads::resume_all_downloads,
-            commands::downloads::reorder_queue,
-            commands::downloads::retry_download,
-            commands::downloads::remove_download,
-            commands::downloads::failed_download_leftovers,
-            commands::downloads::update_max_concurrent,
-            commands::downloads::clear_finished_downloads,
-            commands::downloads::get_download_log,
-            commands::downloads::get_download_command,
-            commands::downloads::retry_download_with_command,
-            commands::downloads::parse_batch_file,
-            commands::downloads::get_recovery_items,
-            commands::downloads::discard_recovery,
-            commands::downloads::restore_recovery,
-            commands::downloads::get_download_history,
-            commands::downloads::clear_download_history,
-            commands::downloads::reveal_file,
-            commands::downloads::open_path_default,
             commands::host_queue::host_queue_enqueue_external,
             commands::host_queue::host_queue_report_progress,
             commands::host_queue::host_queue_report_complete,
-            commands::integration::register_external_frontend,
-            commands::settings::get_settings,
-            commands::settings::update_settings,
-            commands::settings::reset_settings,
-            commands::settings::mark_onboarding_complete,
-            commands::settings::mark_legal_acknowledged,
             commands::rpc::rpc_test_connection,
             commands::rpc::rpc_set_source,
             commands::rpc::rpc_clear_source,
             commands::rpc::rpc_set_idle_stats,
-            commands::settings::get_bridge_info,
-            commands::settings::rotate_bridge_token,
-            commands::settings::bridge_open_pairing,
-            commands::dependencies::check_dependencies,
             commands::spicetify::spicetify_status,
             commands::spicetify::spicetify_install,
             commands::spicetify::spicetify_action,
@@ -1095,48 +1088,9 @@ pub fn run() {
             commands::tools::instagram::tool_ig_schedule_list,
             commands::tools::instagram::tool_ig_schedule_add,
             commands::tools::instagram::tool_ig_schedule_remove,
-            commands::dependencies::check_ytdlp_available,
-            commands::dependencies::install_dependency,
-            commands::dependencies::dependency_archived_versions,
-            commands::diagnostics::flight_recorder_dump,
-            commands::diagnostics::flight_recorder_clear,
-            commands::diagnostics::preflight_batch,
-            commands::dependencies::rollback_dependency,
-            commands::dependencies::clear_dependency_path,
-            commands::dependencies::dependency_custom_path,
-            commands::rules::list_rules,
-            commands::rules::save_rules,
-            commands::rules::preview_rule_match,
-            commands::media_history::check_media_changed,
-            commands::media_history::record_media_snapshot,
             commands::dedupe::deduplicate_files,
             commands::dedupe::content_store_stats,
-            commands::smart_speed::compute_silence_map,
-            commands::smart_speed::silence_skip_target,
-            commands::smart_speed::forget_silence_map,
-            commands::torrent_playback::torrent_playback_readiness,
-            commands::dependencies::dependency_variants,
-            commands::dependencies::dependency_install_dir,
-            commands::dependencies::set_dependency_path,
             commands::search::search_videos,
-            commands::plugins::list_plugins,
-            commands::plugins::get_plugin_frontend_path,
-            commands::plugins::set_plugin_enabled,
-            commands::plugins::uninstall_plugin,
-            commands::plugins::get_loaded_plugin_manifests,
-            commands::plugins::plugin_command,
-            commands::plugins::fetch_marketplace_registry,
-            commands::plugins::install_plugin_from_registry,
-            commands::plugins::get_plugin_i18n,
-            commands::plugins::check_plugin_updates,
-            commands::plugins::update_plugin,
-            commands::p2p::p2p_send_file,
-            commands::p2p::p2p_cancel_send,
-            commands::p2p::p2p_pause_send,
-            commands::p2p::p2p_resume_send,
-            commands::app_lifecycle::force_exit_app,
-            commands::app_lifecycle::get_debug_info,
-            commands::app_lifecycle::get_portable_info,
             commands::tools::twitch::tool_tw_emotes,
             commands::tools::twitch::tool_tw_chat_replay,
             commands::tools::music::tool_music_playlist,
@@ -1179,7 +1133,10 @@ pub fn run() {
             commands::nami::nami_pull_all_creators,
             commands::nami::nami_detect_browsers,
             commands::nami::nami_extract_browser_cookies,
-        ])
+                ];
+                desktop_handler(invoke)
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {

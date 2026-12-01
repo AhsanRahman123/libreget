@@ -1,3 +1,4 @@
+pub mod binary_versions;
 pub mod db;
 pub mod download_log;
 pub mod flight_recorder;
@@ -14,6 +15,7 @@ pub mod root_cause;
 pub mod rules;
 pub mod silence_map;
 pub mod state_file;
+pub mod torrent_stream;
 pub mod trackers;
 pub mod url_parser;
 pub mod url_resolver;

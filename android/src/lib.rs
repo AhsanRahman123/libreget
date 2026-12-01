@@ -1,22 +1,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use libreget_app_core::plugin_host::PluginHostImpl;
+use libreget_app_core::plugin_loader::PluginManager;
+use libreget_app_core::AppState;
 use libreget_core::core::registry::PlatformRegistry;
-use libreget_plugin_sdk::{LibregetPlugin, PluginHost, PluginManifest};
+use libreget_plugin_sdk::PluginHost;
 use serde::Serialize;
 use tauri::{Emitter, Manager};
-
-pub struct AndroidEmbeddedPlugin {
-    pub manifest: PluginManifest,
-    pub instance: Arc<dyn LibregetPlugin>,
-}
-
-pub struct AndroidState {
-    pub registry: PlatformRegistry,
-    pub download_queue: Arc<tokio::sync::Mutex<libreget_app_core::core::queue::DownloadQueue>>,
-    pub torrent_session: Arc<tokio::sync::Mutex<Option<Arc<librqbit::Session>>>>,
-    pub plugins: Arc<tokio::sync::RwLock<HashMap<String, AndroidEmbeddedPlugin>>>,
-}
+use tauri_plugin_deep_link::DeepLinkExt;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,16 +23,24 @@ pub struct AndroidRuntimeStatus {
 
 #[tauri::command]
 async fn android_runtime_status(
-    state: tauri::State<'_, AndroidState>,
+    state: tauri::State<'_, AppState>,
+    plugins: tauri::State<'_, Arc<tokio::sync::RwLock<PluginManager>>>,
 ) -> Result<AndroidRuntimeStatus, String> {
-    let mut embedded_plugins: Vec<String> = state.plugins.read().await.keys().cloned().collect();
+    let mut embedded_plugins: Vec<String> = {
+        let manager = plugins.read().await;
+        manager
+            .loaded_manifests()
+            .into_iter()
+            .map(|m| m.id.clone())
+            .collect()
+    };
     embedded_plugins.sort();
     let names = state.registry.names();
     let registered_platforms: Vec<String> = names.into_iter().map(str::to_string).collect();
     Ok(AndroidRuntimeStatus {
         platform: "android",
         version: env!("CARGO_PKG_VERSION"),
-        phase: 2,
+        phase: 3,
         paths_initialized: libreget_core::fs_paths::has_custom_paths(),
         registered_platforms,
         embedded_plugins,
@@ -49,19 +49,13 @@ async fn android_runtime_status(
 
 #[tauri::command]
 async fn invoke_embedded_plugin(
-    state: tauri::State<'_, AndroidState>,
+    plugins: tauri::State<'_, Arc<tokio::sync::RwLock<PluginManager>>>,
     plugin_id: String,
     command: String,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let instance = {
-        let plugins = state.plugins.read().await;
-        plugins
-            .get(&plugin_id)
-            .map(|entry| Arc::clone(&entry.instance))
-            .ok_or_else(|| format!("Embedded plugin '{}' is not loaded", plugin_id))?
-    };
-    instance.handle_command(command, args).await
+    let manager = plugins.read().await;
+    manager.handle_command(&plugin_id, &command, args).await
 }
 
 fn build_mobile_registry(
@@ -97,43 +91,50 @@ fn build_mobile_registry(
     registry
 }
 
-fn init_embedded_plugins(
+fn register_embedded_plugins(
+    manager: &mut PluginManager,
     app_handle: &tauri::AppHandle,
     host: &Arc<dyn PluginHost>,
-) -> anyhow::Result<HashMap<String, AndroidEmbeddedPlugin>> {
-    let mut map = HashMap::new();
+) -> anyhow::Result<()> {
+    let convert = libreget_plugin_convert::ConvertPlugin::new();
+    manager
+        .register_builtin(
+            libreget_plugin_convert::manifest(),
+            Box::new(convert),
+            Arc::clone(host),
+        )
+        .map_err(|e| anyhow::anyhow!("Failed to register convert plugin: {}", e.message))?;
 
-    let mut convert = libreget_plugin_convert::ConvertPlugin::new();
-    convert.initialize(Arc::clone(host))?;
-    map.insert(
-        convert.id().to_string(),
-        AndroidEmbeddedPlugin {
-            manifest: libreget_plugin_convert::manifest(),
-            instance: Arc::new(convert),
-        },
-    );
+    let telegram = libreget_plugin_telegram::TelegramPlugin::new();
+    manager
+        .register_builtin(
+            libreget_plugin_telegram::manifest(),
+            Box::new(telegram),
+            Arc::clone(host),
+        )
+        .map_err(|e| anyhow::anyhow!("Failed to register telegram plugin: {}", e.message))?;
 
-    let mut telegram = libreget_plugin_telegram::TelegramPlugin::new();
-    telegram.initialize(Arc::clone(host))?;
-    map.insert(
-        telegram.id().to_string(),
-        AndroidEmbeddedPlugin {
-            manifest: libreget_plugin_telegram::manifest(),
-            instance: Arc::new(telegram),
-        },
-    );
+    let courses = libreget_plugin_courses::CoursesPlugin::new().with_app(app_handle.clone());
+    manager
+        .register_builtin(
+            libreget_plugin_courses::manifest(),
+            Box::new(courses),
+            Arc::clone(host),
+        )
+        .map_err(|e| anyhow::anyhow!("Failed to register courses plugin: {}", e.message))?;
 
-    let mut courses = libreget_plugin_courses::CoursesPlugin::new().with_app(app_handle.clone());
-    courses.initialize(Arc::clone(host))?;
-    map.insert(
-        courses.id().to_string(),
-        AndroidEmbeddedPlugin {
-            manifest: libreget_plugin_courses::manifest(),
-            instance: Arc::new(courses),
-        },
-    );
+    Ok(())
+}
 
-    Ok(map)
+fn dispatch_deep_link(app_handle: &tauri::AppHandle, raw: String) {
+    let handle = app_handle.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) =
+            libreget_app_core::external_url::handle_external_url(&handle, raw, "deep-link").await
+        {
+            tracing::warn!("Failed to handle mobile deep link URL: {}", error);
+        }
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -147,11 +148,15 @@ pub fn run() {
         libreget_app_core::core::queue::DownloadQueue::new(2),
     ));
 
-    let state = AndroidState {
+    let state = AppState {
+        active_downloads: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        active_generic_downloads: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         registry,
         download_queue,
         torrent_session,
-        plugins: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+        active_p2p_sends: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        frontend_ready: Arc::new(tokio::sync::Mutex::new(false)),
+        pending_external_events: Arc::new(tokio::sync::Mutex::new(Vec::new())),
     };
 
     tauri::Builder::default()
@@ -213,8 +218,14 @@ pub fn run() {
             libreget_app_core::core::recovery::init_from_disk();
             libreget_app_core::core::queue_history::init_from_disk();
 
-            let state = app.state::<AndroidState>();
+            let state = app.state::<AppState>();
             let queue = Arc::clone(&state.download_queue);
+            if let Ok(mut q) = queue.try_lock() {
+                q.max_concurrent = settings.advanced.max_concurrent_downloads.max(1);
+                q.stagger_delay_ms = settings.advanced.stagger_delay_ms;
+                q.default_max_retries = settings.advanced.max_retries;
+            }
+
             libreget_app_core::core::queue::start_scheduler(
                 app.handle().clone(),
                 Arc::clone(&queue),
@@ -237,24 +248,65 @@ pub fn run() {
                 });
             }
 
+            {
+                let bridge_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    libreget_app_core::local_bridge::spawn_media_server(bridge_app).await;
+                });
+            }
+
             let plugins_dir = data_dir.join("plugins");
             let host: Arc<dyn PluginHost> =
-                Arc::new(libreget_app_core::plugin_host::PluginHostImpl::new(
-                    app.handle().clone(),
-                    plugins_dir,
-                ));
-            let loaded_plugins = init_embedded_plugins(app.handle(), &host)
+                Arc::new(PluginHostImpl::new(app.handle().clone(), plugins_dir.clone()));
+            let mut manager = PluginManager::new(plugins_dir);
+            register_embedded_plugins(&mut manager, app.handle(), &host)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
-            if let Ok(mut guard) = state.plugins.try_write() {
-                *guard = loaded_plugins;
+            app.manage(Arc::new(tokio::sync::RwLock::new(manager)));
+
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls {
+                    dispatch_deep_link(app.handle(), url.to_string());
+                }
+            }
+            {
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        dispatch_deep_link(&handle, url.to_string());
+                    }
+                });
             }
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            android_runtime_status,
-            invoke_embedded_plugin
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running LibreGet Android application");
+        .invoke_handler(move |invoke| {
+            if libreget_app_core::commands::is_shared_command(invoke.message.command()) {
+                libreget_app_core::commands::handle_shared_invoke(invoke)
+            } else {
+                let mobile_handler =
+                    tauri::generate_handler![android_runtime_status, invoke_embedded_plugin];
+                mobile_handler(invoke)
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building LibreGet Android application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = &event {
+                let state = app_handle.state::<AppState>();
+                let session_mutex = state.torrent_session.clone();
+                tauri::async_runtime::block_on(async move {
+                    let session = {
+                        let guard = session_mutex.lock().await;
+                        guard.as_ref().cloned()
+                    };
+                    if let Some(session) = session {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            session.stop(),
+                        )
+                        .await;
+                    }
+                });
+            }
+        });
 }

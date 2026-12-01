@@ -1,5 +1,7 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use async_trait::async_trait;
+use libreget_core::models::settings::AppSettings;
 use libreget_core::platforms::bilibili::{BilibiliAuthCookie, BilibiliRuntimeProvider};
 use libreget_core::platforms::cookie_provider::CookieProvider;
 
@@ -174,4 +176,62 @@ pub fn install_default_core_providers() {
     libreget_core::platforms::bilibili::set_runtime_provider(Arc::new(
         SharedBilibiliRuntimeProvider,
     ));
+}
+
+#[async_trait]
+pub trait AppHooks: Send + Sync {
+    fn show_window(&self, _app: &tauri::AppHandle) {}
+
+    fn on_settings_updated(
+        &self,
+        _app: &tauri::AppHandle,
+        _previous: &AppSettings,
+        _current: &AppSettings,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn on_settings_reset(&self, _app: &tauri::AppHandle, _defaults: &AppSettings) {}
+
+    fn cancel_fallback_download(&self, _download_id: u64) -> bool {
+        false
+    }
+
+    fn mcp_enabled(&self) -> bool {
+        false
+    }
+
+    async fn mcp_handle_body(
+        &self,
+        _app: &tauri::AppHandle,
+        _body: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        None
+    }
+
+    async fn bilibili_webview_auth(
+        &self,
+        _app: &tauri::AppHandle,
+    ) -> Result<Vec<(String, String)>, String> {
+        Err("errors.bilibili.webview_unsupported".to_string())
+    }
+}
+
+struct NoopAppHooks;
+
+#[async_trait]
+impl AppHooks for NoopAppHooks {}
+
+static APP_HOOKS: OnceLock<Arc<dyn AppHooks>> = OnceLock::new();
+static NOOP_APP_HOOKS: NoopAppHooks = NoopAppHooks;
+
+pub fn set_app_hooks(hooks: Arc<dyn AppHooks>) {
+    let _ = APP_HOOKS.set(hooks);
+}
+
+pub fn app_hooks() -> &'static dyn AppHooks {
+    match APP_HOOKS.get() {
+        Some(hooks) => hooks.as_ref(),
+        None => &NOOP_APP_HOOKS,
+    }
 }
