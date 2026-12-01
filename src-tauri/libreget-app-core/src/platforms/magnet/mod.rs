@@ -6,7 +6,9 @@ use async_trait::async_trait;
 use librqbit::{api::TorrentIdOrHash, AddTorrent, AddTorrentOptions, Session, SessionOptions};
 use tokio::sync::mpsc;
 
-use libreget_core::models::media::{DownloadOptions, DownloadResult, MediaInfo, MediaType, VideoQuality};
+use libreget_core::models::media::{
+    DownloadOptions, DownloadResult, MediaInfo, MediaType, VideoQuality,
+};
 use libreget_core::platforms::traits::PlatformDownloader;
 
 type SharedSession = Arc<tokio::sync::Mutex<Option<Arc<Session>>>>;

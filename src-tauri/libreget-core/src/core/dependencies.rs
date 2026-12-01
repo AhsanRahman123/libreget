@@ -149,84 +149,84 @@ pub async fn find_tool_with_source(tool: &str) -> Option<(PathBuf, &'static str)
     }
     #[cfg(feature = "desktop")]
     {
-    // yt-dlp tem resolução própria (zipapp + Python, onefile, PATH) e o
-    // resultado fica em cache: rodar `--version` no onefile aqui custava um
-    // bootstrap de 12 s a cada abertura da tela de dependências.
-    if tool == "yt-dlp" {
-        if let Some(path) = crate::core::ytdlp::find_ytdlp_cached().await {
-            let managed = managed_bin_dir()
-                .map(|d| path.starts_with(&d))
-                .unwrap_or(false);
-            let source = if cfg!(target_os = "linux") && path.starts_with("/app/bin") {
-                "flatpak"
-            } else if managed {
-                "managed"
-            } else {
-                "system"
-            };
-            return Some((path, source));
-        }
-    }
-    let name = bin_name(tool);
-    let version_flag = version_flag_for(tool);
-
-    #[cfg(target_os = "linux")]
-    {
-        let flatpak_path = PathBuf::from("/app/bin").join(&name);
-        if flatpak_path.exists() {
-            return Some((flatpak_path, "flatpak"));
-        }
-    }
-
-    // Check managed bin dir
-    if let Some(managed_path) = managed_bin_dir().map(|d| d.join(&name)) {
-        if managed_path.exists() {
-            let check = {
-                let managed = managed_path.clone();
-                let vf = version_flag.to_string();
-                tokio::task::spawn_blocking(move || {
-                    crate::core::process::std_command(&managed)
-                        .arg(&vf)
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status()
-                        .ok()
-                        .filter(|s| s.success())
-                })
-                .await
-                .ok()
-                .flatten()
-            };
-            if check.is_some() {
-                return Some((managed_path, "managed"));
+        // yt-dlp tem resolução própria (zipapp + Python, onefile, PATH) e o
+        // resultado fica em cache: rodar `--version` no onefile aqui custava um
+        // bootstrap de 12 s a cada abertura da tela de dependências.
+        if tool == "yt-dlp" {
+            if let Some(path) = crate::core::ytdlp::find_ytdlp_cached().await {
+                let managed = managed_bin_dir()
+                    .map(|d| path.starts_with(&d))
+                    .unwrap_or(false);
+                let source = if cfg!(target_os = "linux") && path.starts_with("/app/bin") {
+                    "flatpak"
+                } else if managed {
+                    "managed"
+                } else {
+                    "system"
+                };
+                return Some((path, source));
             }
         }
-    }
+        let name = bin_name(tool);
+        let version_flag = version_flag_for(tool);
 
-    // System PATH
-    let result = {
-        let name2 = name.clone();
-        let vf = version_flag.to_string();
-        tokio::task::spawn_blocking(move || {
-            crate::core::process::std_command(&name2)
-                .arg(&vf)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .ok()
-                .filter(|s| s.success())
-        })
-        .await
-        .ok()
-        .flatten()
-    };
+        #[cfg(target_os = "linux")]
+        {
+            let flatpak_path = PathBuf::from("/app/bin").join(&name);
+            if flatpak_path.exists() {
+                return Some((flatpak_path, "flatpak"));
+            }
+        }
 
-    if result.is_some() {
-        let abs = resolve_absolute_path(&name);
-        return Some((abs, "system"));
-    }
+        // Check managed bin dir
+        if let Some(managed_path) = managed_bin_dir().map(|d| d.join(&name)) {
+            if managed_path.exists() {
+                let check = {
+                    let managed = managed_path.clone();
+                    let vf = version_flag.to_string();
+                    tokio::task::spawn_blocking(move || {
+                        crate::core::process::std_command(&managed)
+                            .arg(&vf)
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status()
+                            .ok()
+                            .filter(|s| s.success())
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                };
+                if check.is_some() {
+                    return Some((managed_path, "managed"));
+                }
+            }
+        }
 
-    None
+        // System PATH
+        let result = {
+            let name2 = name.clone();
+            let vf = version_flag.to_string();
+            tokio::task::spawn_blocking(move || {
+                crate::core::process::std_command(&name2)
+                    .arg(&vf)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .ok()
+                    .filter(|s| s.success())
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+
+        if result.is_some() {
+            let abs = resolve_absolute_path(&name);
+            return Some((abs, "system"));
+        }
+
+        None
     }
 }
 
@@ -775,38 +775,38 @@ pub async fn ensure_js_runtime() -> Option<PathBuf> {
 
     #[cfg(feature = "desktop")]
     {
-    // Check system-installed runtimes first.
-    for tool in &["deno", "node", "bun"] {
-        if let Some(path) = find_tool(tool).await {
-            tracing::info!("[dependencies] JS runtime detected: {}", path.display());
-            return Some(path);
+        // Check system-installed runtimes first.
+        for tool in &["deno", "node", "bun"] {
+            if let Some(path) = find_tool(tool).await {
+                tracing::info!("[dependencies] JS runtime detected: {}", path.display());
+                return Some(path);
+            }
         }
-    }
 
-    // Check well-known install locations on Windows.
-    #[cfg(target_os = "windows")]
-    {
-        if let Some((_runtime, path)) = crate::core::ytdlp::find_windows_js_runtime() {
-            tracing::info!("[dependencies] JS runtime detected: {}", path.display());
-            return Some(path);
+        // Check well-known install locations on Windows.
+        #[cfg(target_os = "windows")]
+        {
+            if let Some((_runtime, path)) = crate::core::ytdlp::find_windows_js_runtime() {
+                tracing::info!("[dependencies] JS runtime detected: {}", path.display());
+                return Some(path);
+            }
         }
-    }
 
-    // No runtime found — download Deno (recommended by yt-dlp, fast, single binary).
-    match download_deno().await {
-        Ok(path) => {
-            crate::core::ytdlp::reset_js_runtime_cache();
-            tracing::info!(
-                "[dependencies] Deno JS runtime installed: {}",
-                path.display()
-            );
-            Some(path)
+        // No runtime found — download Deno (recommended by yt-dlp, fast, single binary).
+        match download_deno().await {
+            Ok(path) => {
+                crate::core::ytdlp::reset_js_runtime_cache();
+                tracing::info!(
+                    "[dependencies] Deno JS runtime installed: {}",
+                    path.display()
+                );
+                Some(path)
+            }
+            Err(e) => {
+                tracing::warn!("Failed to download Deno JS runtime: {}", e);
+                None
+            }
         }
-        Err(e) => {
-            tracing::warn!("Failed to download Deno JS runtime: {}", e);
-            None
-        }
-    }
     }
 }
 

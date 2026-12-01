@@ -152,7 +152,9 @@ pub fn unpack(data: &[u8], name: &str, dest: &Path) -> anyhow::Result<()> {
         #[cfg(not(feature = "desktop"))]
         {
             let _ = dest;
-            Err(anyhow!("descompactacao tar.xz indisponivel no build mobile"))
+            Err(anyhow!(
+                "descompactacao tar.xz indisponivel no build mobile"
+            ))
         }
     } else {
         Err(anyhow!("formato de pacote desconhecido: {}", name))

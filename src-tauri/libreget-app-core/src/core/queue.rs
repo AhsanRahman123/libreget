@@ -1948,7 +1948,8 @@ async fn spawn_download_inner(
             if from_hotkey && settings.download.copy_to_clipboard_on_hotkey {
                 #[cfg(feature = "desktop")]
                 {
-                    match libreget_core::core::clipboard::copy_file_to_clipboard(&dl.file_path).await
+                    match libreget_core::core::clipboard::copy_file_to_clipboard(&dl.file_path)
+                        .await
                     {
                         Ok(()) => {
                             let _ = app.emit(

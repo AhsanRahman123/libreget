@@ -158,7 +158,8 @@ fn parse_udemy_courses_payload(body: &str) -> Result<Vec<UdemyCourse>, String> {
 fn merge_subscription_enrollments(courses: &mut Vec<UdemyCourse>, sub_body: &str) {
     if let Ok(sub_data) = serde_json::from_str::<serde_json::Value>(sub_body) {
         if let Some(sub_results) = sub_data.get("results").and_then(|r| r.as_array()) {
-            let existing_ids: std::collections::HashSet<u64> = courses.iter().map(|c| c.id).collect();
+            let existing_ids: std::collections::HashSet<u64> =
+                courses.iter().map(|c| c.id).collect();
             for c in parse_courses_from_results(sub_results) {
                 if !existing_ids.contains(&c.id) {
                     courses.push(c);

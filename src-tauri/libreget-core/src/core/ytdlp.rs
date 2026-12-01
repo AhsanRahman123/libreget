@@ -1490,7 +1490,10 @@ pub async fn find_ytdlp() -> Option<PathBuf> {
             .is_available("yt-dlp")
             .await
             .then(|| PathBuf::from("yt-dlp"));
-        tracing::debug!("[perf] find_ytdlp (runner) took {:?}", _timer_start.elapsed());
+        tracing::debug!(
+            "[perf] find_ytdlp (runner) took {:?}",
+            _timer_start.elapsed()
+        );
         return found;
     }
 
@@ -1843,75 +1846,101 @@ pub async fn ensure_ytdlp() -> anyhow::Result<PathBuf> {
 
     #[cfg(feature = "desktop")]
     {
-    // Zipapp primeiro: sem bootstrap de 72 MB por processo. Se não há Python
-    // ou o download falha, o onefile abaixo continua valendo.
-    if !crate::core::dependencies::is_flatpak() {
-        if let Some(zip) = managed_ytdlp_zipapp_path() {
-            if find_python().await.is_some() && !zip.exists() {
-                tracing::info!("[ytdlp] managed zipapp missing, downloading...");
-                match download_ytdlp_zipapp().await {
+        // Zipapp primeiro: sem bootstrap de 72 MB por processo. Se não há Python
+        // ou o download falha, o onefile abaixo continua valendo.
+        if !crate::core::dependencies::is_flatpak() {
+            if let Some(zip) = managed_ytdlp_zipapp_path() {
+                if find_python().await.is_some() && !zip.exists() {
+                    tracing::info!("[ytdlp] managed zipapp missing, downloading...");
+                    match download_ytdlp_zipapp().await {
+                        Ok(path) => {
+                            reset_ytdlp_cache();
+                            tracing::debug!(
+                                "[perf] ensure_ytdlp took {:?}",
+                                _timer_start.elapsed()
+                            );
+                            return Ok(path);
+                        }
+                        Err(e) => tracing::warn!(
+                            "[ytdlp] failed to download zipapp, falling back to onefile: {}",
+                            e
+                        ),
+                    }
+                }
+            }
+        }
+
+        // Always ensure the managed binary exists — it bundles yt-dlp-ejs and
+        // works reliably with --js-runtimes and --ffmpeg-location.
+        if !crate::core::dependencies::is_flatpak() && usable_zipapp().await.is_none() {
+            let managed = managed_ytdlp_path();
+            if managed.as_ref().map_or(true, |p| !p.exists()) {
+                tracing::info!("[ytdlp] managed binary missing, downloading...");
+                match download_ytdlp_binary().await {
                     Ok(path) => {
                         reset_ytdlp_cache();
+                        std::thread::Builder::new()
+                            .name("js-runtime-check".into())
+                            .spawn(|| {
+                                let rt = tokio::runtime::Builder::new_current_thread()
+                                    .enable_all()
+                                    .build()
+                                    .expect("js-runtime runtime");
+                                rt.block_on(async {
+                                    crate::core::dependencies::ensure_js_runtime().await;
+                                });
+                            })
+                            .ok();
                         tracing::debug!("[perf] ensure_ytdlp took {:?}", _timer_start.elapsed());
                         return Ok(path);
                     }
-                    Err(e) => tracing::warn!(
-                        "[ytdlp] failed to download zipapp, falling back to onefile: {}",
-                        e
-                    ),
+                    Err(e) => {
+                        tracing::warn!(
+                            "[ytdlp] failed to download managed binary, falling back to system: {}",
+                            e
+                        );
+                    }
                 }
             }
         }
-    }
 
-    // Always ensure the managed binary exists — it bundles yt-dlp-ejs and
-    // works reliably with --js-runtimes and --ffmpeg-location.
-    if !crate::core::dependencies::is_flatpak() && usable_zipapp().await.is_none() {
-        let managed = managed_ytdlp_path();
-        if managed.as_ref().map_or(true, |p| !p.exists()) {
-            tracing::info!("[ytdlp] managed binary missing, downloading...");
-            match download_ytdlp_binary().await {
-                Ok(path) => {
-                    reset_ytdlp_cache();
-                    std::thread::Builder::new()
-                        .name("js-runtime-check".into())
-                        .spawn(|| {
-                            let rt = tokio::runtime::Builder::new_current_thread()
-                                .enable_all()
-                                .build()
-                                .expect("js-runtime runtime");
-                            rt.block_on(async {
-                                crate::core::dependencies::ensure_js_runtime().await;
-                            });
-                        })
-                        .ok();
-                    tracing::debug!("[perf] ensure_ytdlp took {:?}", _timer_start.elapsed());
-                    return Ok(path);
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "[ytdlp] failed to download managed binary, falling back to system: {}",
-                        e
-                    );
-                }
-            }
+        if let Some(path) = find_ytdlp_cached().await {
+            let path_clone = path.clone();
+            std::thread::Builder::new()
+                .name("ytdlp-freshness".into())
+                .spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("freshness runtime");
+                    rt.block_on(async move {
+                        check_ytdlp_freshness(&path_clone).await;
+                    });
+                })
+                .ok();
+            std::thread::Builder::new()
+                .name("js-runtime-check".into())
+                .spawn(|| {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("js-runtime runtime");
+                    rt.block_on(async {
+                        crate::core::dependencies::ensure_js_runtime().await;
+                    });
+                })
+                .ok();
+            tracing::debug!("[perf] ensure_ytdlp took {:?}", _timer_start.elapsed());
+            return Ok(path);
         }
-    }
 
-    if let Some(path) = find_ytdlp_cached().await {
-        let path_clone = path.clone();
-        std::thread::Builder::new()
-            .name("ytdlp-freshness".into())
-            .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("freshness runtime");
-                rt.block_on(async move {
-                    check_ytdlp_freshness(&path_clone).await;
-                });
-            })
-            .ok();
+        if crate::core::dependencies::is_flatpak() {
+            tracing::debug!("[perf] ensure_ytdlp took {:?}", _timer_start.elapsed());
+            return Err(anyhow!("yt-dlp not found in Flatpak sandbox"));
+        }
+
+        let path = download_ytdlp_binary().await?;
+        reset_ytdlp_cache();
         std::thread::Builder::new()
             .name("js-runtime-check".into())
             .spawn(|| {
@@ -1925,30 +1954,7 @@ pub async fn ensure_ytdlp() -> anyhow::Result<PathBuf> {
             })
             .ok();
         tracing::debug!("[perf] ensure_ytdlp took {:?}", _timer_start.elapsed());
-        return Ok(path);
-    }
-
-    if crate::core::dependencies::is_flatpak() {
-        tracing::debug!("[perf] ensure_ytdlp took {:?}", _timer_start.elapsed());
-        return Err(anyhow!("yt-dlp not found in Flatpak sandbox"));
-    }
-
-    let path = download_ytdlp_binary().await?;
-    reset_ytdlp_cache();
-    std::thread::Builder::new()
-        .name("js-runtime-check".into())
-        .spawn(|| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("js-runtime runtime");
-            rt.block_on(async {
-                crate::core::dependencies::ensure_js_runtime().await;
-            });
-        })
-        .ok();
-    tracing::debug!("[perf] ensure_ytdlp took {:?}", _timer_start.elapsed());
-    Ok(path)
+        Ok(path)
     }
 }
 
@@ -4306,8 +4312,7 @@ impl YtdlpStdoutParser {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            let is_subtitle =
-                matches!(ext.as_str(), "vtt" | "srt" | "ass" | "ssa" | "sub" | "lrc");
+            let is_subtitle = matches!(ext.as_str(), "vtt" | "srt" | "ass" | "ssa" | "sub" | "lrc");
             if !is_subtitle && !self.authoritative_capture {
                 self.phase += 1;
                 let mut guard = self.captured_path_writer.lock().unwrap();
@@ -4342,8 +4347,7 @@ impl YtdlpStdoutParser {
                 if !self.is_audio_only
                     && s.has_video()
                     && (s.format_id == "18"
-                        || (self.planned_count <= 1
-                            && s.height.map(|h| h <= 360).unwrap_or(false)))
+                        || (self.planned_count <= 1 && s.height.map(|h| h <= 360).unwrap_or(false)))
                     && !flag.swap(true, Ordering::Relaxed)
                 {
                     let warn_line = "[yt-dlp] warning: YouTube resolved only 360p (format 18); login cookies or missing JS runtime may be restricting HD formats";
@@ -4500,13 +4504,7 @@ async fn run_ytdlp_streaming_attempt(
         });
 
         let res = runner
-            .run_streaming(
-                "yt-dlp",
-                args,
-                cancel_token.clone(),
-                on_stdout,
-                on_stderr,
-            )
+            .run_streaming("yt-dlp", args, cancel_token.clone(), on_stdout, on_stderr)
             .await;
         release_boot_slot(&boot_slot);
 

@@ -31,7 +31,10 @@ pub fn reset_ffmpeg_available_cache() {
     }
 }
 
-async fn run_tool_captured(tool: &str, args: &[String]) -> anyhow::Result<(bool, Vec<u8>, Vec<u8>)> {
+async fn run_tool_captured(
+    tool: &str,
+    args: &[String],
+) -> anyhow::Result<(bool, Vec<u8>, Vec<u8>)> {
     if let Some(runner) = crate::core::external_runner::external_runner() {
         let out = runner.run(tool, args, None).await?;
         return Ok((out.success, out.stdout, out.stderr));

@@ -381,7 +381,10 @@ fn strip_cookie_quotes(value: &str) -> &str {
     }
 }
 
-fn session_from_cookies(email: &str, cookies: Vec<(String, String)>) -> anyhow::Result<UdemySession> {
+fn session_from_cookies(
+    email: &str,
+    cookies: Vec<(String, String)>,
+) -> anyhow::Result<UdemySession> {
     let access_token = cookies
         .iter()
         .find(|(name, _)| name == "access_token")

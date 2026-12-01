@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
-use libreget_core::platforms::traits::PlatformDownloader;
 use libreget_core::models::media::{DownloadOptions, DownloadResult, MediaInfo};
+use libreget_core::platforms::traits::PlatformDownloader;
 
 pub struct NoopDownloader;
 

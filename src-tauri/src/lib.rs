@@ -30,11 +30,7 @@ pub mod tray;
 struct DesktopQueueObserver;
 
 impl core::queue::QueueObserver for DesktopQueueObserver {
-    fn on_queue_state_updated(
-        &self,
-        app: &tauri::AppHandle,
-        state: &[core::queue::QueueItemInfo],
-    ) {
+    fn on_queue_state_updated(&self, app: &tauri::AppHandle, state: &[core::queue::QueueItemInfo]) {
         let total = tray::compute_total_active(app);
         tray::update_active_count(app, total);
         core::awake::sync(total > 0);

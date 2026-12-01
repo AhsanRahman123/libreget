@@ -196,7 +196,8 @@ pub struct TelegramStreamInfo {
 }
 
 pub fn libreget_data_dir() -> PathBuf {
-    let base = libreget_core::core::paths::app_data_base_dir().unwrap_or_else(|| PathBuf::from("."));
+    let base =
+        libreget_core::core::paths::app_data_base_dir().unwrap_or_else(|| PathBuf::from("."));
     base.join("libreget")
 }
 

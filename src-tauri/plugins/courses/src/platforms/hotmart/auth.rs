@@ -295,7 +295,10 @@ async fn extract_webview_cookies_js(
     }
 }
 
-fn session_from_cookies(email: &str, cookies: Vec<(String, String)>) -> anyhow::Result<HotmartSession> {
+fn session_from_cookies(
+    email: &str,
+    cookies: Vec<(String, String)>,
+) -> anyhow::Result<HotmartSession> {
     let token = cookies
         .iter()
         .find(|(name, _)| name == "hmVlcIntegration")

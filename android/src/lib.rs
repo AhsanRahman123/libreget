@@ -82,9 +82,7 @@ fn build_mobile_registry(
     registry.register(Arc::new(libreget_core::platforms::RedditDownloader::new()));
     registry.register(Arc::new(libreget_core::platforms::YouTubeDownloader::new()));
     registry.register(Arc::new(libreget_core::platforms::VimeoDownloader::new()));
-    registry.register(Arc::new(
-        libreget_core::platforms::BilibiliDownloader::new(),
-    ));
+    registry.register(Arc::new(libreget_core::platforms::BilibiliDownloader::new()));
     registry.register(Arc::new(libreget_core::platforms::DouyinDownloader::new()));
     registry.register(Arc::new(
         libreget_app_core::platforms::MagnetDownloader::new(torrent_session),
@@ -123,8 +121,7 @@ fn init_embedded_plugins(
         },
     );
 
-    let mut courses =
-        libreget_plugin_courses::CoursesPlugin::new().with_app(app_handle.clone());
+    let mut courses = libreget_plugin_courses::CoursesPlugin::new().with_app(app_handle.clone());
     courses.initialize(Arc::clone(host))?;
     map.insert(
         courses.id().to_string(),
@@ -216,7 +213,10 @@ pub fn run() {
 
             let state = app.state::<AndroidState>();
             let queue = Arc::clone(&state.download_queue);
-            libreget_app_core::core::queue::start_scheduler(app.handle().clone(), Arc::clone(&queue));
+            libreget_app_core::core::queue::start_scheduler(
+                app.handle().clone(),
+                Arc::clone(&queue),
+            );
 
             {
                 let app_handle = app.handle().clone();
@@ -236,12 +236,11 @@ pub fn run() {
             }
 
             let plugins_dir = data_dir.join("plugins");
-            let host: Arc<dyn PluginHost> = Arc::new(
-                libreget_app_core::plugin_host::PluginHostImpl::new(
+            let host: Arc<dyn PluginHost> =
+                Arc::new(libreget_app_core::plugin_host::PluginHostImpl::new(
                     app.handle().clone(),
                     plugins_dir,
-                ),
-            );
+                ));
             let loaded_plugins = init_embedded_plugins(app.handle(), &host)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             if let Ok(mut guard) = state.plugins.try_write() {

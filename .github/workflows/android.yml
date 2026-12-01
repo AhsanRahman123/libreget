@@ -181,14 +181,14 @@ jobs:
           pnpm check:i18n
           pnpm build
 
-      - name: Rust format check (desktop workspace)
-        working-directory: src-tauri
-        run: cargo fmt --all -- --check
-
       - name: Rust check & clippy baseline (desktop workspace)
         run: |
           (cd src-tauri && cargo check --workspace --all-targets)
           node scripts/clippy-baseline.mjs --check
+
+      - name: Rust format check (desktop workspace)
+        working-directory: src-tauri
+        run: cargo fmt --all -- --check
 
       - name: Rust unit tests (desktop workspace)
         working-directory: src-tauri
