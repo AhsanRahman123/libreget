@@ -3,7 +3,7 @@
 use super::args::{
     build_gallery_dl_args, build_yt_dlp_args, GalleryDlArgsOptions, YtDlpArgsOptions,
 };
-use super::cookies::{find_candidate_cookie, resolve_active_cookies, SafeCookieSandbox};
+use super::cookies::resolve_active_cookies;
 use super::fetcher::{ensure_latest_gallery_dl, resolve_gallery_dl, resolve_yt_dlp};
 use super::ledger::{self, NamiMediaRecord};
 use serde::{Deserialize, Serialize};
@@ -806,9 +806,11 @@ async fn run_process_stream(
     let (status_ok, status_code) =
         if let Some(runner) = libreget_core::core::external_runner::external_runner() {
             let t_out = tracker.clone();
-            let on_stdout = Arc::new(move |line: String| t_out.handle_stdout_line(&line));
+            let on_stdout: libreget_core::core::external_runner::LineCallback =
+                Box::new(move |line: &str| t_out.handle_stdout_line(line));
             let t_err = tracker.clone();
-            let on_stderr = Arc::new(move |line: String| t_err.handle_stderr_line(&line));
+            let on_stderr: libreget_core::core::external_runner::LineCallback =
+                Box::new(move |line: &str| t_err.handle_stderr_line(line));
             let out = runner
                 .run_streaming(
                     tool_name,

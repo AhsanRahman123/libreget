@@ -280,7 +280,9 @@ impl PluginManager {
     }
 
     pub fn unregister(&mut self, plugin_id: &str) -> anyhow::Result<()> {
-        if let Some(mut loaded) = self.loaded.remove(plugin_id) {
+        if let Some(loaded) = self.loaded.remove(plugin_id) {
+            #[cfg(feature = "desktop")]
+            let mut loaded = loaded;
             loaded.plugin.shutdown();
             #[cfg(feature = "desktop")]
             {

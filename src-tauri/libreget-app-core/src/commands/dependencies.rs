@@ -93,6 +93,7 @@ pub async fn check_dependencies() -> Result<Vec<DependencyStatus>, String> {
         .map(|supported| !supported)
         .unwrap_or(false);
 
+    #[cfg_attr(not(feature = "desktop"), allow(unused_mut))]
     let mut statuses = vec![
         DependencyStatus {
             name: "yt-dlp".into(),

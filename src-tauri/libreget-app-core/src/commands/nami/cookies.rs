@@ -1054,6 +1054,7 @@ pub fn find_candidate_cookie(
         _ => vec![],
     };
 
+    #[cfg_attr(not(feature = "desktop"), allow(unused_mut))]
     let mut candidate_dirs: Vec<PathBuf> = vec![
         app_data_dir.join("nami").join("cookies"),
         app_data_dir.join("cookies"),
