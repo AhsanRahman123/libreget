@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use libreget_app_core::plugin_host::PluginHostImpl;
@@ -9,6 +10,35 @@ use libreget_plugin_sdk::PluginHost;
 use serde::Serialize;
 use tauri::{Emitter, Manager};
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_libreget_android::{
+    AndroidAuthProvider, AndroidExternalRunner, AndroidQueueObserver, AuthWebViewResult,
+    DesktopAuthWebviewInput, LibreGetAndroidExt,
+};
+
+struct AndroidAppHooks;
+
+#[async_trait::async_trait]
+impl libreget_app_core::providers::AppHooks for AndroidAppHooks {
+    async fn bilibili_webview_auth(
+        &self,
+        app: &tauri::AppHandle,
+    ) -> Result<Vec<(String, String)>, String> {
+        tauri_plugin_libreget_android::bilibili_webview_auth(app).await
+    }
+
+    async fn post_download_export(
+        &self,
+        app: &tauri::AppHandle,
+        file_path: &Path,
+        title: &str,
+        platform: &str,
+    ) -> Option<PathBuf> {
+        tauri_plugin_libreget_android::export_download_to_media_store(
+            app, file_path, title, platform,
+        )
+        .await
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,12 +47,16 @@ pub struct AndroidRuntimeStatus {
     pub version: &'static str,
     pub phase: u8,
     pub paths_initialized: bool,
+    pub ytdlp_ready: bool,
+    pub ffmpeg_ready: bool,
+    pub ffprobe_ready: bool,
     pub registered_platforms: Vec<String>,
     pub embedded_plugins: Vec<String>,
 }
 
 #[tauri::command]
 async fn android_runtime_status(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     plugins: tauri::State<'_, Arc<tokio::sync::RwLock<PluginManager>>>,
 ) -> Result<AndroidRuntimeStatus, String> {
@@ -37,14 +71,32 @@ async fn android_runtime_status(
     embedded_plugins.sort();
     let names = state.registry.names();
     let registered_platforms: Vec<String> = names.into_iter().map(str::to_string).collect();
+    let caps = app
+        .libreget_android()
+        .get_runtime_capabilities()
+        .await
+        .unwrap_or_default();
     Ok(AndroidRuntimeStatus {
         platform: "android",
         version: env!("CARGO_PKG_VERSION"),
-        phase: 3,
+        phase: 4,
         paths_initialized: libreget_core::fs_paths::has_custom_paths(),
+        ytdlp_ready: caps.ytdlp_ready,
+        ffmpeg_ready: caps.ffmpeg_ready,
+        ffprobe_ready: caps.ffprobe_ready,
         registered_platforms,
         embedded_plugins,
     })
+}
+
+#[tauri::command]
+async fn open_auth_webview(
+    app: tauri::AppHandle,
+    request: DesktopAuthWebviewInput,
+) -> Result<AuthWebViewResult, String> {
+    app.libreget_android()
+        .open_auth_webview(request.into())
+        .await
 }
 
 #[tauri::command]
@@ -169,6 +221,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_libreget_android::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
@@ -186,6 +239,14 @@ pub fn run() {
             ));
 
             libreget_app_core::providers::install_default_core_providers();
+            libreget_app_core::providers::set_app_hooks(Arc::new(AndroidAppHooks));
+            let _ = libreget_core::core::external_runner::set_external_runner(Arc::new(
+                AndroidExternalRunner::new(app.handle().clone()),
+            ));
+            let _ = libreget_plugin_courses::auth_bridge::set_auth_webview_provider(Arc::new(
+                AndroidAuthProvider::new(app.handle().clone()),
+            ));
+            libreget_app_core::core::queue::set_queue_observer(Arc::new(AndroidQueueObserver));
 
             {
                 let handle = app.handle().clone();
@@ -279,6 +340,14 @@ pub fn run() {
                 });
             }
 
+            {
+                let android_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tauri_plugin_libreget_android::warm_runtime_and_register_shares(android_app)
+                        .await;
+                });
+            }
+
             Ok(())
         })
         .invoke_handler(move |invoke| {
@@ -312,6 +381,10 @@ pub fn run() {
 fn handle_mobile_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
     libreget_app_core::commands::dispatch_invoke(
         invoke,
-        tauri::generate_handler![android_runtime_status, invoke_embedded_plugin],
+        tauri::generate_handler![
+            android_runtime_status,
+            invoke_embedded_plugin,
+            open_auth_webview,
+        ],
     )
 }

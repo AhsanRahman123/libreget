@@ -1,0 +1,23 @@
+[package]
+name = "tauri-plugin-libreget-android"
+version = "0.1.0"
+description = "Android native bridges for LibreGet (yt-dlp, FFmpeg, ForegroundService, MediaStore, AuthWebView, Share Intent)"
+authors = ["OpenSelena"]
+edition = "2021"
+links = "tauri-plugin-libreget-android"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+libreget-app-core = { path = "../../../src-tauri/libreget-app-core", default-features = false, features = ["mobile"] }
+libreget-core = { path = "../../../src-tauri/libreget-core", default-features = false, features = ["mobile"] }
+libreget-plugin-courses = { path = "../../../src-tauri/plugins/courses", default-features = false, features = ["mobile"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2" }
+tokio = { version = "1", features = ["sync", "time"] }
+tokio-util = { version = "0.7" }
+tracing = "0.1"

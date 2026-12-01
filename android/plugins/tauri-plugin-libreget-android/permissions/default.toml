@@ -1,0 +1,3 @@
+[default]
+description = "Default permissions for the LibreGet Android native bridge plugin"
+permissions = ["allow-get-runtime-capabilities"]

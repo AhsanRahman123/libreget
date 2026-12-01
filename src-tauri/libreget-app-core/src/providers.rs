@@ -215,6 +215,16 @@ pub trait AppHooks: Send + Sync {
     ) -> Result<Vec<(String, String)>, String> {
         Err("errors.bilibili.webview_unsupported".to_string())
     }
+
+    async fn post_download_export(
+        &self,
+        _app: &tauri::AppHandle,
+        _file_path: &std::path::Path,
+        _title: &str,
+        _platform: &str,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 struct NoopAppHooks;

@@ -1967,12 +1967,21 @@ async fn spawn_download_inner(
                 }
             }
 
+            let final_path = if !is_seeding {
+                crate::providers::app_hooks()
+                    .post_download_export(&app, &dl.file_path, &info.title, &platform_name)
+                    .await
+                    .unwrap_or(dl.file_path)
+            } else {
+                dl.file_path
+            };
+
             let state = {
                 let mut q = queue.lock().await;
                 if platform_name == "magnet" && dl.torrent_id.is_some() {
                     q.mark_seeding(
                         item_id,
-                        Some(dl.file_path.to_string_lossy().to_string()),
+                        Some(final_path.to_string_lossy().to_string()),
                         Some(dl.file_size_bytes),
                         dl.torrent_id,
                     );
@@ -1981,7 +1990,7 @@ async fn spawn_download_inner(
                         item_id,
                         true,
                         None,
-                        Some(dl.file_path.to_string_lossy().to_string()),
+                        Some(final_path.to_string_lossy().to_string()),
                         Some(dl.file_size_bytes),
                     );
                 }

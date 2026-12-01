@@ -92,7 +92,7 @@ jobs:
 
       - name: Rust format check (android)
         working-directory: android
-        run: cargo fmt -- --check
+        run: cargo fmt --all -- --check
 
       - name: Bootstrap Android Gradle project (when gen/android absent)
         id: bootstrap

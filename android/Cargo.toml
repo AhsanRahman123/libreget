@@ -1,4 +1,5 @@
 [workspace]
+members = [".", "plugins/tauri-plugin-libreget-android"]
 
 [package]
 name = "libreget-android"
@@ -38,6 +39,7 @@ libreget-plugin-convert = { path = "../src-tauri/plugins/convert", default-featu
 libreget-plugin-telegram = { path = "../src-tauri/plugins/telegram", default-features = false, features = ["mobile"] }
 libreget-plugin-courses = { path = "../src-tauri/plugins/courses", default-features = false, features = ["mobile"] }
 librqbit = { version = "8.1.1", default-features = false, features = ["rust-tls", "http-api-client"] }
+tauri-plugin-libreget-android = { path = "plugins/tauri-plugin-libreget-android" }
 
 [patch.crates-io]
 grammers-session = { path = "../src-tauri/plugins/grammers-session" }

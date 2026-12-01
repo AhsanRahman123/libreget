@@ -7,6 +7,8 @@ include ':tauri-plugin-deep-link'
 project(':tauri-plugin-deep-link').projectDir = new File("/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tauri-plugin-deep-link-2.6.3/android")
 include ':tauri-plugin-dialog'
 project(':tauri-plugin-dialog').projectDir = new File("/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tauri-plugin-dialog-2.9.0/android")
+include ':tauri-plugin-libreget-android'
+project(':tauri-plugin-libreget-android').projectDir = new File(settingsDir, "../../plugins/tauri-plugin-libreget-android/android")
 include ':tauri-plugin-fs'
 project(':tauri-plugin-fs').projectDir = new File("/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tauri-plugin-fs-2.8.0/android")
 include ':tauri-plugin-notification'

@@ -1,0 +1,2 @@
+-keep class com.openselena.libreget.androidbridge.** { *; }
+-keep class com.yausername.** { *; }

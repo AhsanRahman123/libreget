@@ -7,6 +7,7 @@ dependencies {
   implementation(project(":tauri-plugin-deep-link"))
   implementation(project(":tauri-plugin-dialog"))
   implementation(project(":tauri-plugin-fs"))
+  implementation(project(":tauri-plugin-libreget-android"))
   implementation(project(":tauri-plugin-notification"))
   implementation(project(":tauri-plugin-opener"))
   implementation(project(":tauri-plugin-shell"))
