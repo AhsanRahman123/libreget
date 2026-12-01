@@ -23,8 +23,125 @@ permissions:
   contents: read
 
 jobs:
+  fast-checks:
+    name: Fast Gate (Format, Android Clippy & Kotlin Tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust 1.97.0 (host & arm64 Android)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.97.0
+          components: rustfmt, clippy
+          targets: aarch64-linux-android
+
+      - name: Rust format check (android & desktop)
+        run: |
+          (cd android && cargo fmt --all -- --check)
+          (cd src-tauri && cargo fmt --all -- --check)
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        shell: bash
+        run: |
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          if [ -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
+            NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
+          else
+            NDK_DIR="$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            echo "Android NDK directory not found under $ANDROID_HOME/ndk"
+            exit 1
+          fi
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Rust cache (android-fast)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: './android'
+          key: android-fast
+
+      - name: Gradle cache
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+
+      - name: Android Rust clippy (aarch64-linux-android)
+        working-directory: android
+        run: |
+          set -euo pipefail
+          NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang++"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          export TAURI_ANDROID_PROJECT_PATH="$PWD/gen/android"
+          export TAURI_ANDROID_PACKAGE_UNESCAPED="com.openselena.libreget"
+          export WRY_ANDROID_PACKAGE="com_openselena_libreget"
+          export WRY_ANDROID_LIBRARY="libreget_android_lib"
+          cargo clippy --no-deps --workspace --lib --target aarch64-linux-android -- -D warnings
+
+      - name: Run Android plugin unit tests (Kotlin/JUnit)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib, re, subprocess, sys, tarfile
+          meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1"], cwd="android"))
+          pkg_dirs = {p["name"]: pathlib.Path(p["manifest_path"]).parent for p in meta["packages"]}
+
+          def ensure_unpacked(pkg_dir: pathlib.Path, sub_rel: str) -> pathlib.Path:
+              target = pkg_dir / sub_rel
+              if target.exists():
+                  return target
+              src_root = pkg_dir.parent
+              cache_file = src_root.parent.parent / "cache" / src_root.name / f"{pkg_dir.name}.crate"
+              if not cache_file.exists():
+                  subprocess.run(["cargo", "fetch"], cwd="android", check=True)
+              if cache_file.exists():
+                  src_root.mkdir(parents=True, exist_ok=True)
+                  with tarfile.open(cache_file, "r:gz") as tf:
+                      kwargs = {"filter": "data"} if sys.version_info >= (3, 12) else {}
+                      tf.extractall(src_root, **kwargs)
+              return target
+
+          p = pathlib.Path("android/gen/android/tauri.settings.gradle")
+          lines = []
+          for line in p.read_text().splitlines():
+              m = re.match(r"^(project\(':([^']+)'\)\.projectDir\s*=\s*new File\()\"([^\"]+)\"(\).*)$", line)
+              if m:
+                  proj = m.group(2)
+                  if proj == "tauri-android" and "tauri" in pkg_dirs:
+                      target = ensure_unpacked(pkg_dirs["tauri"], "mobile/android")
+                      if target.exists():
+                          line = f'{m.group(1)}"{target}"{m.group(4)}'
+                  elif proj in pkg_dirs:
+                      target = ensure_unpacked(pkg_dirs[proj], "android")
+                      if target.exists():
+                          line = f'{m.group(1)}"{target}"{m.group(4)}'
+              lines.append(line)
+          p.write_text("\n".join(lines) + "\n")
+          PY
+          cd android/gen/android
+          ./gradlew :tauri-plugin-libreget-android:testDebugUnitTest --no-daemon
+
   android-build:
     name: Android Check & Debug APK
+    needs: fast-checks
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -90,10 +207,6 @@ jobs:
         run: |
           pnpm check
           pnpm build
-
-      - name: Rust format check (android)
-        working-directory: android
-        run: cargo fmt --all -- --check
 
       - name: Bootstrap Android Gradle project (when gen/android absent)
         id: bootstrap
@@ -168,10 +281,6 @@ jobs:
           "$APKSIGNER" verify --verbose --print-certs "$RELEASE_APK"
           rm -f "$KEYSTORE_FILE"
 
-      - name: Run Android plugin unit tests (Kotlin/JUnit)
-        working-directory: android/gen/android
-        run: ./gradlew :tauri-plugin-libreget-android:testDebugUnitTest --no-daemon
-
       - name: Upload Release APK artifact (arm64)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -181,6 +290,7 @@ jobs:
 
   desktop-compat:
     name: Desktop Compatibility Check (Linux)
+    needs: fast-checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -233,18 +343,15 @@ jobs:
           (cd src-tauri && cargo check --workspace --all-targets)
           node scripts/clippy-baseline.mjs --check
 
-      - name: Rust format check (desktop workspace)
-        working-directory: src-tauri
-        run: cargo fmt --all -- --check
-
       - name: Rust unit tests & clippy (desktop & android workspace)
         run: |
-          (cd src-tauri && cargo test --workspace)
           (cd android && cargo clippy --no-deps --workspace --lib -- -D warnings)
+          (cd src-tauri && cargo test --workspace)
           (cd android && cargo test --workspace --lib)
 
   android-emulator-smoke:
     name: R8 Release Emulator Cold-Start Smoke
+    needs: fast-checks
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
