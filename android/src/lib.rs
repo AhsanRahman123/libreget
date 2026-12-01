@@ -322,20 +322,23 @@ pub fn run() {
             }
 
             let mut settings = libreget_app_core::storage::config::load_settings(app.handle());
-            let raw_out = settings.download.default_output_dir.trim();
             let legacy_download_dir = app.path().download_dir().ok();
-            let should_reset_default = raw_out.is_empty()
-                || raw_out == "/storage/emulated/0/Download"
-                || raw_out == "/storage/emulated/0/Downloads"
-                || raw_out == "/sdcard/Download"
-                || Path::new(raw_out) == data_dir.join("downloads")
-                || Path::new(raw_out) == staging_dir
-                || legacy_download_dir
-                    .as_ref()
-                    .is_some_and(|d| Path::new(raw_out) == d.as_path());
+            let should_reset_default = {
+                let raw_out_cow = settings.download.default_output_dir.to_string_lossy();
+                let raw_out = raw_out_cow.trim();
+                raw_out.is_empty()
+                    || raw_out == "/storage/emulated/0/Download"
+                    || raw_out == "/storage/emulated/0/Downloads"
+                    || raw_out == "/sdcard/Download"
+                    || Path::new(raw_out) == data_dir.join("downloads")
+                    || Path::new(raw_out) == staging_dir
+                    || legacy_download_dir
+                        .as_ref()
+                        .is_some_and(|d| Path::new(raw_out) == d.as_path())
+            };
             if should_reset_default {
                 settings.download.default_output_dir =
-                    libreget_core::fs_paths::ANDROID_MEDIA_DEFAULT_URI.to_string();
+                    PathBuf::from(libreget_core::fs_paths::ANDROID_MEDIA_DEFAULT_URI);
                 if let Err(err) =
                     libreget_app_core::storage::config::save_settings(app.handle(), &settings)
                 {
