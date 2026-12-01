@@ -80,7 +80,8 @@ impl libreget_app_core::providers::AppHooks for AndroidAppHooks {
         offset: u64,
         len: usize,
     ) -> Option<Vec<u8>> {
-        app.libreget_android().read_content_uri_chunk(uri, offset, len)
+        app.libreget_android()
+            .read_content_uri_chunk(uri, offset, len)
     }
 }
 

@@ -324,9 +324,13 @@ pub enum BridgeChannelEvent {
         line: String,
     },
     #[serde(rename_all = "camelCase")]
-    Share { url: String },
+    Share {
+        url: String,
+    },
     #[serde(rename_all = "camelCase")]
-    ServiceAction { action: String },
+    ServiceAction {
+        action: String,
+    },
     RuntimeInitialized(RuntimeCapabilities),
 }
 

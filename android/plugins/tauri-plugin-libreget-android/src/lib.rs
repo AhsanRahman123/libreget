@@ -23,7 +23,7 @@ pub use desktop::LibreGetAndroid;
 #[cfg(target_os = "android")]
 pub use mobile::LibreGetAndroid;
 
-use libreget_app_core::core::queue::{QueueItemInfo, QueueObserver, QueueStatus};
+use libreget_app_core::core::queue::{QueueItemInfo, QueueObserver};
 use libreget_core::core::external_runner::{ExternalRunner, LineCallback, RunnerOutput};
 use libreget_plugin_courses::auth_bridge::AuthWebviewProvider;
 pub use models::{
@@ -51,7 +51,9 @@ async fn check_permissions<R: Runtime>(
 async fn request_notification_permission<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<AndroidPermissionsStatus, String> {
-    app.libreget_android().request_notification_permission().await
+    app.libreget_android()
+        .request_notification_permission()
+        .await
 }
 
 #[tauri::command]
@@ -409,8 +411,9 @@ impl QueueObserver for AndroidQueueObserver {
         };
         let total_speed: f64 = active_items.iter().map(|i| i.speed_bytes_per_sec).sum();
         let active_title = active_items.first().map(|i| i.title.clone());
-        let prevent_sleep =
-            libreget_app_core::storage::config::load_settings(app).advanced.prevent_sleep;
+        let prevent_sleep = libreget_app_core::storage::config::load_settings(app)
+            .advanced
+            .prevent_sleep;
 
         let gen_id = FG_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         let handle = app.clone();
@@ -486,17 +489,14 @@ pub async fn export_download_to_media_store<R: Runtime>(
         .export_to_media_store(&source, title, platform, dest_opt, organize_by_platform)
         .await
     {
-        Ok(res) => res
-            .exported_path
-            .filter(|p| !p.is_empty())
-            .and_then(|p| {
-                if p.starts_with("content://") {
-                    Some(PathBuf::from(p))
-                } else {
-                    let pb = PathBuf::from(p);
-                    pb.exists().then_some(pb)
-                }
-            }),
+        Ok(res) => res.exported_path.filter(|p| !p.is_empty()).and_then(|p| {
+            if p.starts_with("content://") {
+                Some(PathBuf::from(p))
+            } else {
+                let pb = PathBuf::from(p);
+                pb.exists().then_some(pb)
+            }
+        }),
         Err(err) => {
             tracing::warn!("MediaStore export failed for '{}': {}", source, err);
             None
@@ -545,40 +545,11 @@ pub async fn warm_runtime_and_register_shares(app: AppHandle) {
                         );
                     }
                     "cancelAll" => {
-                        let (snapshot, torrents) = {
-                            let mut q = state.download_queue.lock().await;
-                            let ids: Vec<u64> = q
-                                .get_state()
-                                .into_iter()
-                                .filter(|item| {
-                                    matches!(
-                                        item.status,
-                                        QueueStatus::Active | QueueStatus::Waiting
-                                    )
-                                })
-                                .map(|item| item.id)
-                                .collect();
-                            let mut tids = Vec::new();
-                            for id in ids {
-                                let (_, tid) = q.cancel(id);
-                                if let Some(tid) = tid {
-                                    tids.push(tid);
-                                }
-                            }
-                            (q.get_state(), tids)
-                        };
-                        if !torrents.is_empty() {
-                            if let Some(session) = state.torrent_session.lock().await.as_ref() {
-                                for tid in torrents {
-                                    let _ = session
-                                        .delete(librqbit::api::TorrentIdOrHash::Id(tid), false)
-                                        .await;
-                                }
-                            }
-                        }
-                        libreget_app_core::core::queue::emit_queue_state_from_state(
-                            &handle, snapshot,
-                        );
+                        let _ = libreget_app_core::commands::downloads::cancel_all_downloads(
+                            handle.clone(),
+                            state,
+                        )
+                        .await;
                         let _ = handle
                             .libreget_android()
                             .update_foreground_service(0, 0.0, 0.0, None, false)

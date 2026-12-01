@@ -276,14 +276,7 @@ async fn export_tool_file_if_virtual(
 ) {
     if libreget_core::fs_paths::is_virtual_output_uri(raw_output_dir) {
         let _ = crate::providers::app_hooks()
-            .post_download_export(
-                app,
-                written_path,
-                title,
-                "tools",
-                raw_output_dir,
-                false,
-            )
+            .post_download_export(app, written_path, title, "tools", raw_output_dir, false)
             .await;
     }
 }
@@ -1616,6 +1609,44 @@ pub async fn resume_all_downloads(
     }
     emit_queue_state_from_state(&app, state_to_emit);
     queue::try_start_next(app, state.download_queue.clone()).await;
+    Ok(count)
+}
+
+pub async fn cancel_all_downloads(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<u32, String> {
+    use crate::core::queue::QueueStatus;
+
+    let (state_to_emit, count, cancelled_torrents) = {
+        let mut q = state.download_queue.lock().await;
+        let ids: Vec<u64> = q
+            .get_state()
+            .into_iter()
+            .filter(|item| matches!(item.status, QueueStatus::Active | QueueStatus::Queued))
+            .map(|item| item.id)
+            .collect();
+        let mut torrents = Vec::new();
+        let mut n = 0u32;
+        for id in ids {
+            let (cancelled, tid) = q.cancel(id);
+            if cancelled {
+                n += 1;
+            }
+            if let Some(tid) = tid {
+                torrents.push(tid);
+            }
+        }
+        (q.get_state(), n, torrents)
+    };
+    if let Some(session) = state.torrent_session.lock().await.as_ref() {
+        for tid in cancelled_torrents {
+            let _ = session
+                .delete(librqbit::api::TorrentIdOrHash::Id(tid), false)
+                .await;
+        }
+    }
+    emit_queue_state_from_state(&app, state_to_emit);
     Ok(count)
 }
 
