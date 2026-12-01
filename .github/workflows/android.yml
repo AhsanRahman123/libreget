@@ -454,7 +454,7 @@ jobs:
           nohup "$ANDROID_HOME/emulator/emulator" -avd ci-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data > "${RUNNER_TEMP}/emulator.log" 2>&1 &
           EMU_PID=$!
           cleanup() {
-            adb emu kill >/dev/null 2>&1 || true
+            timeout 10s adb emu kill >/dev/null 2>&1 || true
             kill "$EMU_PID" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
@@ -500,12 +500,17 @@ jobs:
 
           SMOKE_APK="$(find android/gen/android/app/build/outputs/apk -path '*/release/*.apk' ! -name '*-unsigned.apk' | head -n 1)"
           test -n "$SMOKE_APK"
-          adb logcat -c
-          adb install -r "$SMOKE_APK"
-          adb shell am start -W -n com.openselena.libreget/.MainActivity
+          timeout 30s adb logcat -c
+          timeout 60s adb install -r "$SMOKE_APK"
+          timeout 30s adb shell am start -W -n com.openselena.libreget/.MainActivity
           sleep 18
-          adb logcat -d -v time > "${RUNNER_TEMP}/android-smoke-logcat.txt"
-          APP_PID="$(adb shell pidof -s com.openselena.libreget | tr -d '\r' || true)"
+          if ! kill -0 "$EMU_PID" 2>/dev/null; then
+            echo "Emulator process exited unexpectedly during app cold start:"
+            tail -n 100 "${RUNNER_TEMP}/emulator.log" || true
+            exit 1
+          fi
+          timeout 30s adb logcat -d -v time > "${RUNNER_TEMP}/android-smoke-logcat.txt"
+          APP_PID="$(timeout 30s adb shell pidof -s com.openselena.libreget | tr -d '\r' || true)"
           if grep -E "Process: com\.openselena\.libreget|LibreGetProcessRunner:.*failed|LibreGetAndroidPlugin:.*failed" "${RUNNER_TEMP}/android-smoke-logcat.txt"; then
             echo "App crash or runtime init failure detected in logcat!"
             exit 1
@@ -514,7 +519,7 @@ jobs:
             echo "App process com.openselena.libreget is not running after cold start!"
             exit 1
           fi
-          adb logcat -d -v time --pid="$APP_PID" > "${RUNNER_TEMP}/android-smoke-app-logcat.txt"
+          timeout 30s adb logcat -d -v time --pid="$APP_PID" > "${RUNNER_TEMP}/android-smoke-app-logcat.txt"
           if grep -E "FATAL EXCEPTION|ClassNotFoundException|UnsatisfiedLinkError|YoutubeDL\.init failed|FFmpeg\.init failed" "${RUNNER_TEMP}/android-smoke-app-logcat.txt"; then
             echo "Critical runtime error detected in LibreGet process logcat!"
             exit 1
