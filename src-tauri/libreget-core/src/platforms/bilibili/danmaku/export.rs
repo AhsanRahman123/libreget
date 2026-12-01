@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
-use anyhow::{anyhow, Result};
 use crate::core::tools::{report, ProgressFn};
+use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 
 use super::super::api::{ApiClient, BilibiliError};

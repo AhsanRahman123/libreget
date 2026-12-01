@@ -50,7 +50,11 @@ pub async fn download(
         .await
         .ok_or_else(|| anyhow!("gallery-dl nao esta instalado"))?;
     std::fs::create_dir_all(dest)?;
-    let mut args = vec!["-d".to_string(), dest.to_string(), "--write-metadata".to_string()];
+    let mut args = vec![
+        "-d".to_string(),
+        dest.to_string(),
+        "--write-metadata".to_string(),
+    ];
     if let Some(c) = cookies_file.filter(|c| !c.trim().is_empty()) {
         args.push("--cookies".to_string());
         args.push(c.to_string());
@@ -84,7 +88,8 @@ pub async fn download(
         }
     });
 
-    let out = super::run_external_streaming("gallery-dl", &bin, &args, Some(on_out), Some(on_err)).await?;
+    let out = super::run_external_streaming("gallery-dl", &bin, &args, Some(on_out), Some(on_err))
+        .await?;
     let files = files.lock().map(|g| g.clone()).unwrap_or_default();
     let tail = tail.lock().map(|g| g.clone()).unwrap_or_default();
     if !out.success && files.is_empty() {

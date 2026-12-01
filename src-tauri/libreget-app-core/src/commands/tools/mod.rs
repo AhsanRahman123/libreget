@@ -110,7 +110,9 @@ impl VirtualSaveTarget {
             return Ok(Self {
                 user_dest: libreget_core::fs_paths::ANDROID_MEDIA_DEFAULT_URI.to_string(),
                 local_path: dir.join(fallback),
-                export_dest_uri: Some(libreget_core::fs_paths::ANDROID_MEDIA_DEFAULT_URI.to_string()),
+                export_dest_uri: Some(
+                    libreget_core::fs_paths::ANDROID_MEDIA_DEFAULT_URI.to_string(),
+                ),
                 document_write_uri: None,
             });
         }
@@ -282,7 +284,10 @@ impl VirtualDirTarget {
     /// Recursively exports every file inside the staging directory and returns
     /// a map of `staged_local_path -> exported_uri` so nested result structs can
     /// remap all paths consistently.
-    pub(crate) async fn export_all_and_map(&self, app: &tauri::AppHandle) -> HashMap<String, String> {
+    pub(crate) async fn export_all_and_map(
+        &self,
+        app: &tauri::AppHandle,
+    ) -> HashMap<String, String> {
         let mut mapped = HashMap::new();
         if !self.is_virtual() {
             return mapped;

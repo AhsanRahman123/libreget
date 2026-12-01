@@ -968,69 +968,69 @@ pub fn resolve_active_cookies(
 
     #[cfg(feature = "desktop")]
     {
-    let b_choice = browser_selection.unwrap_or("auto").trim();
-    if b_choice.is_empty() || b_choice.eq_ignore_ascii_case("none") {
-        return ResolvedCookies::empty();
-    }
+        let b_choice = browser_selection.unwrap_or("auto").trim();
+        if b_choice.is_empty() || b_choice.eq_ignore_ascii_case("none") {
+            return ResolvedCookies::empty();
+        }
 
-    let target_browser = if b_choice.eq_ignore_ascii_case("auto") {
-        detect_system_default_browser().unwrap_or_else(|| "chrome".to_string())
-    } else {
-        b_choice.to_ascii_lowercase()
-    };
+        let target_browser = if b_choice.eq_ignore_ascii_case("auto") {
+            detect_system_default_browser().unwrap_or_else(|| "chrome".to_string())
+        } else {
+            b_choice.to_ascii_lowercase()
+        };
 
-    let browsers = list_detected_browsers();
-    let matched_browser = browsers.iter().find(|b| b.id == target_browser);
+        let browsers = list_detected_browsers();
+        let matched_browser = browsers.iter().find(|b| b.id == target_browser);
 
-    if target_browser == "firefox" || target_browser == "zen" || target_browser == "librewolf" {
-        if let Some(b) = matched_browser {
-            if b.available {
-                let prof_path = Path::new(&b.profile_dir);
-                if let Some(gecko_dir) = find_gecko_profile_dir(prof_path) {
-                    let domains = get_platform_cookie_domains(platform);
-                    if let Some(netscape_data) =
-                        extract_gecko_cookies_to_netscape(&gecko_dir, &domains)
-                    {
-                        let timestamp = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map(|d| d.as_millis())
-                            .unwrap_or(0);
-                        let rand_suffix: u32 = rand::random();
-                        let temp_file = temp_base.join(format!(
-                            "browser_cookies_{}_{:x}.txt",
-                            timestamp, rand_suffix
-                        ));
-                        let _ = fs::create_dir_all(&temp_base);
-                        if fs::write(&temp_file, netscape_data).is_ok() {
-                            #[cfg(unix)]
-                            {
-                                use std::os::unix::fs::PermissionsExt;
-                                let _ = fs::set_permissions(
-                                    &temp_file,
-                                    fs::Permissions::from_mode(0o600),
-                                );
+        if target_browser == "firefox" || target_browser == "zen" || target_browser == "librewolf" {
+            if let Some(b) = matched_browser {
+                if b.available {
+                    let prof_path = Path::new(&b.profile_dir);
+                    if let Some(gecko_dir) = find_gecko_profile_dir(prof_path) {
+                        let domains = get_platform_cookie_domains(platform);
+                        if let Some(netscape_data) =
+                            extract_gecko_cookies_to_netscape(&gecko_dir, &domains)
+                        {
+                            let timestamp = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_millis())
+                                .unwrap_or(0);
+                            let rand_suffix: u32 = rand::random();
+                            let temp_file = temp_base.join(format!(
+                                "browser_cookies_{}_{:x}.txt",
+                                timestamp, rand_suffix
+                            ));
+                            let _ = fs::create_dir_all(&temp_base);
+                            if fs::write(&temp_file, netscape_data).is_ok() {
+                                #[cfg(unix)]
+                                {
+                                    use std::os::unix::fs::PermissionsExt;
+                                    let _ = fs::set_permissions(
+                                        &temp_file,
+                                        fs::Permissions::from_mode(0o600),
+                                    );
+                                }
+                                return ResolvedCookies {
+                                    sandbox: Some(SafeCookieSandbox {
+                                        temp_path: temp_file,
+                                    }),
+                                    browser_arg: None,
+                                };
                             }
-                            return ResolvedCookies {
-                                sandbox: Some(SafeCookieSandbox {
-                                    temp_path: temp_file,
-                                }),
-                                browser_arg: None,
-                            };
                         }
                     }
                 }
             }
         }
-    }
 
-    let browser_arg = resolve_browser_cookie_arg(
-        &target_browser,
-        matched_browser.map(|b| b.profile_dir.as_str()),
-    );
-    ResolvedCookies {
-        sandbox: None,
-        browser_arg,
-    }
+        let browser_arg = resolve_browser_cookie_arg(
+            &target_browser,
+            matched_browser.map(|b| b.profile_dir.as_str()),
+        );
+        ResolvedCookies {
+            sandbox: None,
+            browser_arg,
+        }
     }
 }
 

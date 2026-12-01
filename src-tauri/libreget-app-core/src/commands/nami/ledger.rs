@@ -266,7 +266,8 @@ pub fn reconcile_disk_on(conn: &Connection) -> rusqlite::Result<ReconcileResult>
 
     #[cfg(not(test))]
     {
-        let mut candidate_dirs = vec![libreget_core::core::paths::default_downloads_dir().join("Nami")];
+        let mut candidate_dirs =
+            vec![libreget_core::core::paths::default_downloads_dir().join("Nami")];
         let default_user_out = libreget_core::core::paths::default_user_output_dir();
         if !libreget_core::fs_paths::is_virtual_output_uri(&default_user_out.to_string_lossy()) {
             let p = default_user_out.join("Nami");

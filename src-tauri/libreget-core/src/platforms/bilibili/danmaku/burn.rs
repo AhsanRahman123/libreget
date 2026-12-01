@@ -13,8 +13,10 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::core::tools::{
+    report, run_external_captured, subtitle, temp_dir, video_compress, ProgressFn,
+};
 use anyhow::{anyhow, Result};
-use crate::core::tools::{report, run_external_captured, subtitle, temp_dir, video_compress, ProgressFn};
 use serde::{Deserialize, Serialize};
 
 /// Id da tool no evento `tool-progress`.
@@ -616,9 +618,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_danmaku_burn_keeps_the_timing() {
-        let ffmpeg = crate::core::dependencies::ensure_ffmpeg()
-            .await
-            .unwrap();
+        let ffmpeg = crate::core::dependencies::ensure_ffmpeg().await.unwrap();
         let dir = std::env::temp_dir().join("libreget-danmaku-burn-live");
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("fonte.mp4");
@@ -722,9 +722,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_danmaku_burn_hits_the_size_target() {
-        let ffmpeg = crate::core::dependencies::ensure_ffmpeg()
-            .await
-            .unwrap();
+        let ffmpeg = crate::core::dependencies::ensure_ffmpeg().await.unwrap();
         let dir = std::env::temp_dir().join("libreget-danmaku-target-live");
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("fonte.mp4");

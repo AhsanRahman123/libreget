@@ -256,7 +256,12 @@ pub async fn dub(opts: DubOptions, progress: super::ProgressFn) -> anyhow::Resul
                 "[a]".to_string(),
             ]);
         } else {
-            args.extend(["-map".to_string(), "0:v".to_string(), "-map".to_string(), "1:a".to_string()]);
+            args.extend([
+                "-map".to_string(),
+                "0:v".to_string(),
+                "-map".to_string(),
+                "1:a".to_string(),
+            ]);
         }
         args.extend([
             "-c:v".to_string(),

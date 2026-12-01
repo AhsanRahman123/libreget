@@ -83,10 +83,7 @@ pub async fn tool_onnx_runtime_remove() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn tool_onnx_model_download(
-    app: tauri::AppHandle,
-    id: String,
-) -> Result<String, String> {
+pub async fn tool_onnx_model_download(app: tauri::AppHandle, id: String) -> Result<String, String> {
     onnx::download_model(&id, progress(&app))
         .await
         .map(|p| p.to_string_lossy().to_string())

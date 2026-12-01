@@ -337,31 +337,32 @@ pub async fn nami_resolve_facebook_avatar(
             "--range".to_string(),
             "1".to_string(),
         ];
-        let stdout_opt = if let Some(runner) = libreget_core::core::external_runner::external_runner() {
-            runner
-                .run("gallery-dl", &args, None)
-                .await
-                .ok()
-                .filter(|out| out.success)
-                .map(|out| out.stdout)
-        } else {
-            let mut cmd = Command::new(&bin);
-            cmd.args(&args);
-            cmd.stdin(Stdio::null());
-            cmd.stdout(Stdio::piped());
-            cmd.stderr(Stdio::null());
+        let stdout_opt =
+            if let Some(runner) = libreget_core::core::external_runner::external_runner() {
+                runner
+                    .run("gallery-dl", &args, None)
+                    .await
+                    .ok()
+                    .filter(|out| out.success)
+                    .map(|out| out.stdout)
+            } else {
+                let mut cmd = Command::new(&bin);
+                cmd.args(&args);
+                cmd.stdin(Stdio::null());
+                cmd.stdout(Stdio::piped());
+                cmd.stderr(Stdio::null());
 
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x08000000);
-            }
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x08000000);
+                }
 
-            cmd.output()
-                .ok()
-                .filter(|out| out.status.success())
-                .map(|out| out.stdout)
-        };
+                cmd.output()
+                    .ok()
+                    .filter(|out| out.status.success())
+                    .map(|out| out.stdout)
+            };
 
         if let Some(stdout_bytes) = stdout_opt {
             let stdout_str = String::from_utf8_lossy(&stdout_bytes);

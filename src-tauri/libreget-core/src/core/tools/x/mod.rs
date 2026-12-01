@@ -186,9 +186,7 @@ pub fn handle_from(input: &str) -> Option<String> {
 
 /// Pasta de dados da categoria: `<app_data>/tools/x`.
 pub fn x_dir() -> std::path::PathBuf {
-    let d = super::tools_dir()
-        .unwrap_or_else(super::temp_dir)
-        .join("x");
+    let d = super::tools_dir().unwrap_or_else(super::temp_dir).join("x");
     let _ = std::fs::create_dir_all(&d);
     d
 }

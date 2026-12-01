@@ -54,9 +54,7 @@ pub async fn tool_video_silence(
     if target.is_virtual() {
         opts.output_dir = target.local_str();
     }
-    let mut res = silence_cut::run(opts, progress(&app))
-        .await
-        .map_err(err)?;
+    let mut res = silence_cut::run(opts, progress(&app)).await.map_err(err)?;
     for item in &mut res.items {
         target.export_opt_path(&app, &mut item.output).await;
     }

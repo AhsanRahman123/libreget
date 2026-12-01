@@ -435,9 +435,10 @@ async fn run_ytdlp(
             }
         }
     });
-    let status = super::super::run_external_streaming("yt-dlp", &bin, &args, Some(on_out), Some(on_err))
-        .await
-        .map_err(|e| anyhow!("não foi possível iniciar o yt-dlp: {}", e))?;
+    let status =
+        super::super::run_external_streaming("yt-dlp", &bin, &args, Some(on_out), Some(on_err))
+            .await
+            .map_err(|e| anyhow!("não foi possível iniciar o yt-dlp: {}", e))?;
     let files = files.lock().map(|g| g.clone()).unwrap_or_default();
     let tail = tail.lock().map(|g| g.join("\n")).unwrap_or_default();
     if files.is_empty() {

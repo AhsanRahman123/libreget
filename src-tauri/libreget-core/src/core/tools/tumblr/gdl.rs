@@ -352,9 +352,10 @@ pub async fn download(
             }
         }
     });
-    let out = super::super::run_external_streaming("gallery-dl", &bin, &args, Some(on_out), Some(on_err))
-        .await
-        .map_err(|e| anyhow!("não foi possível iniciar o gallery-dl: {}", e))?;
+    let out =
+        super::super::run_external_streaming("gallery-dl", &bin, &args, Some(on_out), Some(on_err))
+            .await
+            .map_err(|e| anyhow!("não foi possível iniciar o gallery-dl: {}", e))?;
     let files = files.lock().map(|g| g.clone()).unwrap_or_default();
     let log_tail = tail.lock().map(|g| g.clone()).unwrap_or_default();
     if !out.success && files.is_empty() {

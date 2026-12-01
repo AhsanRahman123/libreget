@@ -304,76 +304,76 @@ pub fn nami_extract_browser_cookies(
 
     #[cfg(feature = "desktop")]
     {
-    let browsers = cookies::list_detected_browsers();
-    let target = if browser_id.eq_ignore_ascii_case("auto") {
-        cookies::detect_system_default_browser().unwrap_or_else(|| "chrome".to_string())
-    } else {
-        browser_id.to_ascii_lowercase()
-    };
+        let browsers = cookies::list_detected_browsers();
+        let target = if browser_id.eq_ignore_ascii_case("auto") {
+            cookies::detect_system_default_browser().unwrap_or_else(|| "chrome".to_string())
+        } else {
+            browser_id.to_ascii_lowercase()
+        };
 
-    let matched = browsers.into_iter().find(|b| b.id == target);
-    let browser = match matched {
-        Some(b) => b,
-        None => {
+        let matched = browsers.into_iter().find(|b| b.id == target);
+        let browser = match matched {
+            Some(b) => b,
+            None => {
+                return Err(format!(
+                    "Browser '{}' is not recognized or installed",
+                    browser_id
+                ))
+            }
+        };
+
+        if !browser.available {
             return Err(format!(
-                "Browser '{}' is not recognized or installed",
-                browser_id
-            ))
-        }
-    };
-
-    if !browser.available {
-        return Err(format!(
-            "Browser '{}' profile directory was not found on this system",
-            browser.name
-        ));
-    }
-
-    if browser.engine == "firefox" {
-        let prof_path = PathBuf::from(&browser.profile_dir);
-        let gecko_dir = cookies::find_gecko_profile_dir(&prof_path).ok_or_else(|| {
-            format!(
-                "Could not find cookies.sqlite in '{}' profile",
+                "Browser '{}' profile directory was not found on this system",
                 browser.name
-            )
-        })?;
-        let domains = cookies::get_platform_cookie_domains(&platform);
-        let netscape_data = cookies::extract_gecko_cookies_to_netscape(&gecko_dir, &domains)
-            .ok_or_else(|| {
+            ));
+        }
+
+        if browser.engine == "firefox" {
+            let prof_path = PathBuf::from(&browser.profile_dir);
+            let gecko_dir = cookies::find_gecko_profile_dir(&prof_path).ok_or_else(|| {
                 format!(
-                    "No active session cookies found in {} for {}",
-                    browser.name, platform
+                    "Could not find cookies.sqlite in '{}' profile",
+                    browser.name
                 )
             })?;
+            let domains = cookies::get_platform_cookie_domains(&platform);
+            let netscape_data = cookies::extract_gecko_cookies_to_netscape(&gecko_dir, &domains)
+                .ok_or_else(|| {
+                    format!(
+                        "No active session cookies found in {} for {}",
+                        browser.name, platform
+                    )
+                })?;
 
-        let config_dir = libreget_nami_dir()?;
-        let cookies_dir = config_dir.join("cookies");
-        fs::create_dir_all(&cookies_dir).map_err(|e| e.to_string())?;
+            let config_dir = libreget_nami_dir()?;
+            let cookies_dir = config_dir.join("cookies");
+            fs::create_dir_all(&cookies_dir).map_err(|e| e.to_string())?;
 
-        let file_name = format!("{}.com_cookies.txt", platform.to_lowercase());
-        let target_path = cookies_dir.join(&file_name);
-        fs::write(&target_path, &netscape_data).map_err(|e| e.to_string())?;
+            let file_name = format!("{}.com_cookies.txt", platform.to_lowercase());
+            let target_path = cookies_dir.join(&file_name);
+            fs::write(&target_path, &netscape_data).map_err(|e| e.to_string())?;
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600));
+            }
+
+            let line_count = netscape_data
+                .lines()
+                .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+                .count();
+            return Ok(Some(format!(
+                "Successfully extracted {} cookies from {}",
+                line_count, browser.name
+            )));
         }
 
-        let line_count = netscape_data
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-            .count();
-        return Ok(Some(format!(
-            "Successfully extracted {} cookies from {}",
-            line_count, browser.name
-        )));
-    }
-
-    Ok(Some(format!(
-        "{} verified and connected via native browser engine bridge",
-        browser.name
-    )))
+        Ok(Some(format!(
+            "{} verified and connected via native browser engine bridge",
+            browser.name
+        )))
     }
 }
 

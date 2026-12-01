@@ -132,7 +132,8 @@ pub async fn download(
             }
         }
     });
-    let res = super::run_external_streaming("ffmpeg", &ffmpeg, &args, Some(on_out), Some(on_err)).await?;
+    let res =
+        super::run_external_streaming("ffmpeg", &ffmpeg, &args, Some(on_out), Some(on_err)).await?;
     let secs = secs_cell.lock().map(|g| *g).unwrap_or(0.0);
     let tail = tail_cell.lock().map(|g| g.clone()).unwrap_or_default();
     if !res.success {

@@ -255,7 +255,12 @@ async fn clean_one(ffmpeg: &Path, opts: &CleanOptions, input: &str) -> anyhow::R
     match ext.as_str() {
         "wav" => args.extend(["-c:a".into(), "pcm_s16le".into()]),
         "flac" => args.extend(["-c:a".into(), "flac".into()]),
-        "mp3" => args.extend(["-c:a".into(), "libmp3lame".into(), "-b:a".into(), "192k".into()]),
+        "mp3" => args.extend([
+            "-c:a".into(),
+            "libmp3lame".into(),
+            "-b:a".into(),
+            "192k".into(),
+        ]),
         _ => args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]),
     }
     args.push(output.to_string_lossy().to_string());

@@ -208,7 +208,10 @@ pub fn app_capabilities_for(is_mobile: bool) -> AppCapabilities {
         nami_ready: true,
         tools_page: desktop,
         tools_ready: if is_mobile {
-            MOBILE_TOOLS_READY.iter().map(|s| (*s).to_string()).collect()
+            MOBILE_TOOLS_READY
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
         } else {
             Vec::new()
         },

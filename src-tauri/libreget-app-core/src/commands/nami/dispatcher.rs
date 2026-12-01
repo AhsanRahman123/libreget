@@ -810,7 +810,13 @@ async fn run_process_stream(
             let t_err = tracker.clone();
             let on_stderr = Arc::new(move |line: String| t_err.handle_stderr_line(&line));
             let out = runner
-                .run_streaming(tool_name, args, reg.cancel_token.clone(), on_stdout, on_stderr)
+                .run_streaming(
+                    tool_name,
+                    args,
+                    reg.cancel_token.clone(),
+                    on_stdout,
+                    on_stderr,
+                )
                 .await
                 .map_err(|e| format!("Failed to start {} on external runner: {}", tool_name, e))?;
             (out.success, out.exit_code)
@@ -851,7 +857,10 @@ async fn run_process_stream(
             cancelled: false,
         }
     } else {
-        let err_tail = tracker.stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
+        let err_tail = tracker
+            .stderr_tail
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let err_msg = err_tail.iter().cloned().collect::<Vec<_>>().join("\n");
         DownloadResult {
             success: false,
