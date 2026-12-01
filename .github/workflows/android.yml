@@ -466,15 +466,15 @@ jobs:
                   if "=" in line:
                       k, v = line.split("=", 1)
                       kv[k.strip()] = v.strip()
-          kv["hw.ramSize"] = "4096"
+          kv["hw.ramSize"] = "3072"
           kv["vm.heapSize"] = "576"
           kv["disk.dataPartition.size"] = "4096M"
-          kv["hw.cpu.ncore"] = "4"
+          kv["hw.cpu.ncore"] = "2"
           p.write_text("\n".join(f"{k}={v}" for k, v in kv.items()) + "\n")
           PY
           ls -la "$ANDROID_AVD_HOME"
           "$ANDROID_HOME/emulator/emulator" -list-avds
-          nohup "$ANDROID_HOME/emulator/emulator" -avd ci-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -no-snapshot-save -no-metrics -memory 4096 -wipe-data > "${RUNNER_TEMP}/emulator.log" 2>&1 &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd ci-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -no-snapshot-save -no-metrics -memory 3072 -wipe-data > "${RUNNER_TEMP}/emulator.log" 2>&1 &
           EMU_PID=$!
           LOGCAT_PID=""
           cleanup() {
@@ -528,14 +528,14 @@ jobs:
 
           SMOKE_APK="$(find android/gen/android/app/build/outputs/apk -path '*/release/*.apk' ! -name '*-unsigned.apk' | head -n 1)"
           test -n "$SMOKE_APK"
-          timeout 15s adb logcat -b main,crash -c </dev/null || true
+          timeout 15s adb logcat -b main,system,crash -c </dev/null || true
           rm -f "${RUNNER_TEMP}/android-smoke-logcat.txt"
           ( python3 - "${RUNNER_TEMP}/android-smoke-logcat.txt" <<'PY'
           import os, pty, select, signal, subprocess, sys
           out_path = sys.argv[1]
           master_fd, slave_fd = pty.openpty()
           proc = subprocess.Popen(
-              ["adb", "logcat", "-b", "main,crash", "-v", "time"],
+              ["adb", "logcat", "-b", "main,system,crash", "-v", "time"],
               stdin=subprocess.DEVNULL,
               stdout=slave_fd,
               stderr=slave_fd,
@@ -578,14 +578,16 @@ jobs:
           timeout 60s adb install -r "$SMOKE_APK" </dev/null
           timeout 30s adb shell am start -W -n com.openselena.libreget/.MainActivity </dev/null
           LAST_PID=""
-          for tick in $(seq 1 9); do
-            sleep 2
+          for delay_s in 4 4 5 5; do
+            sleep "$delay_s"
             if ! kill -0 "$EMU_PID" 2>/dev/null; then
-              echo "Emulator process exited unexpectedly at +$((tick * 2))s during app cold start:"
+              echo "Emulator process exited unexpectedly during app cold start at $(date -u +%T):"
               tail -n 100 "${RUNNER_TEMP}/emulator.log" || true
               exit 1
             fi
+            STATE_NOW="$(timeout 5s adb get-state </dev/null 2>/dev/null || echo 'timeout')"
             PID_NOW="$(timeout 5s adb shell pidof -s com.openselena.libreget </dev/null | tr -d '\r' || true)"
+            echo "[smoke $(date -u +%T)] adb=${STATE_NOW} pid=${PID_NOW:-none}"
             if [ -n "$PID_NOW" ]; then
               LAST_PID="$PID_NOW"
             fi
@@ -607,7 +609,11 @@ jobs:
           fi
           if [ -z "$APP_PID" ]; then
             echo "App process com.openselena.libreget is not running after cold start! (last seen PID: ${LAST_PID:-none}, adb state=$(adb get-state 2>/dev/null || true))"
-            tail -n 80 "${RUNNER_TEMP}/android-smoke-logcat.txt" || true
+            echo "=== Guest uptime & exit-info ==="
+            timeout 15s adb shell "cat /proc/uptime; dumpsys activity exit-info com.openselena.libreget | head -n 80" </dev/null || true
+            echo "=== Recent process deaths / crashes in logcat ==="
+            grep -E "libreget|AndroidRuntime|FATAL EXCEPTION|WIN DEATH|has died|ActivityManager|lowmemory" "${RUNNER_TEMP}/android-smoke-logcat.txt" | tail -n 80 || true
+            timeout 15s adb shell "logcat -b main,system,crash -d -v time -t 400" </dev/null > "${RUNNER_TEMP}/android-smoke-post-logcat.txt" || true
             exit 1
           fi
           grep -E "\([[:space:]]*${APP_PID}\):" "${RUNNER_TEMP}/android-smoke-logcat.txt" > "${RUNNER_TEMP}/android-smoke-app-logcat.txt" || true
