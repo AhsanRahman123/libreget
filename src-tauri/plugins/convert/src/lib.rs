@@ -79,18 +79,20 @@ impl LibregetPlugin for ConvertPlugin {
 
                     let mut virtual_export: Option<(String, String, std::path::PathBuf)> = None;
                     if libreget_core::fs_paths::is_virtual_output_uri(&options.output_path) {
-                        let trimmed = options.output_path.trim();
+                        let trimmed = options.output_path.trim().to_string();
                         let (base_uri, file_name) = match trimmed.rsplit_once('/') {
-                            Some((dir, name)) if !name.is_empty() => (dir, name),
-                            _ => (trimmed, "converted.mp4"),
+                            Some((dir, name)) if !name.is_empty() => {
+                                (dir.to_string(), name.to_string())
+                            }
+                            _ => (trimmed.clone(), "converted.mp4".to_string()),
                         };
-                        let stage_dir = libreget_core::fs_paths::resolve_local_output_dir(base_uri)
-                            .join(format!("convert_stage_{}", conversion_id));
+                        let stage_dir =
+                            libreget_core::fs_paths::resolve_local_output_dir(&base_uri)
+                                .join(format!("convert_stage_{}", conversion_id));
                         let _ = std::fs::create_dir_all(&stage_dir);
-                        let local_out = stage_dir.join(file_name);
+                        let local_out = stage_dir.join(&file_name);
                         options.output_path = local_out.to_string_lossy().into_owned();
-                        virtual_export =
-                            Some((base_uri.to_string(), file_name.to_string(), stage_dir));
+                        virtual_export = Some((base_uri, file_name, stage_dir));
                     } else if let Some(dest_uri) = explicit_dest {
                         let file_name = std::path::Path::new(&options.output_path)
                             .file_name()

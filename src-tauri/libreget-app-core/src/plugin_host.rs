@@ -183,9 +183,10 @@ impl<R: Runtime + 'static> PluginHost for PluginHostImpl<R> {
         organize_by_platform: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PathBuf>> + Send + 'a>> {
         Box::pin(async move {
+            let app = (&self.app as &dyn std::any::Any).downcast_ref::<tauri::AppHandle>()?;
             crate::providers::app_hooks()
                 .post_download_export(
-                    &self.app,
+                    app,
                     file_path,
                     title,
                     platform,
