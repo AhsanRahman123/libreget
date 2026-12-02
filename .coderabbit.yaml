@@ -1,0 +1,96 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  poem: false
+  collapse_walkthrough: true
+  enable_prompt_for_ai_agents: true
+  abort_on_close: true
+  disable_cache: false
+
+  slop_detection:
+    enabled: true
+    include_all_authors: false
+
+  path_filters:
+    - "**"
+    - "!src/lib/i18n/*.json"
+    - "!src/lib/i18n/keys.ts"
+    - "!build/**"
+    - "!.svelte-kit/**"
+    - "!dist/**"
+    - "!pnpm-lock.yaml"
+    - "!src-tauri/Cargo.lock"
+    - "!**/package-lock.json"
+
+  path_instructions:
+    - path: "src-tauri/**"
+      instructions: |
+        - Flag `.unwrap()` / `.expect()` in runtime, IPC, or plugin paths; prefer proper `Result` error propagation.
+        - Check Tauri v2 command inputs, `src-tauri/capabilities/` least-privilege permissions, local HTTP bridge (`127.0.0.1`) / MCP request authentication, and ensure cookies or credentials are never logged or exposed.
+        - Check async Tokio blocking hazards, SQLite/WAL concurrency, and Windows/macOS/Linux path handling.
+    - path: "src/**"
+      instructions: |
+        - Enforce Svelte 5 runes (`$state`, `$derived`, `$effect`), design tokens from `src/app.css`, and keyboard/ARIA accessibility without `svelte-ignore a11y_` workarounds on interactive controls.
+        - Ensure new UI strings are added only to `src/lib/i18n/en.json` (not hardcoded or machine-translated into other locales).
+    - path: "browser-extension/**"
+      instructions: |
+        - Keep shared files in `chrome/` and `firefox/` synced (`pnpm extension:sync`) and validate MV3 permissions, service-worker user-gesture boundaries, bounded storage writes, and explicit `http://`/`https://` URL handling.
+    - path: "android*/**"
+      instructions: |
+        - Check R8/ProGuard keep rules, AndroidManifest foreground-service types/permissions, and scoped storage / SAF path handling.
+    - path: ".github/workflows/**"
+      instructions: |
+        - Verify pinned third-party action commit SHAs, minimal `permissions:`, safe `${{ ... }}` expression handling against script injection, and no secret exposure in workflow logs or uploaded artifacts.
+
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 5
+    drafts: false
+    base_branches:
+      - ".*"
+    ignore_title_keywords:
+      - "WIP"
+      - "[skip review]"
+      - "chore(release)"
+    ignore_usernames:
+      - "dependabot[bot]"
+      - "hosted-weblate[bot]"
+
+  tools:
+    clippy:
+      enabled: true
+    gitleaks:
+      enabled: true
+    trufflehog:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    osvScanner:
+      enabled: true
+    semgrep:
+      enabled: true
+    shellcheck:
+      enabled: true
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: true
+  automatic_linking_mode: "disabled"
+  learnings:
+    scope: "local"
+    approval_delay: 2
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "AGENTS.md"
+      - "CONTRIBUTING.md"
+      - "DESIGN.md"
+      - "GLOSSARY.md"
+      - "ACCESSIBILITY.md"
