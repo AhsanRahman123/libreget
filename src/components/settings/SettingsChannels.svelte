@@ -4,6 +4,7 @@
   import { t, locale as i18nLocale } from "$lib/i18n";
   import { get } from "svelte/store";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { askConfirm } from "$lib/stores/confirm-store.svelte";
   import timeAgo from "$lib/time-ago";
 
   type Channel = {
@@ -59,7 +60,7 @@
   }
 
   async function removeChannel(id: string) {
-    if (!confirm($t("settings.channels.remove_confirm"))) return;
+    if (!(await askConfirm($t("settings.channels.remove_confirm") as string, { confirmLabel: $t("tools.common.remove") as string }))) return;
     try {
       await invoke("channel_remove", { id });
       await load();

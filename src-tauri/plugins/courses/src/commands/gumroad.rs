@@ -260,6 +260,7 @@ pub async fn start_gumroad_download(
 
         match result {
             Ok(()) => {
+                crate::finalize_course_export(&output_dir, &product.name, true).await;
                 let _ = app.emit(
                     "download-complete",
                     &GumroadDownloadCompleteEvent {
@@ -271,6 +272,7 @@ pub async fn start_gumroad_download(
             }
             Err(e) => {
                 tracing::error!("[gumroad] download error for '{}': {}", product.name, e);
+                crate::finalize_course_export(&output_dir, &product.name, false).await;
                 let _ = app.emit(
                     "download-complete",
                     &GumroadDownloadCompleteEvent {

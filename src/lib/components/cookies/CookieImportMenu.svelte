@@ -88,7 +88,9 @@
     cursor: pointer;
     transition: filter 120ms;
   }
-  .trigger:hover { filter: brightness(1.1); }
+  @media (hover: hover) {
+    .trigger:hover { filter: brightness(1.1); }
+  }
   .menu {
     position: absolute;
     top: calc(100% + 4px);
@@ -116,7 +118,9 @@
     cursor: pointer;
     transition: background 120ms;
   }
-  .menu-item:hover { background: color-mix(in oklab, var(--button) 40%, transparent); color: var(--secondary); }
+  @media (hover: hover) {
+    .menu-item:hover { background: color-mix(in oklab, var(--button) 40%, transparent); color: var(--secondary); }
+  }
   .menu-item svg { margin-top: 2px; flex-shrink: 0; }
   .item-text { display: flex; flex-direction: column; gap: 2px; }
   .item-title { font-size: 13px; font-weight: 500; }

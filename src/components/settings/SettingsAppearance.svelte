@@ -1,10 +1,17 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { t } from "$lib/i18n";
+  import { isAndroid } from "$lib/platform";
+  import {
+    loadDynamicThemePalette,
+    type DynamicThemePalette,
+  } from "$lib/stores/settings-store.svelte";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { getCapabilities } from "$lib/stores/capabilities.svelte";
   import RichPresencePanel from "./RichPresencePanel.svelte";
   import SettingsDrillBack from "./SettingsDrillBack.svelte";
   import SettingsDrillItem from "./SettingsDrillItem.svelte";
+  import MobileSelect from "$components/common/MobileSelect.svelte";
   import {
     getSettings,
     updateSettings,
@@ -22,6 +29,15 @@
   let selectedInMore = $derived(MORE_THEME_IDS.has(settings?.appearance?.theme ?? ""));
   let moreThemesOpen = $state(false);
   let rpcDrillOpen = $state(false);
+  let dynamicPalette = $state<DynamicThemePalette | null>(null);
+
+  onMount(() => {
+    if (isAndroid()) {
+      void loadDynamicThemePalette().then((res) => {
+        if (res?.supported) dynamicPalette = res;
+      });
+    }
+  });
 
   $effect(() => {
     if (selectedInMore) moreThemesOpen = true;
@@ -41,20 +57,25 @@
           <span class="setting-label">{$t('settings.appearance.language')}</span>
           <span class="setting-path">{$t('settings.appearance.lang_en')} · {$t('settings.appearance.lang_zh')} · {$t('settings.appearance.lang_pt')}</span>
         </div>
-        <select class="select" value={settings.appearance.language} onchange={changeLanguage} aria-label={$t('settings.appearance.language') as string}>
-          <option value="en">{$t('settings.appearance.lang_en')}</option>
-          <option value="ru">{$t('settings.appearance.lang_ru')}</option>
-          <option value="pt">{$t('settings.appearance.lang_pt')}</option>
-          <option value="zh">{$t('settings.appearance.lang_zh')}</option>
-          <option value="zh-TW">{$t('settings.appearance.lang_zh_tw')}</option>
-          <option value="ja">{$t('settings.appearance.lang_ja')}</option>
-          <option value="it">{$t('settings.appearance.lang_it')}</option>
-          <option value="fr">{$t('settings.appearance.lang_fr')}</option>
-          <option value="es">{$t('settings.appearance.lang_es')}</option>
-          <option value="el">{$t('settings.appearance.lang_el')}</option>
-          <option value="fa">{$t('settings.appearance.lang_fa')}</option>
-          <option value="lo">{$t('settings.appearance.lang_lo')}</option>
-        </select>
+        <MobileSelect
+          value={settings.appearance.language}
+          ariaLabel={$t('settings.appearance.language') as string}
+          onchange={changeLanguage}
+          options={[
+            { value: "en", label: $t('settings.appearance.lang_en') as string },
+            { value: "ru", label: $t('settings.appearance.lang_ru') as string },
+            { value: "pt", label: $t('settings.appearance.lang_pt') as string },
+            { value: "zh", label: $t('settings.appearance.lang_zh') as string },
+            { value: "zh-TW", label: $t('settings.appearance.lang_zh_tw') as string },
+            { value: "ja", label: $t('settings.appearance.lang_ja') as string },
+            { value: "it", label: $t('settings.appearance.lang_it') as string },
+            { value: "fr", label: $t('settings.appearance.lang_fr') as string },
+            { value: "es", label: $t('settings.appearance.lang_es') as string },
+            { value: "el", label: $t('settings.appearance.lang_el') as string },
+            { value: "fa", label: $t('settings.appearance.lang_fa') as string },
+            { value: "lo", label: $t('settings.appearance.lang_lo') as string },
+          ]}
+        />
       </div>
       {#if caps.autostart}
         <div class="divider"></div>
@@ -162,6 +183,30 @@
             <span class="theme-name">{theme.labelKey ? $t(theme.labelKey) : theme.label}</span>
           </button>
         {/each}
+        {#if dynamicPalette?.supported}
+          <button
+            class="theme-card"
+            class:active={settings.appearance.theme === "material-you"}
+            onclick={() => changeTheme("material-you")}
+          >
+            <div class="theme-preview">
+              <div
+                class="preview-bg"
+                style:background={dynamicPalette.palette["--surface-src"] ?? "#211F26"}
+              >
+                <div
+                  class="preview-text"
+                  style:color={dynamicPalette.palette["--secondary"] ?? "#E6E1E5"}
+                >Aa</div>
+                <div
+                  class="preview-accent"
+                  style:background={dynamicPalette.palette["--accent"] ?? "#FF9D24"}
+                ></div>
+              </div>
+            </div>
+            <span class="theme-name">Material You</span>
+          </button>
+        {/if}
       </div>
       {#if !moreThemesOpen}
         <button type="button" class="more-themes-toggle" onclick={() => { moreThemesOpen = true; }}>

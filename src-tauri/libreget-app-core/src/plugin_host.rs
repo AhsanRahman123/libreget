@@ -173,4 +173,26 @@ impl<R: Runtime + 'static> PluginHost for PluginHostImpl<R> {
     fn emit_download_log(&self, download_id: u64, line: &str) {
         libreget_core::core::log_hook::emit_log(download_id, line);
     }
+
+    fn export_output<'a>(
+        &'a self,
+        file_path: &'a std::path::Path,
+        title: &'a str,
+        platform: &'a str,
+        destination_uri: &'a str,
+        organize_by_platform: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PathBuf>> + Send + 'a>> {
+        Box::pin(async move {
+            crate::providers::app_hooks()
+                .post_download_export(
+                    &self.app,
+                    file_path,
+                    title,
+                    platform,
+                    destination_uri,
+                    organize_by_platform,
+                )
+                .await
+        })
+    }
 }

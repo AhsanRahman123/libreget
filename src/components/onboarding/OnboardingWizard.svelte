@@ -17,6 +17,7 @@
   import { completeOnboarding } from "$lib/stores/onboarding-store.svelte";
   import { refreshYtdlpStatus } from "$lib/stores/dependency-store.svelte";
   import Mascot from "$components/mascot/Mascot.svelte";
+  import MobileSelect from "$components/common/MobileSelect.svelte";
 
   type DependencyStatus = {
     name: string;
@@ -60,6 +61,17 @@
     if (dialogEl && !dialogEl.open) {
       dialogEl.showModal();
     }
+    const el = dialogEl;
+    if (!el) return;
+    const onAndroidBack = () => {
+      if (step > 1) {
+        back();
+      } else {
+        void skip();
+      }
+    };
+    el.addEventListener("android-back", onAndroidBack);
+    return () => el.removeEventListener("android-back", onAndroidBack);
   });
 
   $effect(() => {
@@ -125,8 +137,8 @@
     }
   }
 
-  async function changeLanguage(e: Event) {
-    const value = (e.target as HTMLSelectElement).value;
+  async function changeLanguage(e: Event | string) {
+    const value = typeof e === "string" ? e : (e.target as HTMLSelectElement).value;
     await updateSettings({ appearance: { language: value } });
     await loadTranslations(value, "/");
     locale.set(value);
@@ -184,19 +196,16 @@
           <h2>{$t("onboarding.welcome_title")}</h2>
           <p class="step-desc">{$t("onboarding.welcome_desc")}</p>
           <div class="pref-list">
-            <label class="pref-row" for="onboarding-language">
+            <div class="pref-row">
               <span class="pref-label">{$t("onboarding.language_label")}</span>
-              <select
-                id="onboarding-language"
-                class="pref-select"
+              <MobileSelect
+                className="pref-select"
+                ariaLabel={$t("onboarding.language_label") as string}
                 value={settings?.appearance.language || $locale || "en"}
+                options={LANGUAGES.map(([value, label]) => ({ value, label }))}
                 onchange={changeLanguage}
-              >
-                {#each LANGUAGES as [code, name] (code)}
-                  <option value={code}>{name}</option>
-                {/each}
-              </select>
-            </label>
+              />
+            </div>
             <div class="pref-row">
               <span class="pref-label">{$t("onboarding.theme_label")}</span>
               <div class="segmented" role="radiogroup" aria-label={$t("onboarding.theme_label")}>
@@ -555,11 +564,11 @@
     color: var(--text);
   }
 
-  .pref-select {
+  .pref-row :global(.pref-select) {
     max-width: 200px;
   }
 
-  .pref-select:focus-visible {
+  .pref-row :global(.pref-select:focus-visible) {
     outline: var(--focus-ring);
     outline-offset: var(--focus-ring-offset);
   }

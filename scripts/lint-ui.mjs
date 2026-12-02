@@ -78,6 +78,8 @@ export const PLUGIN_ROUTES = [
 export const MOBILE_SHELL_ROUTES = [
   "/",
   "/downloads",
+  "/tools",
+  "/nami",
   "/settings",
   "/marketplace",
   "/courses",
@@ -220,6 +222,9 @@ export function buildTauriMockInitScript(theme = "dark", options = {}) {
           });
         } catch {}
         document.documentElement.setAttribute("data-platform", "android");
+        document.documentElement.setAttribute("data-shell", "android");
+      } else {
+        document.documentElement.setAttribute("data-shell", "mac");
       }
       try {
         localStorage.setItem("libreget_last_seen_version", "0.12.0");
@@ -244,9 +249,25 @@ export function buildTauriMockInitScript(theme = "dark", options = {}) {
             systemTray: false,
             hotkeys: false,
             autostart: false,
-            namiReady: false,
+            namiReady: true,
             toolsPage: false,
-            toolsReady: [],
+            toolsReady: [
+              "yt-download",
+              "yt-metadata",
+              "yt-thumbnails",
+              "yt-subtitles",
+              "yt-comments",
+              "yt-livechat",
+              "yt-sponsorblock",
+              "yt-dislikes",
+              "yt-frames",
+              "video-convert",
+              "video-compress",
+              "video-gif",
+              "video-silence",
+              "video-subconvert",
+              "video-subresync",
+            ],
           }
         : {
             isMobile: false,
@@ -623,9 +644,12 @@ async function auditTarget(browser, baseUrl, surface, target, themes, policy) {
             document.documentElement.classList.toggle("dark", isDark);
             if (isMobile) {
               document.documentElement.setAttribute("data-platform", "android");
+              document.documentElement.setAttribute("data-shell", "android");
               document.documentElement.style.setProperty("--android-top-inset", "28px");
               document.documentElement.style.setProperty("--android-bottom-inset", "24px");
               document.documentElement.style.setProperty("--android-ime-bottom", "0px");
+            } else {
+              document.documentElement.setAttribute("data-shell", "mac");
             }
           },
           { t: theme, isDark: isDarkScheme, isMobile: surface === "mobile" }

@@ -4,6 +4,7 @@
   import { onDestroy, onMount } from "svelte";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { askConfirm } from "$lib/stores/confirm-store.svelte";
   import { errText, fmtBytes, onToolProgress, pct, pickDir, reveal, type ToolProgress } from "$lib/tools/rt";
 
   type DupeFile = { path: string; modified: string | null };
@@ -48,7 +49,7 @@
 
   async function del() {
     if (!selected.size) return;
-    if (!confirm(`${$t("tools.dupes.delete_confirm")} (${selected.size})`)) return;
+    if (!(await askConfirm(`${$t("tools.dupes.delete_confirm")} (${selected.size})`, { confirmLabel: $t("tools.common.remove") as string }))) return;
     try {
       const r = await invoke<{ deleted: string[]; failed: string[] }>("tool_dupes_delete", { paths: [...selected] });
       showToast(r.failed.length ? "info" : "success", `${r.deleted.length} ${$t("tools.dupes.deleted")}`);

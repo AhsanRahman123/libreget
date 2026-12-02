@@ -11,6 +11,7 @@
   import { getUpdateInfo, getIsUpdating, performUpdate } from "$lib/stores/update-store.svelte";
   import { getUpdateErrorMessage } from "$lib/updater";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { askConfirm } from "$lib/stores/confirm-store.svelte";
   import { refreshYtdlpStatus } from "$lib/stores/dependency-store.svelte";
   import { isDebugEnabled, setDebugEnabled, setDebugPanelOpen } from "$lib/stores/debug-store.svelte";
   import ContextHint from "$components/hints/ContextHint.svelte";
@@ -643,7 +644,7 @@
   }
 
   async function handleReset() {
-    if (!confirm($t("settings.advanced.reset_confirm"))) return;
+    if (!(await askConfirm($t("settings.advanced.reset_confirm") as string, { confirmLabel: $t("settings.advanced.reset") as string }))) return;
     resetting = true;
     try {
       await resetSettings();

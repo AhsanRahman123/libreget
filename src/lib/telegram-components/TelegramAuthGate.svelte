@@ -392,8 +392,10 @@
     color: var(--secondary);
     border-color: var(--input-border);
   }
-  .ghost:hover {
-    background: var(--sidebar-highlight);
+  @media (hover: hover) {
+    .ghost:hover {
+      background: var(--sidebar-highlight);
+    }
   }
   .muted {
     color: var(--tertiary);

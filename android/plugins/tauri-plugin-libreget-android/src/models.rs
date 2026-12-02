@@ -152,6 +152,8 @@ pub struct AuthWebViewRequest {
     pub initialization_script: Option<String>,
     pub user_agent: Option<String>,
     pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub incognito: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +165,8 @@ pub struct AuthCookieEntry {
     pub path: String,
     pub http_only: bool,
     pub secure: bool,
+    #[serde(default)]
+    pub expires: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -190,9 +194,49 @@ pub struct UdemyApiGetResult {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PendingShareItem {
+    pub url: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PendingSharesResult {
     #[serde(default)]
     pub urls: Vec<String>,
+    #[serde(default)]
+    pub items: Vec<PendingShareItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicThemeArgs {
+    pub dark: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicThemePalette {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub dark: bool,
+    #[serde(default)]
+    pub palette: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickShareStatus {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickShareArgs {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -332,6 +376,8 @@ pub enum BridgeChannelEvent {
     #[serde(rename_all = "camelCase")]
     Share {
         url: String,
+        #[serde(default)]
+        mode: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     ServiceAction {

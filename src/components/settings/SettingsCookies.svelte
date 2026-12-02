@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { open as openShell } from "@tauri-apps/plugin-shell";
+  import { isAndroid } from "$lib/platform";
   import { saveFilePath } from "$lib/platform-picker";
+  import { reveal } from "$lib/tools/rt";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
@@ -481,9 +482,13 @@
   async function openCookiesDir() {
     if (!cookiesDir) return;
     try {
-      await openShell(cookiesDir);
+      await reveal(cookiesDir);
     } catch (e) {
-      console.warn("[cookies] open dir failed", e);
+      if (isAndroid()) {
+        showToast("info", cookiesDir);
+      } else {
+        console.warn("[cookies] open dir failed", e);
+      }
     }
   }
 
@@ -798,7 +803,9 @@
     cursor: pointer;
     transition: border-color 120ms, color 120ms;
   }
-  .ghost-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  @media (hover: hover) {
+    .ghost-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  }
   .ghost-btn:disabled { opacity: 0.4; cursor: not-allowed; }
   .ghost-btn.subtle { color: var(--tertiary); }
   .loading { display: flex; flex-direction: column; gap: 12px; }
@@ -850,7 +857,9 @@
     cursor: pointer;
     padding: 0;
   }
-  .add-toggle:hover { filter: brightness(1.2); }
+  @media (hover: hover) {
+    .add-toggle:hover { filter: brightness(1.2); }
+  }
   .add-hint { margin: 4px 0 0; font-size: 11px; color: var(--tertiary); }
   .add-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .add-form input {
@@ -894,7 +903,9 @@
     font-size: 13px;
     cursor: pointer;
   }
-  .danger-btn:hover { filter: brightness(1.1); }
+  @media (hover: hover) {
+    .danger-btn:hover { filter: brightness(1.1); }
+  }
   .bilibili-importers {
     display: flex;
     gap: 8px;
@@ -911,7 +922,9 @@
     font-size: 12px;
     cursor: pointer;
   }
-  .importer-btn:hover {
-    background: color-mix(in oklab, var(--text) 6%, transparent);
+  @media (hover: hover) {
+    .importer-btn:hover {
+      background: color-mix(in oklab, var(--text) 6%, transparent);
+    }
   }
 </style>

@@ -843,9 +843,11 @@
     transition: transform 200ms ease, background 200ms ease;
   }
 
-  .big-play:hover {
-    transform: translate(-50%, -50%) scale(1.06);
-    background: var(--accent);
+  @media (hover: hover) {
+    .big-play:hover {
+      transform: translate(-50%, -50%) scale(1.06);
+      background: var(--accent);
+    }
   }
 
   .big-play svg {
@@ -940,24 +942,26 @@
     flex: 0 0 auto;
   }
 
-  .icon-btn[aria-label]:hover::after,
-  .back[aria-label]:hover::after {
-    content: attr(aria-label);
-    position: absolute;
-    bottom: calc(100% + 8px);
-    left: 50%;
-    transform: translateX(-50%);
-    padding: 4px 8px;
-    background: color-mix(in oklab, black 92%, transparent);
-    color: white;
-    font-size: 11px;
-    font-weight: 500;
-    white-space: nowrap;
-    border-radius: 4px;
-    pointer-events: none;
-    z-index: 10;
-    border: 1px solid color-mix(in oklab, white 14%, transparent);
-    animation: tip-in 120ms ease-out 400ms both;
+  @media (hover: hover) {
+    .icon-btn[aria-label]:hover::after,
+    .back[aria-label]:hover::after {
+      content: attr(aria-label);
+      position: absolute;
+      bottom: calc(100% + 8px);
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 4px 8px;
+      background: color-mix(in oklab, black 92%, transparent);
+      color: white;
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+      border-radius: 4px;
+      pointer-events: none;
+      z-index: 10;
+      border: 1px solid color-mix(in oklab, white 14%, transparent);
+      animation: tip-in 120ms ease-out 400ms both;
+    }
   }
 
   @keyframes tip-in {
@@ -971,14 +975,21 @@
     }
   }
 
-  .back:hover,
-  .icon-btn:hover,
   .icon-btn.active {
     background: color-mix(in oklab, white 14%, transparent);
   }
 
-  .icon-btn.primary:hover {
-    background: var(--accent);
+  @media (hover: hover) {
+    .back:hover,
+    .icon-btn:hover {
+      background: color-mix(in oklab, white 14%, transparent);
+    }
+  }
+
+  @media (hover: hover) {
+    .icon-btn.primary:hover {
+      background: var(--accent);
+    }
   }
 
   .title-block {
@@ -1022,8 +1033,10 @@
     transition: height 150ms ease;
   }
 
-  .progress-wrap:hover .progress-track {
-    height: 6px;
+  @media (hover: hover) {
+    .progress-wrap:hover .progress-track {
+      height: 6px;
+    }
   }
 
   .progress-buffered,
@@ -1056,8 +1069,10 @@
     box-shadow: 0 1px 4px color-mix(in oklab, black 40%, transparent);
   }
 
-  .progress-wrap:hover .progress-thumb {
-    transform: translate(-50%, -50%) scale(1);
+  @media (hover: hover) {
+    .progress-wrap:hover .progress-thumb {
+      transform: translate(-50%, -50%) scale(1);
+    }
   }
 
   .gap-marker {
@@ -1186,8 +1201,10 @@
     transition: background 120ms ease;
   }
 
-  .pop-opt:hover {
-    background: color-mix(in oklab, white 12%, transparent);
+  @media (hover: hover) {
+    .pop-opt:hover {
+      background: color-mix(in oklab, white 12%, transparent);
+    }
   }
 
   .pop-opt.selected {

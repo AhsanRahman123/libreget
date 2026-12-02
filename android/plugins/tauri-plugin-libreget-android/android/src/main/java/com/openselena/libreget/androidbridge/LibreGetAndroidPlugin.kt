@@ -5,19 +5,25 @@ import android.app.Activity
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Base64
+import android.view.ContextThemeWrapper
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.color.MaterialColors
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -124,6 +130,17 @@ class AuthWebViewArgs {
     var initializationScript: String? = null
     var userAgent: String? = null
     var timeoutSecs: Long? = null
+    var incognito: Boolean = false
+}
+
+@InvokeArg
+class DynamicThemeArgs {
+    var dark: Boolean? = null
+}
+
+@InvokeArg
+class QuickShareArgs {
+    var enabled: Boolean = false
 }
 
 @InvokeArg
@@ -160,12 +177,25 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     private var eventChannel: Channel? = null
     @Volatile
     private var lastRuntimeCaps: BridgeCapabilities? = null
-    private val pendingShareUrls = ConcurrentLinkedQueue<String>()
+    private val pendingShares = ConcurrentLinkedQueue<SharedUrlPayload>()
     private val pendingServiceActions = ConcurrentLinkedQueue<String>()
 
     override fun load(webView: WebView) {
         super.load(webView)
         AndroidViewportBridge.attachWebView(webView)
+        ShareIntentBridge.registerDispatcher { items ->
+            val ch = eventChannel ?: return@registerDispatcher false
+            for (item in items) {
+                ch.send(
+                    JSObject().apply {
+                        put("type", "share")
+                        put("url", item.url)
+                        put("mode", item.mode)
+                    },
+                )
+            }
+            true
+        }
         ServiceActionBridge.setListener { action ->
             val ch = eventChannel
             if (ch != null) {
@@ -216,15 +246,144 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun drainPendingShares(invoke: Invoke) {
-        val arr = JSArray()
+        val urls = JSArray()
+        val items = JSArray()
         while (true) {
-            val next = pendingShareUrls.poll() ?: break
-            arr.put(next)
+            val next = pendingShares.poll() ?: break
+            urls.put(next.url)
+            items.put(
+                JSObject().apply {
+                    put("url", next.url)
+                    put("mode", next.mode)
+                },
+            )
         }
         val ret = JSObject().apply {
-            put("urls", arr)
+            put("urls", urls)
+            put("items", items)
         }
         invoke.resolve(ret)
+    }
+
+    @Command
+    fun getDynamicThemePalette(invoke: Invoke) {
+        val args = invoke.parseArgs(DynamicThemeArgs::class.java)
+        val systemDark = (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val isDark = args.dark ?: systemDark
+        val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && DynamicColors.isDynamicColorAvailable()
+        if (!supported) {
+            invoke.resolve(
+                JSObject().apply {
+                    put("supported", false)
+                    put("dark", isDark)
+                    put("palette", JSObject())
+                },
+            )
+            return
+        }
+
+        val config = Configuration(activity.resources.configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                if (isDark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        }
+        val themedBase = ContextThemeWrapper(
+            activity.createConfigurationContext(config),
+            com.google.android.material.R.style.Theme_Material3_DayNight_NoActionBar,
+        )
+        val dynCtx = DynamicColors.wrapContextIfAvailable(themedBase)
+
+        fun colorHex(attr: Int, fallback: Int): String {
+            val color = MaterialColors.getColor(dynCtx, attr, fallback)
+            return String.format(Locale.US, "#%06X", color and 0xFFFFFF)
+        }
+
+        val primaryColor = colorHex(
+            com.google.android.material.R.attr.colorPrimary,
+            if (isDark) Color.parseColor("#FF9D24") else Color.parseColor("#E07A00"),
+        )
+        val onPrimaryColor = colorHex(
+            com.google.android.material.R.attr.colorOnPrimary,
+            if (isDark) Color.parseColor("#1B1B1D") else Color.WHITE,
+        )
+        val surfaceColor = colorHex(
+            com.google.android.material.R.attr.colorSurface,
+            if (isDark) Color.parseColor("#141318") else Color.parseColor("#FAF8FF"),
+        )
+        val surfaceLowest = colorHex(
+            com.google.android.material.R.attr.colorSurfaceContainerLowest,
+            if (isDark) Color.parseColor("#0F0E13") else Color.WHITE,
+        )
+        val surfaceLow = colorHex(
+            com.google.android.material.R.attr.colorSurfaceContainerLow,
+            if (isDark) Color.parseColor("#1B1A1F") else Color.parseColor("#F4F2FA"),
+        )
+        val surfaceContainer = colorHex(
+            com.google.android.material.R.attr.colorSurfaceContainer,
+            if (isDark) Color.parseColor("#211F26") else Color.parseColor("#EEEDF4"),
+        )
+        val surfaceHigh = colorHex(
+            com.google.android.material.R.attr.colorSurfaceContainerHigh,
+            if (isDark) Color.parseColor("#2B2930") else Color.parseColor("#E8E7EF"),
+        )
+        val onSurface = colorHex(
+            com.google.android.material.R.attr.colorOnSurface,
+            if (isDark) Color.parseColor("#E6E1E5") else Color.parseColor("#1C1B1F"),
+        )
+        val onSurfaceVariant = colorHex(
+            com.google.android.material.R.attr.colorOnSurfaceVariant,
+            if (isDark) Color.parseColor("#CAC4D0") else Color.parseColor("#49454F"),
+        )
+        val outlineVariant = colorHex(
+            com.google.android.material.R.attr.colorOutlineVariant,
+            if (isDark) Color.parseColor("#49454F") else Color.parseColor("#CAC4D0"),
+        )
+
+        val palette = JSObject().apply {
+            put("--primary", surfaceColor)
+            put("--pane", surfaceLowest)
+            put("--sidebar-bg", surfaceLow)
+            put("--surface-src", surfaceContainer)
+            put("--surface-hi-src", surfaceHigh)
+            put("--popup-bg", surfaceHigh)
+            put("--secondary", onSurface)
+            put("--tertiary", onSurfaceVariant)
+            put("--content-border", outlineVariant)
+            put("--accent", primaryColor)
+            put("--accent-text", primaryColor)
+            put("--cta", primaryColor)
+            put("--on-cta", onPrimaryColor)
+        }
+        invoke.resolve(
+            JSObject().apply {
+                put("supported", true)
+                put("dark", isDark)
+                put("palette", palette)
+            },
+        )
+    }
+
+    @Command
+    fun getQuickShareEnabled(invoke: Invoke) {
+        val appCtx = activity.applicationContext
+        val component = ComponentName(appCtx.packageName, "${appCtx.packageName}.QuickDownloadAlias")
+        val state = appCtx.packageManager.getComponentEnabledSetting(component)
+        val enabled = state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        invoke.resolve(JSObject().apply { put("enabled", enabled) })
+    }
+
+    @Command
+    fun setQuickShareEnabled(invoke: Invoke) {
+        val args = invoke.parseArgs(QuickShareArgs::class.java)
+        val appCtx = activity.applicationContext
+        val component = ComponentName(appCtx.packageName, "${appCtx.packageName}.QuickDownloadAlias")
+        val newState = if (args.enabled) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+        appCtx.packageManager.setComponentEnabledSetting(component, newState, PackageManager.DONT_KILL_APP)
+        invoke.resolve(JSObject().apply { put("enabled", args.enabled) })
     }
 
     @Command
@@ -902,7 +1061,12 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun openAuthWebView(invoke: Invoke) {
         val args = invoke.parseArgs(AuthWebViewArgs::class.java)
-        val intent = Intent(activity, AuthWebViewActivity::class.java).apply {
+        val activityClass = if (args.incognito) {
+            AuthWebViewIncognitoActivity::class.java
+        } else {
+            AuthWebViewActivity::class.java
+        }
+        val intent = Intent(activity, activityClass).apply {
             putExtra(AuthWebViewActivity.EXTRA_URL, args.url)
             putExtra(AuthWebViewActivity.EXTRA_TITLE, args.title)
             putStringArrayListExtra(AuthWebViewActivity.EXTRA_COOKIE_DOMAINS, ArrayList(args.cookieDomains))
@@ -1040,27 +1204,21 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun captureShareIntent(intent: Intent?, consumeExtra: Boolean) {
+        val extracted = ShareIntentBridge.extractUrls(intent)
         if (intent == null) return
-        val action = intent.action ?: return
-        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
-
-        val extracted = ArrayList<String>()
-        if (action == Intent.ACTION_SEND) {
-            extractUrl(intent.getStringExtra(Intent.EXTRA_TEXT))?.let { extracted.add(it) }
-            if (consumeExtra) intent.removeExtra(Intent.EXTRA_TEXT)
-        } else {
-            val list = intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT)
-            if (list != null) {
-                for (item in list) {
-                    extractUrl(item?.toString())?.let { extracted.add(it) }
-                }
-            }
-            if (consumeExtra) intent.removeExtra(Intent.EXTRA_TEXT)
-        }
+        val mode = intent.getStringExtra(ShareIntentBridge.EXTRA_SHARE_MODE)
+            ?.takeIf { it == ShareIntentBridge.MODE_PREFILL || it == ShareIntentBridge.MODE_QUICK }
+            ?: ShareIntentBridge.MODE_QUICK
 
         if (consumeExtra) {
-            intent.action = null
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            intent.removeExtra(ShareIntentBridge.EXTRA_SHARE_MODE)
+            val action = intent.action
+            if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+                intent.action = null
+            }
         }
+        if (extracted.isEmpty()) return
 
         val ch = eventChannel
         for (url in extracted) {
@@ -1069,14 +1227,12 @@ class LibreGetAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                     JSObject().apply {
                         put("type", "share")
                         put("url", url)
+                        put("mode", mode)
                     },
                 )
             } else {
-                pendingShareUrls.add(url)
+                pendingShares.add(SharedUrlPayload(url = url, mode = mode))
             }
         }
     }
-
-    private fun extractUrl(raw: String?): String? =
-        ProcessCommandUtils.extractUrlFromShareText(raw)
 }

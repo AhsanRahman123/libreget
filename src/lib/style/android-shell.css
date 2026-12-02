@@ -4,10 +4,21 @@
  * layouts and baselines remain untouched across every viewport width (360px -> 1280px).
  */
 
-[data-platform="android"] {
+[data-platform="android"],
+[data-shell="android"] {
   --material: var(--sidebar-bg);
   --material-thick: var(--popup-bg);
   --material-blur: none;
+  --pane-inset: 0px;
+  --pane-radius: 0px;
+  --titlebar-height: 56px;
+  --toolbar-height: 56px;
+  --font-display: 'LibreGet Lao', 'Roboto', 'Noto Sans', system-ui, sans-serif;
+  --font-body: 'LibreGet Lao', 'Roboto', 'Noto Sans', system-ui, sans-serif;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-2xl: 28px;
   --control-h: 44px;
   --control-h-lg: 48px;
   --row-compact: 44px;
@@ -449,4 +460,107 @@
 
 :root[data-platform="android"][data-ime-open="1"] .mobile-bottom-nav {
   display: none !important;
+}
+
+/* ---------- Material 3 Keyboard Hints, Touch Controls, Selects & Bottom Sheets ---------- */
+
+[data-shell="android"] kbd,
+[data-platform="android"] kbd {
+  display: none !important;
+}
+
+[data-shell="android"] .btn-sm,
+[data-platform="android"] .btn-sm,
+[data-shell="android"] .sb-chip,
+[data-platform="android"] .sb-chip,
+[data-shell="android"] .flag-chip,
+[data-platform="android"] .flag-chip,
+[data-shell="android"] .cat-tab,
+[data-platform="android"] .cat-tab,
+[data-shell="android"] .mac-command-item,
+[data-platform="android"] .mac-command-item,
+[data-shell="android"] select,
+[data-platform="android"] select {
+  min-height: 44px;
+  height: auto;
+}
+
+/* Expand small visual checkboxes, radios, and compact toggles to 44px tap targets */
+[data-shell="android"] .checkbox,
+[data-shell="android"] .radio,
+[data-shell="android"] input[type="checkbox"]:not([class]),
+[data-shell="android"] input[type="radio"]:not([class]),
+[data-platform="android"] .checkbox,
+[data-platform="android"] .radio,
+[data-platform="android"] input[type="checkbox"]:not([class]),
+[data-platform="android"] input[type="radio"]:not([class]) {
+  position: relative;
+  width: 20px;
+  height: 20px;
+}
+
+[data-shell="android"] .checkbox::after,
+[data-shell="android"] .radio::after,
+[data-shell="android"] input[type="checkbox"]:not([class])::after,
+[data-shell="android"] input[type="radio"]:not([class])::after,
+[data-platform="android"] .checkbox::after,
+[data-platform="android"] .radio::after,
+[data-platform="android"] input[type="checkbox"]:not([class])::after,
+[data-platform="android"] input[type="radio"]:not([class])::after {
+  content: "";
+  position: absolute;
+  inset: -12px;
+}
+
+[data-shell="android"] .toggle-sm,
+[data-platform="android"] .toggle-sm {
+  width: 52px;
+  height: 44px;
+}
+
+[data-shell="android"] .toggle-sm .toggle-knob,
+[data-platform="android"] .toggle-sm .toggle-knob {
+  width: 24px;
+  height: 24px;
+}
+
+[data-shell="android"] .toggle-sm.on .toggle-knob,
+[data-shell="android"] .toggle-sm[aria-checked="true"] .toggle-knob,
+[data-platform="android"] .toggle-sm.on .toggle-knob,
+[data-platform="android"] .toggle-sm[aria-checked="true"] .toggle-knob {
+  transform: translateX(22px);
+}
+
+/* Anchor modal dialogs to Material 3 bottom sheets with keyboard & safe-area clearance */
+[data-shell="android"] dialog[open]:not(.fullscreen-dialog),
+[data-platform="android"] dialog[open]:not(.fullscreen-dialog) {
+  margin: auto auto 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: calc(100dvh - var(--safe-area-top) - var(--keyboard-inset-bottom) - 12px);
+  border-radius: 28px 28px 0 0;
+  padding-bottom: calc(var(--space-4) + var(--safe-area-bottom) + var(--keyboard-inset-bottom));
+  overflow-y: auto;
+}
+
+[data-shell="android"] [role="dialog"][aria-modal="true"] .dialog,
+[data-shell="android"] [role="dialog"][aria-modal="true"] .modal,
+[data-shell="android"] [role="dialog"][aria-modal="true"] .create-folder-dialog,
+[data-shell="android"] [role="alertdialog"] .dialog,
+[data-platform="android"] [role="dialog"][aria-modal="true"] .dialog,
+[data-platform="android"] [role="dialog"][aria-modal="true"] .modal,
+[data-platform="android"] [role="dialog"][aria-modal="true"] .create-folder-dialog,
+[data-platform="android"] [role="alertdialog"] .dialog {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: auto;
+  width: 100%;
+  max-width: 100%;
+  max-height: calc(100dvh - var(--safe-area-top) - var(--keyboard-inset-bottom) - 12px);
+  margin: 0;
+  border-radius: 28px 28px 0 0;
+  padding-bottom: calc(var(--space-4) + var(--safe-area-bottom) + var(--keyboard-inset-bottom));
+  overflow-y: auto;
 }

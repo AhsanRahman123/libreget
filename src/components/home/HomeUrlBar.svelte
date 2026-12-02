@@ -201,8 +201,10 @@
     cursor: pointer;
   }
 
-  .clear:hover {
-    color: var(--text-muted);
+  @media (hover: hover) {
+    .clear:hover {
+      color: var(--text-muted);
+    }
   }
 
   .go {
@@ -221,8 +223,10 @@
     transition: background var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
   }
 
-  .go:hover {
-    background: var(--cta-hover);
+  @media (hover: hover) {
+    .go:hover {
+      background: var(--cta-hover);
+    }
   }
 
   .go:active {
@@ -254,8 +258,10 @@
     transition: background var(--duration-fast) var(--ease-out);
   }
 
-  .paste:hover {
-    background: var(--fill-2);
+  @media (hover: hover) {
+    .paste:hover {
+      background: var(--fill-2);
+    }
   }
 
   .paste kbd {

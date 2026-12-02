@@ -2,9 +2,9 @@ name: Android CI
 
 on:
   push:
-    branches: [feat/android]
+    branches: [feat/android, dev, main]
   pull_request:
-    branches: [feat/android]
+    branches: [feat/android, dev, main]
     paths:
       - 'android/**'
       - 'src/**'
@@ -211,6 +211,7 @@ jobs:
         run: |
           pnpm check
           pnpm build
+          node scripts/trim-android-assets.mjs
 
       - name: Bootstrap Android Gradle project (when gen/android absent)
         id: bootstrap

@@ -129,8 +129,10 @@
     transition: background var(--tg-duration-fast, 150ms);
   }
 
-  .btn.ghost:hover {
-    background: color-mix(in oklab, white 10%, transparent);
+  @media (hover: hover) {
+    .btn.ghost:hover {
+      background: color-mix(in oklab, white 10%, transparent);
+    }
   }
 
   .btn.primary {
@@ -138,8 +140,10 @@
     border-color: var(--accent);
   }
 
-  .btn.primary:hover {
-    filter: brightness(1.08);
+  @media (hover: hover) {
+    .btn.primary:hover {
+      filter: brightness(1.08);
+    }
   }
 
   @keyframes slide-in {

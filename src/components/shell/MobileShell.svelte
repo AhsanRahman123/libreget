@@ -68,7 +68,27 @@
     return "LibreGet";
   });
 
-  let visibleActions = $derived((toolbar.actions ?? []).slice(0, 2));
+  let allActions = $derived(toolbar.actions ?? []);
+  let hasOverflowActions = $derived(allActions.length > 2);
+  let visibleActions = $derived(hasOverflowActions ? allActions.slice(0, 2) : allActions);
+  let overflowActions = $derived(hasOverflowActions ? allActions.slice(2) : []);
+  let moreActionsOpen = $state(false);
+  let moreActionsDialogEl = $state<HTMLDialogElement | null>(null);
+
+  $effect(() => {
+    allActions;
+    moreActionsOpen = false;
+  });
+
+  $effect(() => {
+    const el = moreActionsDialogEl;
+    if (!el) return;
+    if (moreActionsOpen && !el.open) {
+      el.showModal();
+    } else if (!moreActionsOpen && el.open) {
+      el.close();
+    }
+  });
 </script>
 
 <div
@@ -128,6 +148,22 @@
             {/if}
           </button>
         {/each}
+        {#if hasOverflowActions}
+          <button
+            type="button"
+            class="android-appbar-btn"
+            onclick={() => (moreActionsOpen = !moreActionsOpen)}
+            aria-label={$t("nav.more") as string}
+            title={$t("nav.more") as string}
+            aria-expanded={moreActionsOpen}
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <circle cx="5" cy="12" r="1.8" />
+              <circle cx="12" cy="12" r="1.8" />
+              <circle cx="19" cy="12" r="1.8" />
+            </svg>
+          </button>
+        {/if}
         <button
           type="button"
           class="android-appbar-btn"
@@ -239,4 +275,159 @@
     {badgeLabel}
     badgeCount={badgeCount}
   />
+
+  {#if moreActionsOpen && overflowActions.length > 0}
+    <dialog
+      bind:this={moreActionsDialogEl}
+      class="mobile-actions-sheet"
+      aria-modal="true"
+      aria-label={$t("nav.more") as string}
+      onclick={(e) => {
+        if (e.target === moreActionsDialogEl) moreActionsOpen = false;
+      }}
+      oncancel={(e) => {
+        e.preventDefault();
+        moreActionsOpen = false;
+      }}
+    >
+      <div class="mobile-actions-inner">
+        <div class="mobile-actions-head">
+          <span class="mobile-actions-title">{$t("nav.more")}</span>
+          <button
+            type="button"
+            class="mobile-actions-close"
+            onclick={() => (moreActionsOpen = false)}
+            aria-label={$t("common.close") as string}
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+        <div class="mobile-actions-list">
+          {#each overflowActions as action (action.id)}
+            <button
+              type="button"
+              class="mobile-actions-item"
+              class:active={action.active}
+              class:prominent={action.prominent}
+              disabled={action.disabled}
+              onclick={() => {
+                moreActionsOpen = false;
+                action.onClick();
+              }}
+            >
+              {#if action.icon}
+                <svg
+                  viewBox="0 0 24 24"
+                  width="18"
+                  height="18"
+                  fill={action.iconFilled ? "currentColor" : "none"}
+                  stroke={action.iconFilled ? "none" : "currentColor"}
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d={action.icon} />
+                </svg>
+              {/if}
+              <span>{action.label}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+    </dialog>
+  {/if}
 </div>
+
+<style>
+  .mobile-actions-sheet {
+    border: none;
+    background: var(--popup-bg);
+    color: var(--text);
+    padding: 0;
+  }
+
+  .mobile-actions-sheet::backdrop {
+    background: var(--dialog-backdrop);
+  }
+
+  .mobile-actions-inner {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-4);
+  }
+
+  .mobile-actions-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .mobile-actions-title {
+    font-family: var(--font-display);
+    font-size: var(--text-md);
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .mobile-actions-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border: none;
+    border-radius: var(--radius-full);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .mobile-actions-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 55dvh;
+    overflow-y: auto;
+  }
+
+  .mobile-actions-item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    width: 100%;
+    min-height: 48px;
+    padding: 0 var(--space-3);
+    border: none;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: var(--text-md);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .mobile-actions-item:active {
+    background: var(--fill-2);
+  }
+
+  .mobile-actions-item.active {
+    background: var(--accent-soft);
+    color: var(--accent-hi);
+    font-weight: 600;
+  }
+
+  .mobile-actions-item.prominent {
+    color: var(--accent-hi);
+    font-weight: 600;
+  }
+
+  .mobile-actions-item:disabled {
+    opacity: 0.45;
+  }
+</style>

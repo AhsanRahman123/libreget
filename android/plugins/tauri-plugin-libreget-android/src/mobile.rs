@@ -14,13 +14,14 @@ use tauri::{
 
 use crate::models::{
     AndroidPermissionsStatus, AuthWebViewRequest, AuthWebViewResult, BridgeChannelEvent,
-    CancelProcessArgs, ContentUriArgs, ContentUriStatResult, ExecuteProcessArgs,
-    ExecuteProcessResult, ForegroundServiceArgs, ImportPickedFileRequest, ImportPickedFileResult,
-    InstallApkArgs, InstallApkResult, MediaStoreExportArgs, MediaStoreExportResult, PathOrUriArgs,
-    PendingSharesResult, ReadContentUriChunkArgs, ReadContentUriChunkResult, RuntimeCapabilities,
-    SafDirectoryResult, SaveDocumentRequest, SaveDocumentResult, ToolAvailabilityResult,
-    ToolQueryArgs, ToolVersionResult, UdemyApiGetArgs, UdemyApiGetResult, UpdateYtdlpArgs,
-    UpdateYtdlpResult, ViewportInsets, WriteContentUriArgs,
+    CancelProcessArgs, ContentUriArgs, ContentUriStatResult, DynamicThemeArgs,
+    DynamicThemePalette, ExecuteProcessArgs, ExecuteProcessResult, ForegroundServiceArgs,
+    ImportPickedFileRequest, ImportPickedFileResult, InstallApkArgs, InstallApkResult,
+    MediaStoreExportArgs, MediaStoreExportResult, PathOrUriArgs, PendingSharesResult,
+    QuickShareArgs, QuickShareStatus, ReadContentUriChunkArgs, ReadContentUriChunkResult,
+    RuntimeCapabilities, SafDirectoryResult, SaveDocumentRequest, SaveDocumentResult,
+    ToolAvailabilityResult, ToolQueryArgs, ToolVersionResult, UdemyApiGetArgs, UdemyApiGetResult,
+    UpdateYtdlpArgs, UpdateYtdlpResult, ViewportInsets, WriteContentUriArgs,
 };
 use libreget_core::core::external_runner::LineCallback;
 
@@ -87,12 +88,19 @@ impl Drop for StreamSinkGuard {
     }
 }
 
-type ShareCallback = Box<dyn Fn(String) + Send + Sync>;
+type ShareCallback = Box<dyn Fn(String, Option<String>) + Send + Sync>;
+type ServiceActionCallback = Box<dyn Fn(String) + Send + Sync>;
 
 #[derive(Default)]
 struct ShareState {
-    pending: Vec<String>,
+    pending: Vec<(String, Option<String>)>,
     callback: Option<ShareCallback>,
+}
+
+#[derive(Default)]
+struct ServiceActionState {
+    pending: Vec<String>,
+    callback: Option<ServiceActionCallback>,
 }
 
 #[derive(Serialize)]
@@ -106,7 +114,7 @@ struct EmptyPayload {}
 pub struct LibreGetAndroid<R: Runtime> {
     handle: PluginHandle<R>,
     share_state: Arc<Mutex<ShareState>>,
-    service_action_state: Arc<Mutex<ShareState>>,
+    service_action_state: Arc<Mutex<ServiceActionState>>,
 }
 
 pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
@@ -119,7 +127,7 @@ pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
 
     let share_state = Arc::new(Mutex::new(ShareState::default()));
     let share_state_cb = Arc::clone(&share_state);
-    let service_action_state = Arc::new(Mutex::new(ShareState::default()));
+    let service_action_state = Arc::new(Mutex::new(ServiceActionState::default()));
     let service_action_cb = Arc::clone(&service_action_state);
     let event_app = app.clone();
 
@@ -147,11 +155,11 @@ pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
                         }
                     }
                 }
-                Ok(BridgeChannelEvent::Share { url }) => {
-                    dispatch_or_buffer_share(&share_state_cb, url);
+                Ok(BridgeChannelEvent::Share { url, mode }) => {
+                    dispatch_or_buffer_share(&share_state_cb, url, mode);
                 }
                 Ok(BridgeChannelEvent::ServiceAction { action }) => {
-                    dispatch_or_buffer_share(&service_action_cb, action);
+                    dispatch_or_buffer_service_action(&service_action_cb, action);
                 }
                 Ok(BridgeChannelEvent::RuntimeInitialized(caps)) => {
                     update_capability_cache(&caps);
@@ -181,7 +189,34 @@ pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
     })
 }
 
-fn dispatch_or_buffer_share(state: &Mutex<ShareState>, value: String) {
+fn dispatch_or_buffer_share(state: &Mutex<ShareState>, value: String, mode: Option<String>) {
+    let trimmed = value.trim().to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+
+    let callback_present = {
+        let mut guard = match state.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if guard.callback.is_none() {
+            guard.pending.push((trimmed, mode));
+            return;
+        }
+        true
+    };
+
+    if callback_present {
+        if let Ok(guard) = state.lock() {
+            if let Some(ref cb) = guard.callback {
+                cb(trimmed, mode);
+            }
+        }
+    }
+}
+
+fn dispatch_or_buffer_service_action(state: &Mutex<ServiceActionState>, value: String) {
     let trimmed = value.trim().to_string();
     if trimmed.is_empty() {
         return;
@@ -582,9 +617,39 @@ impl<R: Runtime> LibreGetAndroid<R> {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn get_dynamic_theme_palette(
+        &self,
+        dark: Option<bool>,
+    ) -> Result<DynamicThemePalette, String> {
+        self.handle
+            .run_mobile_plugin_async::<DynamicThemePalette>(
+                "getDynamicThemePalette",
+                DynamicThemeArgs { dark },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn get_quick_share_enabled(&self) -> Result<QuickShareStatus, String> {
+        self.handle
+            .run_mobile_plugin_async::<QuickShareStatus>("getQuickShareEnabled", EmptyPayload {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn set_quick_share_enabled(&self, enabled: bool) -> Result<QuickShareStatus, String> {
+        self.handle
+            .run_mobile_plugin_async::<QuickShareStatus>(
+                "setQuickShareEnabled",
+                QuickShareArgs { enabled },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn activate_share_handler<F>(&self, on_share: F)
     where
-        F: Fn(String) + Send + Sync + 'static,
+        F: Fn(String, Option<String>) + Send + Sync + 'static,
     {
         let cb: ShareCallback = Box::new(on_share);
         let mut buffered = {
@@ -602,13 +667,21 @@ impl<R: Runtime> LibreGetAndroid<R> {
             .run_mobile_plugin_async::<PendingSharesResult>("drainPendingShares", EmptyPayload {})
             .await
         {
-            buffered.extend(kotlin_pending.urls);
+            if !kotlin_pending.items.is_empty() {
+                for item in kotlin_pending.items {
+                    buffered.push((item.url, item.mode));
+                }
+            } else {
+                for url in kotlin_pending.urls {
+                    buffered.push((url, None));
+                }
+            }
         }
 
-        for url in buffered {
+        for (url, mode) in buffered {
             if let Ok(guard) = self.share_state.lock() {
                 if let Some(ref cb) = guard.callback {
-                    cb(url);
+                    cb(url, mode);
                 }
             }
         }
@@ -618,7 +691,7 @@ impl<R: Runtime> LibreGetAndroid<R> {
     where
         F: Fn(String) + Send + Sync + 'static,
     {
-        let cb: ShareCallback = Box::new(on_action);
+        let cb: ServiceActionCallback = Box::new(on_action);
         let buffered = {
             let mut guard = match self.service_action_state.lock() {
                 Ok(g) => g,

@@ -98,9 +98,11 @@
     text-decoration: none;
   }
 
-  .tools-back:hover {
-    text-decoration: underline;
-    text-underline-offset: 2px;
+  @media (hover: hover) {
+    .tools-back:hover {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
   }
 
   .tools-category-head {

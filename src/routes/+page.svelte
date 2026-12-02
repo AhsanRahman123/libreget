@@ -1454,9 +1454,11 @@
     cursor: pointer;
   }
 
-  .added-notice-link:hover {
-    text-decoration: underline;
-    text-underline-offset: 2px;
+  @media (hover: hover) {
+    .added-notice-link:hover {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
   }
 
   .feedback-spinner {
@@ -1565,9 +1567,11 @@
     cursor: pointer;
   }
 
-  .playlist-link:hover {
-    text-decoration: underline;
-    text-underline-offset: 2px;
+  @media (hover: hover) {
+    .playlist-link:hover {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
   }
 
   .playlist-status {
@@ -1600,8 +1604,10 @@
     color: var(--text);
   }
 
-  .playlist-item:hover {
-    background: var(--fill-1);
+  @media (hover: hover) {
+    .playlist-item:hover {
+      background: var(--fill-1);
+    }
   }
 
   .playlist-idx {
@@ -1763,9 +1769,11 @@
     transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
   }
 
-  .schedule-preset:hover {
-    background: var(--fill-2);
-    color: var(--text);
+  @media (hover: hover) {
+    .schedule-preset:hover {
+      background: var(--fill-2);
+      color: var(--text);
+    }
   }
 
   .schedule-row {
@@ -1912,9 +1920,11 @@
     padding: 0;
   }
 
-  .dismiss-btn:hover {
-    background: var(--fill-2);
-    color: var(--text);
+  @media (hover: hover) {
+    .dismiss-btn:hover {
+      background: var(--fill-2);
+      color: var(--text);
+    }
   }
 
   .search-hint {

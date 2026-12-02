@@ -3533,8 +3533,10 @@
     margin: 1px 4px;
     transition: background var(--tg-duration-fast) var(--tg-easing-default);
   }
-  .tg-mini-row:hover {
-    background: color-mix(in oklab, var(--accent) 8%, transparent);
+  @media (hover: hover) {
+    .tg-mini-row:hover {
+      background: color-mix(in oklab, var(--accent) 8%, transparent);
+    }
   }
   .tg-mini-row.active {
     background: var(--accent);
@@ -3693,10 +3695,12 @@
       box-shadow var(--tg-duration-fast, 150ms) var(--tg-easing-default, ease),
       background var(--tg-duration-fast, 150ms) var(--tg-easing-default, ease);
   }
-  .card:hover {
-    border-color: var(--tg-accent-border);
-    transform: translateY(-2px);
-    box-shadow: var(--tg-shadow-card-hover);
+  @media (hover: hover) {
+    .card:hover {
+      border-color: var(--tg-accent-border);
+      transform: translateY(-2px);
+      box-shadow: var(--tg-shadow-card-hover);
+    }
   }
   .card:active {
     transform: translateY(0);
@@ -3853,8 +3857,10 @@
   .avatar.has-photo {
     background: var(--surface);
   }
-  .chat-card:hover .avatar {
-    transform: scale(1.04);
+  @media (hover: hover) {
+    .chat-card:hover .avatar {
+      transform: scale(1.04);
+    }
   }
   .avatar img {
     width: 100%;
@@ -3950,8 +3956,10 @@
     font-size: inherit;
     padding: 4px 0;
   }
-  .crumb:hover {
-    text-decoration: underline;
+  @media (hover: hover) {
+    .crumb:hover {
+      text-decoration: underline;
+    }
   }
   .crumb-sep {
     color: var(--tertiary);
@@ -3975,8 +3983,10 @@
     border: 0;
     cursor: pointer;
   }
-  .crumb-search:hover {
-    background: color-mix(in oklab, var(--accent) 22%, transparent);
+  @media (hover: hover) {
+    .crumb-search:hover {
+      background: color-mix(in oklab, var(--accent) 22%, transparent);
+    }
   }
   .crumb-search-clear {
     opacity: 0.7;
@@ -3997,9 +4007,11 @@
     color: var(--error);
     border-color: color-mix(in oklab, var(--error) 30%, var(--input-border));
   }
-  .ghost-btn.danger:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--error) 10%, transparent);
-    border-color: var(--error);
+  @media (hover: hover) {
+    .ghost-btn.danger:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--error) 10%, transparent);
+      border-color: var(--error);
+    }
   }
   .crumbs {
     flex-wrap: wrap;
@@ -4109,8 +4121,10 @@
     flex-shrink: 0;
     white-space: nowrap;
   }
-  .chat-tab:hover:not(.active) {
-    color: var(--secondary);
+  @media (hover: hover) {
+    .chat-tab:hover:not(.active) {
+      color: var(--secondary);
+    }
   }
   .chat-tab.active {
     color: var(--accent);
@@ -4155,10 +4169,12 @@
     cursor: pointer;
     transition: all var(--tg-duration-fast, 150ms) ease;
   }
-  .chip:hover:not(.active) {
-    color: var(--secondary);
-    border-color: var(--tg-accent-border);
-    background: var(--tg-accent-bg);
+  @media (hover: hover) {
+    .chip:hover:not(.active) {
+      color: var(--secondary);
+      border-color: var(--tg-accent-border);
+      background: var(--tg-accent-bg);
+    }
   }
   .chip.active {
     background: var(--accent);
@@ -4191,8 +4207,10 @@
     opacity: 0;
     transition: opacity var(--tg-duration-normal, 200ms) var(--tg-easing-default, ease);
   }
-  .media-card:hover .thumb::after {
-    opacity: 1;
+  @media (hover: hover) {
+    .media-card:hover .thumb::after {
+      opacity: 1;
+    }
   }
   .thumb img {
     width: 100%;
@@ -4207,8 +4225,10 @@
     from { opacity: 0; filter: blur(8px); transform: scale(1.02); }
     to   { opacity: 1; filter: blur(0); transform: scale(1); }
   }
-  .media-card:hover .thumb img {
-    transform: scale(1.04);
+  @media (hover: hover) {
+    .media-card:hover .thumb img {
+      transform: scale(1.04);
+    }
   }
   .thumb-icon {
     font-size: 2.4rem;
@@ -4247,9 +4267,11 @@
     transition: transform var(--tg-duration-normal, 200ms) var(--tg-easing-default, cubic-bezier(0.22, 1, 0.36, 1)),
       opacity var(--tg-duration-normal, 200ms) var(--tg-easing-default, ease);
   }
-  .media-card:hover .thumb-play-overlay {
-    transform: scale(1.15);
-    opacity: 1;
+  @media (hover: hover) {
+    .media-card:hover .thumb-play-overlay {
+      transform: scale(1.15);
+      opacity: 1;
+    }
   }
   .webpage-thumb {
     background: linear-gradient(135deg,
@@ -4297,8 +4319,10 @@
     color: var(--accent);
     text-decoration: none;
   }
-  .webpage-url:hover {
-    text-decoration: underline;
+  @media (hover: hover) {
+    .webpage-url:hover {
+      text-decoration: underline;
+    }
   }
   .thumb-gif-badge {
     position: absolute;
@@ -4332,9 +4356,11 @@
     justify-content: center;
     transition: transform var(--tg-duration-fast, 150ms) var(--tg-easing-default, ease);
   }
-  .album-badge:hover {
-    transform: scale(1.1);
-    background: rgba(0, 0, 0, 0.8);
+  @media (hover: hover) {
+    .album-badge:hover {
+      transform: scale(1.1);
+      background: rgba(0, 0, 0, 0.8);
+    }
   }
   .voice-thumb {
     background: color-mix(in oklab, var(--accent) 8%, var(--surface));
@@ -4418,8 +4444,10 @@
   .gif-thumb .thumb-img {
     transition: transform var(--tg-duration-slow, 320ms) var(--tg-easing-default, ease);
   }
-  .variant-gif:hover .thumb-img {
-    transform: scale(1.05);
+  @media (hover: hover) {
+    .variant-gif:hover .thumb-img {
+      transform: scale(1.05);
+    }
   }
   .gif-playing-indicator {
     position: absolute;
@@ -4437,8 +4465,10 @@
     .gif-thumb .thumb-img {
       transition: none;
     }
-    .variant-gif:hover .thumb-img {
-      transform: none;
+    @media (hover: hover) {
+      .variant-gif:hover .thumb-img {
+        transform: none;
+      }
     }
   }
   .actions {
@@ -4456,9 +4486,11 @@
     color: var(--secondary);
     cursor: pointer;
   }
-  .action:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .action:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .action:disabled {
     opacity: 0.5;
@@ -4471,9 +4503,11 @@
     color: var(--warning);
     border-color: var(--warning);
   }
-  .action.star:hover:not(:disabled) {
-    color: var(--warning);
-    border-color: var(--warning);
+  @media (hover: hover) {
+    .action.star:hover:not(:disabled) {
+      color: var(--warning);
+      border-color: var(--warning);
+    }
   }
   .search-input {
     flex: 1;
@@ -4507,9 +4541,11 @@
     padding: 4px 10px;
     font-size: 12px;
   }
-  .ghost-btn:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .ghost-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .favorites-card .avatar.fav {
     background: linear-gradient(135deg,
@@ -4548,18 +4584,22 @@
     font-size: 11px;
     cursor: pointer;
   }
-  .tag-chip:hover {
-    border-color: var(--error);
-    color: var(--error);
+  @media (hover: hover) {
+    .tag-chip:hover {
+      border-color: var(--error);
+      color: var(--error);
+    }
   }
   .tag-chip.add {
     background: transparent;
     border-style: dashed;
     color: var(--tertiary);
   }
-  .tag-chip.add:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .tag-chip.add:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .tag-input {
     padding: 2px 8px;
@@ -4702,11 +4742,13 @@
     cursor: pointer;
     transition: all var(--tg-duration-fast, 150ms) var(--tg-easing-default, ease);
   }
-  .icon-btn:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
-    background: var(--tg-accent-bg);
-    transform: scale(1.05);
+  @media (hover: hover) {
+    .icon-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--tg-accent-bg);
+      transform: scale(1.05);
+    }
   }
   .icon-btn.primary-icon-btn {
     background: var(--accent);
@@ -4715,10 +4757,12 @@
     font-weight: 600;
     font-size: 18px;
   }
-  .icon-btn.primary-icon-btn:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--accent) 88%, black);
-    color: var(--on-accent);
-    transform: scale(1.05);
+  @media (hover: hover) {
+    .icon-btn.primary-icon-btn:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--accent) 88%, black);
+      color: var(--on-accent);
+      transform: scale(1.05);
+    }
   }
   .settings-panel {
     padding: var(--padding);
@@ -4764,18 +4808,22 @@
     color: var(--error);
     border-color: color-mix(in oklab, var(--error) 30%, var(--input-border));
   }
-  .ghost-btn.danger:hover:not(:disabled) {
-    border-color: var(--error);
-    background: color-mix(in oklab, var(--error) 8%, transparent);
+  @media (hover: hover) {
+    .ghost-btn.danger:hover:not(:disabled) {
+      border-color: var(--error);
+      background: color-mix(in oklab, var(--error) 8%, transparent);
+    }
   }
   .skeleton {
     pointer-events: none;
     cursor: default;
     border-color: var(--content-border);
   }
-  .skeleton:hover {
-    transform: none;
-    border-color: var(--content-border);
+  @media (hover: hover) {
+    .skeleton:hover {
+      transform: none;
+      border-color: var(--content-border);
+    }
   }
   @media (prefers-reduced-motion: reduce) {
     .status-pill[data-status="checking"] .status-dot,
@@ -4876,9 +4924,11 @@
     font-size: 13px;
     cursor: pointer;
   }
-  .bar-btn:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .bar-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .bar-btn:disabled {
     opacity: 0.5;
@@ -4889,9 +4939,11 @@
     color: var(--on-accent);
     border-color: var(--accent);
   }
-  .bar-btn.primary:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--accent) 88%, black);
-    color: var(--on-accent);
+  @media (hover: hover) {
+    .bar-btn.primary:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--accent) 88%, black);
+      color: var(--on-accent);
+    }
   }
   .bar-btn.ghost {
     width: 32px;
@@ -4901,9 +4953,11 @@
     color: var(--error);
     border-color: color-mix(in oklab, var(--error) 30%, var(--input-border));
   }
-  .bar-btn.danger:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--error) 10%, transparent);
-    border-color: var(--error);
+  @media (hover: hover) {
+    .bar-btn.danger:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--error) 10%, transparent);
+      border-color: var(--error);
+    }
   }
   .settings-toggle {
     display: grid;
@@ -5013,9 +5067,11 @@
     text-align: left;
     cursor: pointer;
   }
-  .modal-row:hover:not(:disabled) {
-    background: var(--surface);
-    border-color: var(--accent);
+  @media (hover: hover) {
+    .modal-row:hover:not(:disabled) {
+      background: var(--surface);
+      border-color: var(--accent);
+    }
   }
   .modal-row:disabled {
     opacity: 0.5;
@@ -5161,9 +5217,11 @@
     border: 2px solid transparent;
     background-clip: padding-box;
   }
-  .tg-browser :global(*::-webkit-scrollbar-thumb:hover) {
-    background: color-mix(in oklab, var(--tertiary) 55%, transparent);
-    background-clip: padding-box;
-    border: 2px solid transparent;
+  @media (hover: hover) {
+    .tg-browser :global(*::-webkit-scrollbar-thumb:hover) {
+      background: color-mix(in oklab, var(--tertiary) 55%, transparent);
+      background-clip: padding-box;
+      border: 2px solid transparent;
+    }
   }
 </style>

@@ -186,9 +186,11 @@
     border-radius: var(--border-radius);
   }
 
-  .icon-btn:hover {
-    background: var(--button-elevated);
-    color: var(--secondary);
+  @media (hover: hover) {
+    .icon-btn:hover {
+      background: var(--button-elevated);
+      color: var(--secondary);
+    }
   }
 
   .drawer-body {
@@ -226,9 +228,11 @@
     cursor: pointer;
   }
 
-  .ghost-btn:hover {
-    color: var(--secondary);
-    background: var(--button-elevated);
+  @media (hover: hover) {
+    .ghost-btn:hover {
+      color: var(--secondary);
+      background: var(--button-elevated);
+    }
   }
 
   .empty-text {

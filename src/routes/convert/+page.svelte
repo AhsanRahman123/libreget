@@ -1,11 +1,21 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { pickDirectory, pickFiles } from "$lib/platform-picker";
+  import { isAndroid } from "$lib/platform";
+  import {
+    ANDROID_MEDIA_DEFAULT_URI,
+    formatOutputDisplayPath,
+    isVirtualOutputUri,
+    pickFiles,
+    pickSafDirectoryDetails,
+  } from "$lib/platform-picker";
+  import { openPath, reveal } from "$lib/tools/rt";
+  import { getSettings } from "$lib/stores/settings-store.svelte";
   import { onMount } from "svelte";
   import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import MobileSelect from "$components/common/MobileSelect.svelte";
   import {
     getFiles,
     getOptions,
@@ -97,6 +107,10 @@
   let options = $derived(getOptions());
   let hwAccel = $derived(getHwAccel());
   let converting = $state(false);
+  const android = isAndroid();
+  let outputDir = $state(
+    android ? (getSettings()?.download.default_output_dir || ANDROID_MEDIA_DEFAULT_URI) : "",
+  );
 
   async function selectFiles() {
     const paths = await pickFiles({
@@ -112,8 +126,13 @@
       ],
     });
     if (paths.length > 0) {
-      addFiles(paths);
-      for (const path of paths) {
+      const validPaths = paths.filter((p) => !p.startsWith("content://"));
+      if (validPaths.length !== paths.length) {
+        showToast("error", $t("convert.probe_failed") as string);
+      }
+      if (validPaths.length === 0) return;
+      addFiles(validPaths);
+      for (const path of validPaths) {
         const file = getFiles().find((f) => f.path === path);
         if (file && file.status === "idle") {
           await probeFile(file.id, path);
@@ -122,12 +141,10 @@
     }
   }
 
-  async function selectFolder() {
-    const selected = await pickDirectory({
-      title: $t("convert.select_folder") as string,
-    });
-    if (selected) {
-      addFiles([selected]);
+  async function chooseOutputFolder() {
+    const res = await pickSafDirectoryDetails();
+    if (!res.cancelled && res.uri) {
+      outputDir = res.uri;
     }
   }
 
@@ -157,6 +174,17 @@
 
   function getOutputPath(inputPath: string): string {
     const ext = options.outputFormat || "mp4";
+    const fileName = inputPath.split(/[/\\]/).pop() ?? inputPath;
+    const lastDotName = fileName.lastIndexOf(".");
+    const baseName = lastDotName > 0 ? fileName.substring(0, lastDotName) : fileName;
+    if (outputDir && isVirtualOutputUri(outputDir)) {
+      const cleanDir = outputDir.replace(/\/+$/, "");
+      return `${cleanDir}/${baseName}_converted.${ext}`;
+    }
+    if (outputDir) {
+      const cleanDir = outputDir.replace(/[/\\]+$/, "");
+      return `${cleanDir}/${baseName}_converted.${ext}`;
+    }
     const lastDot = inputPath.lastIndexOf(".");
     const base = lastDot > 0 ? inputPath.substring(0, lastDot) : inputPath;
     return `${base}_converted.${ext}`;
@@ -190,7 +218,10 @@
       };
 
       try {
-        const conversionId = await pluginInvoke<number>("convert", "convert_file", { options: convOptions });
+        const conversionId = await pluginInvoke<number>("convert", "convert_file", {
+          options: convOptions,
+          destinationUri: android ? (outputDir || ANDROID_MEDIA_DEFAULT_URI) : null,
+        });
         markFileConverting(file.id, conversionId);
         await waitForConversion(conversionId);
       } catch (e: any) {
@@ -199,6 +230,22 @@
     }
 
     converting = false;
+  }
+
+  async function openConvertedFile(path: string) {
+    try {
+      await openPath(path);
+    } catch (e: any) {
+      showToast("error", typeof e === "string" ? e : e.message ?? $t("common.error"));
+    }
+  }
+
+  async function revealConvertedFile(path: string) {
+    try {
+      await reveal(path);
+    } catch (e: any) {
+      showToast("error", typeof e === "string" ? e : e.message ?? $t("common.error"));
+    }
   }
 
   function waitForConversion(conversionId: number): Promise<void> {
@@ -358,6 +405,24 @@
                 </div>
               {/if}
             </div>
+            {#if file.status === "complete" && file.outputPath}
+              <div class="file-complete-actions">
+                <button
+                  type="button"
+                  class="button btn-secondary"
+                  onclick={() => openConvertedFile(file.outputPath!)}
+                >
+                  {$t("tools.common.open")}
+                </button>
+                <button
+                  type="button"
+                  class="button btn-secondary"
+                  onclick={() => revealConvertedFile(file.outputPath!)}
+                >
+                  {$t("downloads.open_folder")}
+                </button>
+              </div>
+            {/if}
             {#if file.status !== "converting"}
               <button class="button remove-btn" onclick={() => removeFile(file.id)} title={$t('convert.remove')}>
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -376,70 +441,95 @@
       <div class="card">
         <div class="setting-row">
           <span class="setting-label">{$t('convert.output_format')}</span>
-          <select class="select" value={options.outputFormat} onchange={(e) => updateOptions({ outputFormat: (e.target as HTMLSelectElement).value })}>
-            <option value="mp4">MP4</option>
-            <option value="mkv">MKV</option>
-            <option value="webm">WebM</option>
-            <option value="avi">AVI</option>
-            <option value="mov">MOV</option>
-            <option value="mp3">MP3</option>
-            <option value="wav">WAV</option>
-            <option value="flac">FLAC</option>
-            <option value="aac">AAC</option>
-            <option value="ogg">OGG</option>
-            <option value="opus">Opus</option>
-          </select>
+          <MobileSelect
+            ariaLabel={$t('convert.output_format') as string}
+            value={options.outputFormat}
+            options={[
+              { value: 'mp4', label: 'MP4' },
+              { value: 'mkv', label: 'MKV' },
+              { value: 'webm', label: 'WebM' },
+              { value: 'avi', label: 'AVI' },
+              { value: 'mov', label: 'MOV' },
+              { value: 'mp3', label: 'MP3' },
+              { value: 'wav', label: 'WAV' },
+              { value: 'flac', label: 'FLAC' },
+              { value: 'aac', label: 'AAC' },
+              { value: 'ogg', label: 'OGG' },
+              { value: 'opus', label: 'Opus' },
+            ]}
+            onchange={(v) => updateOptions({ outputFormat: v })}
+          />
         </div>
         <div class="divider"></div>
         <div class="setting-row">
           <span class="setting-label">{$t('convert.video_codec')}</span>
-          <select class="select" value={options.videoCodec} onchange={(e) => updateOptions({ videoCodec: (e.target as HTMLSelectElement).value })}>
-            <option value="auto">{$t('convert.auto')}</option>
-            <option value="libx264">H.264 (x264)</option>
-            <option value="libx265">H.265 (x265)</option>
-            <option value="libvpx-vp9">VP9</option>
-            <option value="libaom-av1">AV1</option>
-            {#if hwAccel?.recommended_video_encoder}
-              <option value={hwAccel.recommended_video_encoder}>{hwAccel.recommended_video_encoder} (GPU)</option>
-            {/if}
-            <option value="copy">Copy (no re-encode)</option>
-          </select>
+          <MobileSelect
+            ariaLabel={$t('convert.video_codec') as string}
+            value={options.videoCodec}
+            options={[
+              { value: 'auto', label: $t('convert.auto') as string },
+              { value: 'libx264', label: 'H.264 (x264)' },
+              { value: 'libx265', label: 'H.265 (x265)' },
+              { value: 'libvpx-vp9', label: 'VP9' },
+              { value: 'libaom-av1', label: 'AV1' },
+              ...(hwAccel?.recommended_video_encoder
+                ? [{ value: hwAccel.recommended_video_encoder, label: `${hwAccel.recommended_video_encoder} (GPU)` }]
+                : []),
+              { value: 'copy', label: 'Copy (no re-encode)' },
+            ]}
+            onchange={(v) => updateOptions({ videoCodec: v })}
+          />
         </div>
         <div class="divider"></div>
         <div class="setting-row">
           <span class="setting-label">{$t('convert.audio_codec')}</span>
-          <select class="select" value={options.audioCodec} onchange={(e) => updateOptions({ audioCodec: (e.target as HTMLSelectElement).value })}>
-            <option value="auto">{$t('convert.auto')}</option>
-            <option value="aac">AAC</option>
-            <option value="libmp3lame">MP3</option>
-            <option value="libvorbis">Vorbis</option>
-            <option value="libopus">Opus</option>
-            <option value="flac">FLAC</option>
-            <option value="copy">Copy (no re-encode)</option>
-          </select>
+          <MobileSelect
+            ariaLabel={$t('convert.audio_codec') as string}
+            value={options.audioCodec}
+            options={[
+              { value: 'auto', label: $t('convert.auto') as string },
+              { value: 'aac', label: 'AAC' },
+              { value: 'libmp3lame', label: 'MP3' },
+              { value: 'libvorbis', label: 'Vorbis' },
+              { value: 'libopus', label: 'Opus' },
+              { value: 'flac', label: 'FLAC' },
+              { value: 'copy', label: 'Copy (no re-encode)' },
+            ]}
+            onchange={(v) => updateOptions({ audioCodec: v })}
+          />
         </div>
         <div class="divider"></div>
         <div class="setting-row">
           <span class="setting-label">{$t('convert.resolution')}</span>
-          <select class="select" value={options.resolution} onchange={(e) => updateOptions({ resolution: (e.target as HTMLSelectElement).value })}>
-            <option value="original">{$t('convert.original')}</option>
-            <option value="3840x2160">4K (3840x2160)</option>
-            <option value="1920x1080">1080p</option>
-            <option value="1280x720">720p</option>
-            <option value="854x480">480p</option>
-            <option value="640x360">360p</option>
-          </select>
+          <MobileSelect
+            ariaLabel={$t('convert.resolution') as string}
+            value={options.resolution}
+            options={[
+              { value: 'original', label: $t('convert.original') as string },
+              { value: '3840x2160', label: '4K (3840x2160)' },
+              { value: '1920x1080', label: '1080p' },
+              { value: '1280x720', label: '720p' },
+              { value: '854x480', label: '480p' },
+              { value: '640x360', label: '360p' },
+            ]}
+            onchange={(v) => updateOptions({ resolution: v })}
+          />
         </div>
         <div class="divider"></div>
         <div class="setting-row">
           <span class="setting-label">{$t('convert.preset')}</span>
-          <select class="select" value={options.preset} onchange={(e) => updateOptions({ preset: (e.target as HTMLSelectElement).value })}>
-            <option value="ultrafast">Ultrafast</option>
-            <option value="fast">Fast</option>
-            <option value="medium">Medium</option>
-            <option value="slow">Slow</option>
-            <option value="veryslow">Very Slow</option>
-          </select>
+          <MobileSelect
+            ariaLabel={$t('convert.preset') as string}
+            value={options.preset}
+            options={[
+              { value: 'ultrafast', label: 'Ultrafast' },
+              { value: 'fast', label: 'Fast' },
+              { value: 'medium', label: 'Medium' },
+              { value: 'slow', label: 'Slow' },
+              { value: 'veryslow', label: 'Very Slow' },
+            ]}
+            onchange={(v) => updateOptions({ preset: v })}
+          />
         </div>
         <div class="divider"></div>
         <div class="setting-row">
@@ -451,6 +541,13 @@
             value={options.trimStart}
             onchange={(e) => updateOptions({ trimStart: (e.target as HTMLInputElement).value })}
           />
+        </div>
+        <div class="divider"></div>
+        <div class="setting-row">
+          <span class="setting-label">{$t('tools.common.output_folder')}</span>
+          <button type="button" class="button btn-secondary" onclick={chooseOutputFolder}>
+            {outputDir ? formatOutputDisplayPath(outputDir) : $t('tools.common.choose')}
+          </button>
         </div>
         <div class="divider"></div>
         <div class="setting-row">
@@ -617,6 +714,13 @@
     gap: calc(var(--padding) / 2);
   }
 
+  .file-complete-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
+  }
+
   .status-label {
     font-size: var(--text-sm);
     font-weight: 500;
@@ -688,7 +792,7 @@
     color: var(--secondary);
   }
 
-  .select {
+  .setting-row :global(.select) {
     padding: calc(var(--padding) / 2) 28px calc(var(--padding) / 2) var(--padding);
     font-size: var(--text-base);
     font-weight: 500;
@@ -705,7 +809,7 @@
     background-size: 14px;
   }
 
-  .select:focus-visible {
+  .setting-row :global(.select:focus-visible) {
     outline: var(--focus-ring);
     outline-offset: var(--focus-ring-offset);
   }

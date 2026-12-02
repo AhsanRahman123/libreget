@@ -13,4 +13,7 @@ permissions = [
   "allow-reveal-file",
   "allow-write-content-uri",
   "allow-get-viewport-insets",
+  "allow-get-dynamic-theme-palette",
+  "allow-get-quick-share-enabled",
+  "allow-set-quick-share-enabled",
 ]

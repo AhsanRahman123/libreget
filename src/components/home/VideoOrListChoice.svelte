@@ -79,8 +79,10 @@
     transition: background var(--duration-fast, 120ms) ease, color var(--duration-fast, 120ms) ease;
   }
 
-  button:hover {
-    background: var(--fill-2, rgba(255, 255, 255, 0.08));
+  @media (hover: hover) {
+    button:hover {
+      background: var(--fill-2, rgba(255, 255, 255, 0.08));
+    }
   }
 
   button.active {

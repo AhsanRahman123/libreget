@@ -216,15 +216,26 @@
     flex-shrink: 0;
   }
 
-  .more-item:hover,
   .more-item:focus-visible {
     background: var(--accent-soft);
     outline: none;
   }
 
-  .more-item:hover svg,
+  @media (hover: hover) {
+    .more-item:hover {
+      background: var(--accent-soft);
+      outline: none;
+    }
+  }
+
   .more-item:focus-visible svg {
     color: var(--accent-hi);
+  }
+
+  @media (hover: hover) {
+    .more-item:hover svg {
+      color: var(--accent-hi);
+    }
   }
 
   @keyframes menu-in {

@@ -125,9 +125,11 @@
     box-shadow: 0 4px 12px color-mix(in oklab, black 30%, transparent);
   }
 
-  .skip-btn:hover {
-    background: color-mix(in oklab, var(--accent) 60%, black);
-    border-color: var(--accent);
+  @media (hover: hover) {
+    .skip-btn:hover {
+      background: color-mix(in oklab, var(--accent) 60%, black);
+      border-color: var(--accent);
+    }
   }
 
   .dismiss-btn {
@@ -144,9 +146,11 @@
     box-shadow: 0 4px 12px color-mix(in oklab, black 30%, transparent);
   }
 
-  .dismiss-btn:hover {
-    color: white;
-    background: color-mix(in oklab, black 60%, transparent);
+  @media (hover: hover) {
+    .dismiss-btn:hover {
+      color: white;
+      background: color-mix(in oklab, black 60%, transparent);
+    }
   }
 
   @keyframes slide-in {

@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { askConfirm } from "$lib/stores/confirm-store.svelte";
 
   // the provider table the LLM layer routes on (ai_keys::KINDS). Kept in sync by
   // reading it instead of repeating it here: the list was hardcoded to three entries
@@ -192,7 +193,7 @@
   }
 
   async function clearHistory() {
-    if (!confirm($t("settings.ai.history_clear_confirm"))) return;
+    if (!(await askConfirm($t("settings.ai.history_clear_confirm") as string))) return;
     try {
       await invoke("ai_history_clear");
       history = [];

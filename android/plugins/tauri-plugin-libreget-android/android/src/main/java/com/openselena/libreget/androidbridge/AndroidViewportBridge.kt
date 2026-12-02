@@ -39,6 +39,7 @@ object AndroidViewportBridge {
     fun currentWebView(): WebView? = webViewRef?.get()
 
     private fun pushInsetsToWebView(webView: WebView, insets: ViewportInsetsDp) {
+        val imeOpen = insets.imeBottom > 0f
         val js = """
             (function() {
               var r = document.documentElement;
@@ -46,6 +47,11 @@ object AndroidViewportBridge {
               r.style.setProperty('--android-top-inset', '${insets.top}px');
               r.style.setProperty('--android-bottom-inset', '${insets.bottom}px');
               r.style.setProperty('--android-ime-bottom', '${insets.imeBottom}px');
+              if ($imeOpen) {
+                r.setAttribute('data-ime-open', '1');
+              } else {
+                r.removeAttribute('data-ime-open');
+              }
             })();
         """.trimIndent()
         webView.post {

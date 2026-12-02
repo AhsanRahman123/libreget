@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { askConfirm } from "$lib/stores/confirm-store.svelte";
   import { errText, fmtUsd, reveal } from "$lib/tools/rt";
 
   type Bucket = { key: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number; unknown_price: number };
@@ -25,7 +26,7 @@
   }
 
   async function clear() {
-    if (!confirm($t("tools.usage.clear_confirm") as string)) return;
+    if (!(await askConfirm($t("tools.usage.clear_confirm") as string))) return;
     try {
       await invoke("tool_usage_clear");
       await load();

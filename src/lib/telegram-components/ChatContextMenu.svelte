@@ -176,17 +176,28 @@
     border-radius: 6px;
     transition: background var(--tg-duration-fast, 150ms) var(--tg-easing-default, ease);
   }
-  .ctx-item.active,
-  .ctx-item:hover:not(.disabled):not(:disabled) {
+  .ctx-item.active {
     background: color-mix(in oklab, var(--accent) 12%, transparent);
     color: var(--text);
+  }
+
+  @media (hover: hover) {
+    .ctx-item:hover:not(.disabled):not(:disabled) {
+      background: color-mix(in oklab, var(--accent) 12%, transparent);
+      color: var(--text);
+    }
   }
   .ctx-item.danger {
     color: var(--error);
   }
-  .ctx-item.danger.active,
-  .ctx-item.danger:hover:not(.disabled):not(:disabled) {
+  .ctx-item.danger.active {
     background: color-mix(in oklab, var(--error) 12%, transparent);
+  }
+
+  @media (hover: hover) {
+    .ctx-item.danger:hover:not(.disabled):not(:disabled) {
+      background: color-mix(in oklab, var(--error) 12%, transparent);
+    }
   }
   .ctx-item.disabled,
   .ctx-item:disabled {

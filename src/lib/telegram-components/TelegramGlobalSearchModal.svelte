@@ -268,8 +268,10 @@
     transition: background 120ms;
   }
 
-  .hit:hover {
-    background: color-mix(in oklab, var(--accent, var(--blue)) 12%, transparent);
+  @media (hover: hover) {
+    .hit:hover {
+      background: color-mix(in oklab, var(--accent, var(--blue)) 12%, transparent);
+    }
   }
 
   .hit-icon {

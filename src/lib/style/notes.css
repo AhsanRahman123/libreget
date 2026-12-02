@@ -210,8 +210,10 @@
   cursor: pointer;
   transition: background var(--duration-fast) var(--ease-out);
 }
-[data-surface="notes"] .tiptap .tiptap-page-mention:hover {
-  background: color-mix(in oklab, var(--accent) 24%, transparent);
+@media (hover: hover) {
+  [data-surface="notes"] .tiptap .tiptap-page-mention:hover {
+    background: color-mix(in oklab, var(--accent) 24%, transparent);
+  }
 }
 [data-surface="notes"] .tiptap .tiptap-page-mention::before {
   content: "[[";

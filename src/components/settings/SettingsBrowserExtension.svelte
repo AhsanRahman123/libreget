@@ -273,14 +273,20 @@
     display: inline-flex;
     align-items: center;
   }
-  .bridge-action:hover { background: rgba(255, 255, 255, 0.08); }
+  @media (hover: hover) {
+    .bridge-action:hover { background: rgba(255, 255, 255, 0.08); }
+  }
   .bridge-action:disabled { opacity: 0.5; cursor: not-allowed; }
   .bridge-action.primary {
     background: var(--accent);
     color: var(--on-accent);
     border-color: transparent;
   }
-  .bridge-action.primary:hover { background: var(--accent-lo, var(--accent)); }
+  @media (hover: hover) {
+    .bridge-action.primary:hover { background: var(--accent-lo, var(--accent)); }
+  }
   .bridge-action.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
-  .bridge-action.danger:hover { background: rgba(255, 139, 111, 0.1); }
+  @media (hover: hover) {
+    .bridge-action.danger:hover { background: rgba(255, 139, 111, 0.1); }
+  }
 </style>

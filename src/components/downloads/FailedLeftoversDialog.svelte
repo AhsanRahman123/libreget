@@ -105,8 +105,10 @@
     border-radius: 4px;
   }
 
-  .leftovers-item:hover {
-    background: var(--fill-2, rgba(255, 255, 255, 0.06));
+  @media (hover: hover) {
+    .leftovers-item:hover {
+      background: var(--fill-2, rgba(255, 255, 255, 0.06));
+    }
   }
 
   .file-name {
@@ -154,8 +156,10 @@
     color: var(--text, #fff);
   }
 
-  .btn-secondary:hover {
-    background: var(--fill-2, rgba(255, 255, 255, 0.12));
+  @media (hover: hover) {
+    .btn-secondary:hover {
+      background: var(--fill-2, rgba(255, 255, 255, 0.12));
+    }
   }
 
   .btn-destructive {
@@ -164,7 +168,9 @@
     font-weight: 600;
   }
 
-  .btn-destructive:hover {
-    filter: brightness(1.1);
+  @media (hover: hover) {
+    .btn-destructive:hover {
+      filter: brightness(1.1);
+    }
   }
 </style>

@@ -248,6 +248,7 @@ pub async fn start_skool_course_download(
 
         match result {
             Ok(()) => {
+                crate::finalize_course_export(&output_dir, &group.name, true).await;
                 let _ = app.emit(
                     "download-complete",
                     &SkoolDownloadCompleteEvent {
@@ -259,6 +260,7 @@ pub async fn start_skool_course_download(
             }
             Err(e) => {
                 tracing::error!("[skool] download error for '{}': {}", group.name, e);
+                crate::finalize_course_export(&output_dir, &group.name, false).await;
                 let _ = app.emit(
                     "download-complete",
                     &SkoolDownloadCompleteEvent {

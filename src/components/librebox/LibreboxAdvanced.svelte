@@ -384,8 +384,10 @@
     cursor: pointer;
     text-align: left;
   }
-  .tpl-pick:hover {
-    background: var(--button-hover);
+  @media (hover: hover) {
+    .tpl-pick:hover {
+      background: var(--button-hover);
+    }
   }
   .tpl-name {
     font-weight: 500;
@@ -403,8 +405,10 @@
     cursor: pointer;
     padding: 0 10px;
   }
-  .tpl-delete:hover {
-    color: var(--danger);
+  @media (hover: hover) {
+    .tpl-delete:hover {
+      color: var(--danger);
+    }
   }
   .empty-hint {
     margin: 0;

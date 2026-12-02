@@ -28,9 +28,9 @@ use libreget_core::core::external_runner::{ExternalRunner, LineCallback, RunnerO
 use libreget_plugin_courses::auth_bridge::AuthWebviewProvider;
 pub use models::{
     AndroidPermissionsStatus, AuthCookieEntry, AuthWebViewRequest, AuthWebViewResult,
-    ImportPickedFileRequest, ImportPickedFileResult, ImportedFileEntry, InstallApkResult,
-    RuntimeCapabilities, SafDirectoryResult, SaveDocumentRequest, SaveDocumentResult,
-    ViewportInsets,
+    DynamicThemePalette, ImportPickedFileRequest, ImportPickedFileResult, ImportedFileEntry,
+    InstallApkResult, QuickShareStatus, RuntimeCapabilities, SafDirectoryResult,
+    SaveDocumentRequest, SaveDocumentResult, ViewportInsets,
 };
 
 #[tauri::command]
@@ -123,6 +123,29 @@ async fn write_content_uri<R: Runtime>(
 #[tauri::command]
 async fn get_viewport_insets<R: Runtime>(app: AppHandle<R>) -> Result<ViewportInsets, String> {
     app.libreget_android().get_viewport_insets().await
+}
+
+#[tauri::command]
+async fn get_dynamic_theme_palette<R: Runtime>(
+    app: AppHandle<R>,
+    dark: Option<bool>,
+) -> Result<DynamicThemePalette, String> {
+    app.libreget_android().get_dynamic_theme_palette(dark).await
+}
+
+#[tauri::command]
+async fn get_quick_share_enabled<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<QuickShareStatus, String> {
+    app.libreget_android().get_quick_share_enabled().await
+}
+
+#[tauri::command]
+async fn set_quick_share_enabled<R: Runtime>(
+    app: AppHandle<R>,
+    enabled: bool,
+) -> Result<QuickShareStatus, String> {
+    app.libreget_android().set_quick_share_enabled(enabled).await
 }
 
 pub trait LibreGetAndroidExt<R: Runtime> {
@@ -311,6 +334,7 @@ impl<R: Runtime> AuthWebviewProvider for AndroidAuthProvider<R> {
                 initialization_script: Some(init_script),
                 user_agent: None,
                 timeout_secs: Some(180),
+                incognito: false,
             })
             .await
             .map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -363,6 +387,7 @@ impl<R: Runtime> AuthWebviewProvider for AndroidAuthProvider<R> {
                 initialization_script: Some(init_script),
                 user_agent: None,
                 timeout_secs: Some(180),
+                incognito: false,
             })
             .await
             .map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -462,6 +487,7 @@ pub async fn bilibili_webview_auth<R: Runtime>(
             initialization_script: None,
             user_agent: None,
             timeout_secs: Some(600),
+            incognito: false,
         })
         .await
         .map_err(|e| format!("errors.bilibili.network_failed: {}", e))?;
@@ -572,13 +598,18 @@ pub async fn warm_runtime_and_register_shares(app: AppHandle) {
 
     let share_app = app.clone();
     app.libreget_android()
-        .activate_share_handler(move |shared_url| {
+        .activate_share_handler(move |shared_url, mode| {
             let handle = share_app.clone();
             tauri::async_runtime::spawn(async move {
+                let source = if mode.as_deref() == Some("prefill") {
+                    "share-prefill"
+                } else {
+                    "share-intent"
+                };
                 if let Err(err) = libreget_app_core::external_url::handle_external_url(
                     &handle,
                     shared_url,
-                    "share-intent",
+                    source,
                 )
                 .await
                 {
@@ -604,6 +635,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             reveal_file,
             write_content_uri,
             get_viewport_insets,
+            get_dynamic_theme_palette,
+            get_quick_share_enabled,
+            set_quick_share_enabled,
         ])
         .setup(|app, api| {
             #[cfg(target_os = "android")]
@@ -629,6 +663,8 @@ pub struct DesktopAuthWebviewInput {
     pub initialization_script: Option<String>,
     pub width: Option<f64>,
     pub height: Option<f64>,
+    #[serde(default)]
+    pub incognito: Option<bool>,
 }
 
 impl From<DesktopAuthWebviewInput> for AuthWebViewRequest {
@@ -642,6 +678,7 @@ impl From<DesktopAuthWebviewInput> for AuthWebViewRequest {
             initialization_script: input.initialization_script,
             user_agent: None,
             timeout_secs: Some(600),
+            incognito: input.incognito.unwrap_or(false),
         }
     }
 }

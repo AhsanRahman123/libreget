@@ -509,12 +509,41 @@
   @media (max-width: 535px) {
     .format-header,
     .format-row {
-      grid-template-columns: 40px 40px 64px 24px 56px 56px 56px 40px;
+      grid-template-columns:
+        minmax(34px, 0.9fr)
+        minmax(34px, 0.9fr)
+        minmax(52px, 1.4fr)
+        minmax(24px, 0.6fr)
+        minmax(46px, 1.1fr)
+        minmax(46px, 1.1fr)
+        minmax(46px, 1.1fr)
+        minmax(34px, 0.8fr);
       font-size: 10px;
     }
 
     .format-header {
       font-size: 9px;
+    }
+  }
+
+  @media (max-width: 420px) {
+    .format-header {
+      display: none;
+    }
+
+    .format-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 8px;
+      min-height: 44px;
+      padding: var(--space-2) var(--space-3);
+      font-size: 11px;
+    }
+
+    .format-clear-btn {
+      min-width: 44px;
+      min-height: 44px;
     }
   }
 

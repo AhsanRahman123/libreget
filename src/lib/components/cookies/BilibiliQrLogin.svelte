@@ -218,9 +218,11 @@
     cursor: pointer;
     border-radius: 8px;
   }
-  .close:hover {
-    background: color-mix(in oklab, var(--text) 8%, transparent);
-    color: var(--text);
+  @media (hover: hover) {
+    .close:hover {
+      background: color-mix(in oklab, var(--text) 8%, transparent);
+      color: var(--text);
+    }
   }
   .body {
     padding: 24px;
@@ -309,7 +311,9 @@
     font-size: 13px;
     cursor: pointer;
   }
-  .ghost-btn:hover {
-    background: color-mix(in oklab, var(--text) 6%, transparent);
+  @media (hover: hover) {
+    .ghost-btn:hover {
+      background: color-mix(in oklab, var(--text) 6%, transparent);
+    }
   }
 </style>

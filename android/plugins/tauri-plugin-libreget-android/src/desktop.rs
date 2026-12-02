@@ -4,9 +4,10 @@ use anyhow::anyhow;
 use tauri::{plugin::PluginApi, AppHandle, Runtime};
 
 use crate::models::{
-    AndroidPermissionsStatus, AuthWebViewRequest, AuthWebViewResult, ImportPickedFileRequest,
-    ImportPickedFileResult, InstallApkResult, MediaStoreExportResult, RuntimeCapabilities,
-    SafDirectoryResult, SaveDocumentRequest, SaveDocumentResult, UpdateYtdlpResult, ViewportInsets,
+    AndroidPermissionsStatus, AuthWebViewRequest, AuthWebViewResult, DynamicThemePalette,
+    ImportPickedFileRequest, ImportPickedFileResult, InstallApkResult, MediaStoreExportResult,
+    QuickShareStatus, RuntimeCapabilities, SafDirectoryResult, SaveDocumentRequest,
+    SaveDocumentResult, UpdateYtdlpResult, ViewportInsets,
 };
 use libreget_core::core::external_runner::LineCallback;
 
@@ -181,9 +182,27 @@ impl<R: Runtime> LibreGetAndroid<R> {
         Ok(ViewportInsets::default())
     }
 
+    pub async fn get_dynamic_theme_palette(
+        &self,
+        _dark: Option<bool>,
+    ) -> Result<DynamicThemePalette, String> {
+        Ok(DynamicThemePalette::default())
+    }
+
+    pub async fn get_quick_share_enabled(&self) -> Result<QuickShareStatus, String> {
+        Ok(QuickShareStatus::default())
+    }
+
+    pub async fn set_quick_share_enabled(
+        &self,
+        _enabled: bool,
+    ) -> Result<QuickShareStatus, String> {
+        Ok(QuickShareStatus::default())
+    }
+
     pub async fn activate_share_handler<F>(&self, _on_share: F)
     where
-        F: Fn(String) + Send + Sync + 'static,
+        F: Fn(String, Option<String>) + Send + Sync + 'static,
     {
         if let Ok(mut guard) = self.share_dispatcher.lock() {
             *guard = Some(self.app.clone());

@@ -192,9 +192,11 @@
     font-size: 18px;
     cursor: pointer;
   }
-  .close:hover {
-    color: var(--secondary);
-    background: color-mix(in oklab, var(--button) 40%, transparent);
+  @media (hover: hover) {
+    .close:hover {
+      color: var(--secondary);
+      background: color-mix(in oklab, var(--button) 40%, transparent);
+    }
   }
   .toolbar {
     display: flex;
@@ -222,7 +224,9 @@
     font-size: 12px;
     cursor: pointer;
   }
-  .ghost-btn:hover { border-color: var(--accent); color: var(--accent); }
+  @media (hover: hover) {
+    .ghost-btn:hover { border-color: var(--accent); color: var(--accent); }
+  }
   .list {
     flex: 1;
     overflow-y: auto;
@@ -246,8 +250,10 @@
     font-family: ui-monospace, "Cascadia Code", monospace;
     border-radius: 6px;
   }
-  .list li:hover {
-    background: color-mix(in oklab, var(--button) 30%, transparent);
+  @media (hover: hover) {
+    .list li:hover {
+      background: color-mix(in oklab, var(--button) 30%, transparent);
+    }
   }
   .list li.expired {
     color: var(--tertiary);

@@ -113,7 +113,9 @@
     font-size: 18px;
     cursor: pointer;
   }
-  .close:hover { color: var(--secondary); background: color-mix(in oklab, var(--button) 40%, transparent); }
+  @media (hover: hover) {
+    .close:hover { color: var(--secondary); background: color-mix(in oklab, var(--button) 40%, transparent); }
+  }
   .body { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; flex: 1; }
   .field { display: flex; flex-direction: column; gap: 6px; }
   .lbl { font-size: 11px; font-weight: 600; color: var(--tertiary); text-transform: uppercase; letter-spacing: 0.04em; }
@@ -146,7 +148,9 @@
     font-size: 13px;
     cursor: pointer;
   }
-  .ghost-btn:hover { border-color: var(--accent); color: var(--accent); }
+  @media (hover: hover) {
+    .ghost-btn:hover { border-color: var(--accent); color: var(--accent); }
+  }
   .primary-btn {
     padding: 7px 18px;
     background: var(--cta);
@@ -157,6 +161,8 @@
     font-weight: 500;
     cursor: pointer;
   }
-  .primary-btn:hover:not(:disabled) { filter: brightness(1.1); }
+  @media (hover: hover) {
+    .primary-btn:hover:not(:disabled) { filter: brightness(1.1); }
+  }
   .primary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

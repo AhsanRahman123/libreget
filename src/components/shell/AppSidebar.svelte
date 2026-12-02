@@ -212,9 +212,11 @@
     transition: background var(--duration-fast, 120ms) var(--ease-out, ease-out), color var(--duration-fast, 120ms) var(--ease-out, ease-out);
   }
 
-  .mac-sidebar-collapse:hover {
-    background: var(--fill-1);
-    color: var(--text);
+  @media (hover: hover) {
+    .mac-sidebar-collapse:hover {
+      background: var(--fill-1);
+      color: var(--text);
+    }
   }
 
   .mac-sidebar-collapse:focus-visible {

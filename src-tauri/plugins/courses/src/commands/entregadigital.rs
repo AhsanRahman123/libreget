@@ -233,6 +233,7 @@ pub async fn start_entregadigital_course_download(
 
         match result {
             Ok(()) => {
+                crate::finalize_course_export(&output_dir, &course.name, true).await;
                 let _ = app.emit(
                     "download-complete",
                     &EntregaDigitalDownloadCompleteEvent {
@@ -248,6 +249,7 @@ pub async fn start_entregadigital_course_download(
                     course.name,
                     e
                 );
+                crate::finalize_course_export(&output_dir, &course.name, false).await;
                 let _ = app.emit(
                     "download-complete",
                     &EntregaDigitalDownloadCompleteEvent {

@@ -79,8 +79,10 @@
     font: inherit;
   }
 
-  .chapter:hover {
-    background: color-mix(in oklab, var(--accent) 12%, transparent);
+  @media (hover: hover) {
+    .chapter:hover {
+      background: color-mix(in oklab, var(--accent) 12%, transparent);
+    }
   }
 
   .chapter.active {

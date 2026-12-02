@@ -13,7 +13,41 @@ pub mod models {
 
 use libreget_plugin_sdk::{LibregetPlugin, PluginHost};
 use state::CoursesState;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, OnceLock,
+};
+
+static COURSES_HOST: OnceLock<Arc<dyn PluginHost>> = OnceLock::new();
+static STAGING_DESTINATIONS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+static COURSE_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn staging_map() -> &'static Mutex<HashMap<String, String>> {
+    STAGING_DESTINATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) async fn finalize_course_export(output_dir: &str, course_name: &str, success: bool) {
+    let raw_dest = staging_map()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(output_dir));
+    let Some(raw_dest) = raw_dest else {
+        return;
+    };
+    if let (true, Some(host)) = (success, COURSES_HOST.get()) {
+        let _ = host
+            .export_output(
+                std::path::Path::new(output_dir),
+                course_name,
+                "Courses",
+                &raw_dest,
+                true,
+            )
+            .await;
+    }
+    let _ = tokio::fs::remove_dir_all(output_dir).await;
+}
 
 #[inline]
 fn wrap_state<'a>(state: &'a CoursesState) -> tauri::State<'a, CoursesState> {
@@ -44,8 +78,27 @@ fn extract_output_dir(args: &serde_json::Value) -> String {
         .get("output_dir")
         .or(args.get("outputDir"))
         .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if raw.trim().is_empty() || libreget_core::fs_paths::is_virtual_output_uri(raw) {
+        .unwrap_or("")
+        .trim();
+    let virtual_dest = if libreget_core::fs_paths::is_virtual_output_uri(raw) {
+        Some(raw.to_string())
+    } else if raw.is_empty() && cfg!(any(feature = "mobile", target_os = "android")) {
+        Some(libreget_core::fs_paths::ANDROID_MEDIA_DEFAULT_URI.to_string())
+    } else {
+        None
+    };
+
+    if let Some(dest) = virtual_dest {
+        let seq = COURSE_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stage_dir = libreget_core::fs_paths::resolve_local_output_dir(&dest)
+            .join(format!("courses_stage_{}", seq));
+        let _ = std::fs::create_dir_all(&stage_dir);
+        let stage_str = stage_dir.to_string_lossy().into_owned();
+        if let Ok(mut map) = staging_map().lock() {
+            map.insert(stage_str.clone(), dest);
+        }
+        stage_str
+    } else if raw.is_empty() {
         libreget_core::fs_paths::resolve_local_output_dir(raw)
             .to_string_lossy()
             .into_owned()
@@ -97,6 +150,7 @@ impl LibregetPlugin for CoursesPlugin {
     }
 
     fn initialize(&mut self, host: Arc<dyn PluginHost>) -> anyhow::Result<()> {
+        let _ = COURSES_HOST.set(Arc::clone(&host));
         self.host = Some(host);
         Ok(())
     }

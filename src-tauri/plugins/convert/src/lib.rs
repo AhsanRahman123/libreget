@@ -65,22 +65,47 @@ impl LibregetPlugin for ConvertPlugin {
                             args.get("options").cloned().ok_or("missing 'options'")?,
                         )
                         .map_err(|e| e.to_string())?;
+                    let explicit_dest: Option<String> = args
+                        .get("destinationUri")
+                        .or_else(|| args.get("destination_uri"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| libreget_core::fs_paths::is_virtual_output_uri(s));
+
+                    let conversion_id = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+
+                    let mut virtual_export: Option<(String, String, std::path::PathBuf)> = None;
                     if libreget_core::fs_paths::is_virtual_output_uri(&options.output_path) {
                         let trimmed = options.output_path.trim();
                         let (base_uri, file_name) = match trimmed.rsplit_once('/') {
                             Some((dir, name)) if !name.is_empty() => (dir, name),
                             _ => (trimmed, "converted.mp4"),
                         };
-                        let local_dir = libreget_core::fs_paths::resolve_local_output_dir(base_uri);
-                        let _ = std::fs::create_dir_all(&local_dir);
-                        options.output_path =
-                            local_dir.join(file_name).to_string_lossy().into_owned();
+                        let stage_dir = libreget_core::fs_paths::resolve_local_output_dir(base_uri)
+                            .join(format!("convert_stage_{}", conversion_id));
+                        let _ = std::fs::create_dir_all(&stage_dir);
+                        let local_out = stage_dir.join(file_name);
+                        options.output_path = local_out.to_string_lossy().into_owned();
+                        virtual_export =
+                            Some((base_uri.to_string(), file_name.to_string(), stage_dir));
+                    } else if let Some(dest_uri) = explicit_dest {
+                        let file_name = std::path::Path::new(&options.output_path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("converted.mp4")
+                            .to_string();
+                        let stage_dir =
+                            libreget_core::fs_paths::resolve_local_output_dir(&dest_uri)
+                                .join(format!("convert_stage_{}", conversion_id));
+                        let _ = std::fs::create_dir_all(&stage_dir);
+                        let local_out = stage_dir.join(&file_name);
+                        options.output_path = local_out.to_string_lossy().into_owned();
+                        virtual_export = Some((dest_uri, file_name, stage_dir));
                     }
-
-                    let conversion_id = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
 
                     let cancel_token = CancellationToken::new();
                     active
@@ -112,7 +137,32 @@ impl LibregetPlugin for ConvertPlugin {
                         active.lock().await.remove(&conversion_id);
 
                         match result {
-                            Ok(conv_result) => {
+                            Ok(mut conv_result) => {
+                                if conv_result.success {
+                                    if let Some((dest_uri, file_name, stage_dir)) = virtual_export
+                                    {
+                                        let title_stem = std::path::Path::new(&file_name)
+                                            .file_stem()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or(&file_name);
+                                        if let Some(exported) = host
+                                            .export_output(
+                                                std::path::Path::new(&conv_result.output_path),
+                                                title_stem,
+                                                "convert",
+                                                &dest_uri,
+                                                false,
+                                            )
+                                            .await
+                                        {
+                                            conv_result.output_path =
+                                                exported.to_string_lossy().into_owned();
+                                        }
+                                        let _ = std::fs::remove_dir_all(&stage_dir);
+                                    }
+                                } else if let Some((_, _, stage_dir)) = virtual_export {
+                                    let _ = std::fs::remove_dir_all(&stage_dir);
+                                }
                                 let _ = host.emit_event(
                                     "convert-complete",
                                     serde_json::json!({
@@ -124,6 +174,9 @@ impl LibregetPlugin for ConvertPlugin {
                                 );
                             }
                             Err(e) => {
+                                if let Some((_, _, stage_dir)) = virtual_export {
+                                    let _ = std::fs::remove_dir_all(&stage_dir);
+                                }
                                 let _ = host.emit_event(
                                     "convert-complete",
                                     serde_json::json!({

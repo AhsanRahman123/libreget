@@ -151,9 +151,11 @@
     transition: background 0.15s ease, color 0.15s ease;
   }
 
-  .close-btn:hover {
-    background: rgba(18, 19, 22, 0.95);
-    color: #ffffff;
+  @media (hover: hover) {
+    .close-btn:hover {
+      background: rgba(18, 19, 22, 0.95);
+      color: #ffffff;
+    }
   }
 
   .header-no-thumb {
@@ -174,9 +176,11 @@
     transition: color 0.15s ease, background 0.15s ease;
   }
 
-  .close-btn-inline:hover {
-    color: #ffffff;
-    background: rgba(255, 255, 255, 0.06);
+  @media (hover: hover) {
+    .close-btn-inline:hover {
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.06);
+    }
   }
 
   .content-body {
@@ -239,9 +243,11 @@
     transition: background 0.15s ease, color 0.15s ease;
   }
 
-  .btn-dismiss:hover {
-    color: #e8eaed;
-    background: rgba(255, 255, 255, 0.06);
+  @media (hover: hover) {
+    .btn-dismiss:hover {
+      color: #e8eaed;
+      background: rgba(255, 255, 255, 0.06);
+    }
   }
 
   .btn-cta {
@@ -256,7 +262,9 @@
     transition: background 0.15s ease, opacity 0.15s ease;
   }
 
-  .btn-cta:hover {
-    background: #a8c7fa;
+  @media (hover: hover) {
+    .btn-cta:hover {
+      background: #a8c7fa;
+    }
   }
 </style>

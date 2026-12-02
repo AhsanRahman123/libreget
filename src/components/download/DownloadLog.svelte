@@ -207,9 +207,11 @@
     transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
   }
 
-  .log-toggle:hover {
-    background: var(--fill-2);
-    color: var(--text);
+  @media (hover: hover) {
+    .log-toggle:hover {
+      background: var(--fill-2);
+      color: var(--text);
+    }
   }
 
   .log-panel {
@@ -240,9 +242,11 @@
     transition: background-color 0.12s, border-color 0.12s;
   }
 
-  .log-copy:hover:not(:disabled) {
-    background: var(--button-hover);
-    border-color: var(--input-border);
+  @media (hover: hover) {
+    .log-copy:hover:not(:disabled) {
+      background: var(--button-hover);
+      border-color: var(--input-border);
+    }
   }
 
   .log-copy:disabled {

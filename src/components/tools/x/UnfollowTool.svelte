@@ -4,6 +4,7 @@
   import { onDestroy, onMount } from "svelte";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { askConfirm } from "$lib/stores/confirm-store.svelte";
   import { onToolProgress, openUrl, reveal, saveAs, type ToolProgress } from "$lib/tools/rt";
   import { fmtN, xErr, type XSession, type XUser } from "$lib/tools/x";
   import XSessionRow from "./XSession.svelte";
@@ -79,7 +80,7 @@
   async function unfollow() {
     if (!audit || !selected.size || busy) return;
     const n = selected.size;
-    if (!confirm(($t("tools.x.unfollow_confirm", { n }) as string))) return;
+    if (!(await askConfirm(($t("tools.x.unfollow_confirm", { n }) as string)))) return;
     busy = "unfollow";
     last = null;
     progress = null;

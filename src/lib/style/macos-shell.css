@@ -434,10 +434,15 @@
   transition: opacity var(--duration-fast) var(--ease-out);
 }
 
-.mac-nav-section:hover .mac-plugins-toggle,
 .mac-plugins-toggle:focus-visible,
 .mac-plugins-toggle[aria-expanded="false"] {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  .mac-nav-section:hover .mac-plugins-toggle {
+    opacity: 1;
+  }
 }
 
 @media (hover: hover) {
@@ -1336,9 +1341,11 @@
   transition: color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
 }
 
-.stats-line:hover {
-  color: var(--text-muted);
-  background: var(--fill-1);
+@media (hover: hover) {
+  .stats-line:hover {
+    color: var(--text-muted);
+    background: var(--fill-1);
+  }
 }
 
 @media (max-width: 680px) {

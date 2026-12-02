@@ -13,6 +13,7 @@
   import { getCapabilities, isToolReady, loadCapabilities } from "$lib/stores/capabilities.svelte";
   import { queueExternalPrefill, type ExternalUrlEvent } from "$lib/stores/external-url-store.svelte";
   import Toast from "$components/toast/Toast.svelte";
+  import AppConfirmSheet from "$components/dialog/AppConfirmSheet.svelte";
   import AppSidebar from "$components/shell/AppSidebar.svelte";
   import AppToolbar from "$components/shell/AppToolbar.svelte";
   import MobileBottomNav from "$components/shell/MobileBottomNav.svelte";
@@ -215,7 +216,10 @@
       if (!isAndroid()) return;
       if (imeBlurTimer) clearTimeout(imeBlurTimer);
       imeBlurTimer = setTimeout(() => {
-        if (!isTextField(document.activeElement)) {
+        const imeBottom = parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue("--android-ime-bottom") || "0",
+        );
+        if (imeBottom <= 0 && !isTextField(document.activeElement)) {
           document.documentElement.removeAttribute("data-ime-open");
         }
       }, 120);
@@ -232,7 +236,11 @@
           root.style.setProperty("--android-top-inset", `${insets.top}px`);
           root.style.setProperty("--android-bottom-inset", `${insets.bottom}px`);
           root.style.setProperty("--android-ime-bottom", `${insets.imeBottom}px`);
-          if (insets.imeBottom > 0) root.setAttribute("data-ime-open", "1");
+          if (insets.imeBottom > 0) {
+            root.setAttribute("data-ime-open", "1");
+          } else {
+            root.removeAttribute("data-ime-open");
+          }
         })
         .catch(() => {});
 
@@ -287,6 +295,7 @@
       );
       if (openDialog) {
         if (openDialog.classList.contains("onboarding-dialog")) {
+          openDialog.dispatchEvent(new CustomEvent("android-back"));
           return true;
         }
         const escEvent = new KeyboardEvent("keydown", {
@@ -438,7 +447,8 @@
   });
 
   $effect(() => {
-    document.documentElement.setAttribute("data-shell", "mac");
+    const android = isAndroid();
+    document.documentElement.setAttribute("data-shell", android ? "android" : "mac");
     // O shell é o mesmo em todas as plataformas, mas os controles de janela
     // não: o macOS põe fechar/minimizar à esquerda (sobre a sidebar, titlebar
     // overlay), Windows e Linux à direita. Sem data-platform o app reservava
@@ -632,6 +642,7 @@
 {/if}
 
 <Toast />
+<AppConfirmSheet />
 <CommandPalette />
 
 {#if showOnboarding && OnboardingWizard}

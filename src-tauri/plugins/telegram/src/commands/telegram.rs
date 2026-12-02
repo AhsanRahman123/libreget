@@ -229,6 +229,17 @@ pub fn resolve_telegram_download_dir(
     }
 }
 
+fn effective_virtual_dest(raw_output_dir: &str) -> Option<String> {
+    let trimmed = raw_output_dir.trim();
+    if libreget_core::fs_paths::is_virtual_output_uri(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    if trimmed.is_empty() && cfg!(any(feature = "mobile", target_os = "android")) {
+        return Some(libreget_core::fs_paths::ANDROID_MEDIA_DEFAULT_URI.to_string());
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn telegram_download_media(
     host: Option<Arc<dyn PluginHost>>,
@@ -269,9 +280,18 @@ pub async fn telegram_download_media(
     let active_downloads = state.active_generic_downloads.clone();
     let persistent = state.persistent.clone();
     let file_name_clone = file_name.clone();
+    let virtual_dest = effective_virtual_dest(&output_dir);
 
     tokio::spawn(async move {
-        let target_dir = resolve_telegram_download_dir(&output_dir, chat_title.as_deref());
+        let stage_root = virtual_dest.as_ref().map(|dest| {
+            libreget_core::fs_paths::resolve_local_output_dir(dest)
+                .join(format!("tg_stage_{}", download_id))
+        });
+        let target_dir = if let Some(ref stage) = stage_root {
+            stage.clone()
+        } else {
+            resolve_telegram_download_dir(&output_dir, chat_title.as_deref())
+        };
         if let Err(e) = tokio::fs::create_dir_all(&target_dir).await {
             tracing::warn!(
                 "[tg-cmd] Failed to create target directory {:?}: {}",
@@ -335,6 +355,22 @@ pub async fn telegram_download_media(
                     p.bandwidth.record_bytes(size);
                     p.save();
                 }
+                let mut final_path = output_path.clone();
+                if let (Some(dest_uri), Some(h)) = (virtual_dest.as_deref(), host.as_ref()) {
+                    let title_stem = std::path::Path::new(&file_name_clone)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&file_name_clone);
+                    if let Some(exported) = h
+                        .export_output(&output_path, title_stem, "Telegram", dest_uri, true)
+                        .await
+                    {
+                        final_path = exported;
+                    }
+                }
+                if let Some(ref stage) = stage_root {
+                    let _ = tokio::fs::remove_dir_all(stage).await;
+                }
                 emit_event(
                     &host,
                     "generic-download-complete",
@@ -344,13 +380,16 @@ pub async fn telegram_download_media(
                         platform: "telegram".to_string(),
                         success: true,
                         error: None,
-                        file_path: Some(output_path.to_string_lossy().to_string()),
+                        file_path: Some(final_path.to_string_lossy().to_string()),
                         file_size_bytes: Some(size),
                         file_count: Some(1),
                     },
                 );
             }
             Err(e) => {
+                if let Some(ref stage) = stage_root {
+                    let _ = tokio::fs::remove_dir_all(stage).await;
+                }
                 emit_event(
                     &host,
                     "generic-download-complete",
@@ -448,7 +487,16 @@ pub async fn telegram_download_batch(
         },
     );
 
-    let target_dir = resolve_telegram_download_dir(&output_dir, Some(&chat_title));
+    let virtual_dest = effective_virtual_dest(&output_dir);
+    let stage_root = virtual_dest.as_ref().map(|dest| {
+        libreget_core::fs_paths::resolve_local_output_dir(dest)
+            .join(format!("tg_batch_stage_{}", batch_id))
+    });
+    let target_dir = if let Some(ref stage) = stage_root {
+        stage.clone()
+    } else {
+        resolve_telegram_download_dir(&output_dir, Some(&chat_title))
+    };
     if let Err(e) = tokio::fs::create_dir_all(&target_dir).await {
         tracing::warn!(
             "[tg-cmd] Failed to create target directory {:?}: {}",
@@ -463,6 +511,7 @@ pub async fn telegram_download_batch(
         let completed = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let failed = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let skipped = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let first_exported = Arc::new(tokio::sync::Mutex::new(None::<String>));
 
         let mut handles = Vec::new();
 
@@ -474,6 +523,8 @@ pub async fn telegram_download_batch(
             let chat_type = chat_type.clone();
             let chat_title = chat_title.clone();
             let target_dir_str = target_dir_str.clone();
+            let virtual_dest = virtual_dest.clone();
+            let first_exported = first_exported.clone();
             let cancel = cancel_token.clone();
             let completed = completed.clone();
             let failed = failed.clone();
@@ -589,6 +640,23 @@ pub async fn telegram_download_batch(
                             p.bandwidth.record_bytes(size);
                             p.save();
                         }
+                        if let (Some(dest_uri), Some(h)) =
+                            (virtual_dest.as_deref(), host.as_ref())
+                        {
+                            let title_stem = std::path::Path::new(&item.file_name)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(&item.file_name);
+                            if let Some(exported) = h
+                                .export_output(&output_path, title_stem, "Telegram", dest_uri, true)
+                                .await
+                            {
+                                let mut first = first_exported.lock().await;
+                                if first.is_none() {
+                                    *first = Some(exported.to_string_lossy().to_string());
+                                }
+                            }
+                        }
                         completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         emit_event(
                             &host,
@@ -657,6 +725,16 @@ pub async fn telegram_download_batch(
         let skip_count = skipped.load(std::sync::atomic::Ordering::Relaxed);
         let success = fail_count == 0 && !cancel_token.is_cancelled();
 
+        if let Some(ref stage) = stage_root {
+            let _ = tokio::fs::remove_dir_all(stage).await;
+        }
+        let reported_path = first_exported
+            .lock()
+            .await
+            .take()
+            .or(virtual_dest)
+            .unwrap_or(target_dir_str);
+
         emit_event(
             &host,
             "generic-download-complete",
@@ -672,7 +750,7 @@ pub async fn telegram_download_batch(
                 } else {
                     None
                 },
-                file_path: Some(target_dir_str),
+                file_path: Some(reported_path),
                 file_size_bytes: None,
                 file_count: Some(done_count + skip_count),
             },

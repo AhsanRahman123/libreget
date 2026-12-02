@@ -156,6 +156,34 @@
     }
   }
 
+  :global([data-shell="android"]) .toast-container,
+  :global([data-platform="android"]) .toast-container {
+    top: auto;
+    left: var(--space-3);
+    right: var(--space-3);
+    bottom: calc(var(--mobile-nav-clearance) + var(--keyboard-inset-bottom) + var(--space-2));
+    max-width: none;
+  }
+
+  :global([data-shell="android"][data-ime-open="1"]) .toast-container,
+  :global([data-platform="android"][data-ime-open="1"]) .toast-container {
+    bottom: calc(var(--keyboard-inset-bottom) + var(--space-2));
+  }
+
+  :global([data-shell="android"]) .toast,
+  :global([data-platform="android"]) .toast {
+    width: 100%;
+    border-radius: 14px;
+    padding: var(--space-3);
+    transform-origin: bottom center;
+  }
+
+  :global([data-shell="android"]) .toast-close,
+  :global([data-platform="android"]) .toast-close {
+    width: 44px;
+    height: 44px;
+  }
+
   .toast-close:focus-visible {
     outline: var(--focus-ring);
     outline-offset: 1px;

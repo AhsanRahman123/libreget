@@ -678,9 +678,11 @@
     justify-content: center;
   }
 
-  .icon-btn:hover {
-    background: var(--button-elevated);
-    color: var(--secondary);
+  @media (hover: hover) {
+    .icon-btn:hover {
+      background: var(--button-elevated);
+      color: var(--secondary);
+    }
   }
 
   .drawer-tabs {
@@ -707,8 +709,10 @@
     border-bottom-color: var(--blue);
   }
 
-  .tab-btn:not(.active):hover {
-    color: var(--secondary);
+  @media (hover: hover) {
+    .tab-btn:not(.active):hover {
+      color: var(--secondary);
+    }
   }
 
   .drawer-body {
@@ -771,16 +775,20 @@
     transition: background 150ms;
   }
 
-  .action-row:hover {
-    background: var(--button-elevated);
+  @media (hover: hover) {
+    .action-row:hover {
+      background: var(--button-elevated);
+    }
   }
 
   .action-row.danger {
     color: var(--red);
   }
 
-  .action-row.danger:hover {
-    background: color-mix(in oklab, var(--red) 12%, transparent);
+  @media (hover: hover) {
+    .action-row.danger:hover {
+      background: color-mix(in oklab, var(--red) 12%, transparent);
+    }
   }
 
   .action-icon {
@@ -823,8 +831,10 @@
     color: #fff;
   }
 
-  .filter-pill:not(.active):hover {
-    color: var(--secondary);
+  @media (hover: hover) {
+    .filter-pill:not(.active):hover {
+      color: var(--secondary);
+    }
   }
 
   .members-meta {
@@ -849,8 +859,10 @@
     border-radius: var(--border-radius);
   }
 
-  .member-item:hover {
-    background: var(--button-elevated);
+  @media (hover: hover) {
+    .member-item:hover {
+      background: var(--button-elevated);
+    }
   }
 
   .member-avatar {
@@ -1039,8 +1051,10 @@
     transition: background 150ms;
   }
 
-  .button:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--secondary) 8%, var(--button-elevated));
+  @media (hover: hover) {
+    .button:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--secondary) 8%, var(--button-elevated));
+    }
   }
 
   .button:disabled {
@@ -1053,8 +1067,10 @@
     color: #fff;
   }
 
-  .danger-btn:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--red) 88%, #000);
+  @media (hover: hover) {
+    .danger-btn:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--red) 88%, #000);
+    }
   }
 
   .radio-group {

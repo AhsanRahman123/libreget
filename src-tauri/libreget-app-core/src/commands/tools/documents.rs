@@ -1,6 +1,6 @@
 use libreget_core::core::tools::{calameo, gallery, gdocs, gslides, slides};
 
-use super::{err, progress, VirtualDirTarget};
+use super::{err, progress, VirtualDirTarget, VirtualSaveTarget};
 
 #[tauri::command]
 pub async fn tool_slideshare(
@@ -46,6 +46,19 @@ pub async fn tool_gslides_compile_dir(
     svg_dir: String,
     output_pdf: Option<String>,
 ) -> Result<gslides::GslidesDownloadResult, String> {
+    let raw_dest = output_pdf.as_deref().unwrap_or("").trim();
+    if cfg!(target_os = "android") || libreget_core::fs_paths::is_virtual_output_uri(raw_dest) {
+        let target = VirtualSaveTarget::prepare(raw_dest, "slides.pdf")?;
+        let local_pdf = target.local_str();
+        let mut res = gslides::compile_svg_dir_to_pdf(&svg_dir, Some(&local_pdf), progress(&app))
+            .await
+            .map_err(err)?;
+        if target.is_virtual() {
+            res.output_path = target.commit(&app).await?;
+        }
+        return Ok(res);
+    }
+
     gslides::compile_svg_dir_to_pdf(&svg_dir, output_pdf.as_deref(), progress(&app))
         .await
         .map_err(err)

@@ -169,8 +169,10 @@
     cursor: pointer;
   }
 
-  .close:hover {
-    background: color-mix(in oklab, white 12%, transparent);
+  @media (hover: hover) {
+    .close:hover {
+      background: color-mix(in oklab, white 12%, transparent);
+    }
   }
 
   .body {

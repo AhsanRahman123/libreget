@@ -138,9 +138,11 @@
     border-radius: var(--radius-sm);
   }
 
-  .dialog-close:hover {
-    background: var(--fill-2);
-    color: var(--text);
+  @media (hover: hover) {
+    .dialog-close:hover {
+      background: var(--fill-2);
+      color: var(--text);
+    }
   }
 
   .shortcuts-body {

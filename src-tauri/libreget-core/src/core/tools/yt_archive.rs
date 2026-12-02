@@ -53,6 +53,12 @@ impl Drop for CookieFile {
 }
 
 async fn ytdlp_path() -> anyhow::Result<PathBuf> {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let available = runner.is_available("yt-dlp").await;
+        if available {
+            return Ok(PathBuf::from("yt-dlp"));
+        }
+    }
     crate::core::dependencies::find_tool("yt-dlp")
         .await
         .ok_or_else(|| anyhow!("o yt-dlp não está instalado"))
@@ -60,6 +66,22 @@ async fn ytdlp_path() -> anyhow::Result<PathBuf> {
 
 /// Roda o yt-dlp e devolve a saída padrão. Erro traz o fim do stderr.
 pub async fn run_ytdlp(args: &[String]) -> anyhow::Result<String> {
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let out = runner
+            .run("yt-dlp", args, None)
+            .await
+            .map_err(|e| anyhow!("o yt-dlp não iniciou: {}", e))?;
+        if !out.success {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let tail: Vec<&str> = err.lines().rev().take(3).collect();
+            return Err(anyhow!(
+                "yt-dlp falhou: {}",
+                tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
+            ));
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+    }
+
     let bin = ytdlp_path().await?;
     let out = crate::core::ytdlp::ytdlp_command(&bin)
         .args(args)
@@ -837,6 +859,81 @@ async fn download_one(
     }
     cookie.push_args(&mut args);
     args.push(item.url.clone());
+
+    if let Some(runner) = crate::core::external_runner::external_runner() {
+        let cancel_token = tokio_util::sync::CancellationToken::new();
+        let watcher_token = cancel_token.clone();
+        let cancel_watcher = tokio::spawn(async move {
+            loop {
+                if CANCEL.load(Ordering::SeqCst) {
+                    watcher_token.cancel();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        });
+
+        let file_slot = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let err_tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let file_cb = file_slot.clone();
+        let p_cb = progress.clone();
+        let titulo_cb = item.title.clone();
+        let err_cb = err_tail.clone();
+
+        let out_res = runner
+            .run_streaming(
+                "yt-dlp",
+                &args,
+                cancel_token,
+                Box::new(move |line| {
+                    if let Some(f) = parse_printed_file(line) {
+                        if let Ok(mut g) = file_cb.lock() {
+                            *g = Some(f);
+                        }
+                    } else if let Some(pc) = parse_percent(line) {
+                        super::report(
+                            &p_cb,
+                            ID,
+                            "item",
+                            pc.round() as u64,
+                            Some(100),
+                            Some(titulo_cb.clone()),
+                        );
+                    }
+                }),
+                Box::new(move |line| {
+                    if let Ok(mut tail) = err_cb.lock() {
+                        if tail.len() == 3 {
+                            tail.remove(0);
+                        }
+                        tail.push(line.to_string());
+                    }
+                }),
+            )
+            .await;
+
+        cancel_watcher.abort();
+        let out = out_res.map_err(|e| anyhow!("o yt-dlp não iniciou: {}", e))?;
+        if CANCEL.load(Ordering::SeqCst) {
+            return Err(anyhow!("cancelado"));
+        }
+        if !out.success {
+            let tail = err_tail
+                .lock()
+                .map(|t| t.join(" / "))
+                .unwrap_or_default();
+            return Err(anyhow!(
+                "{}",
+                if tail.trim().is_empty() {
+                    "o yt-dlp saiu com erro".to_string()
+                } else {
+                    tail
+                }
+            ));
+        }
+        let file = file_slot.lock().ok().and_then(|mut g| g.take());
+        return Ok(file);
+    }
 
     let mut child = crate::core::ytdlp::ytdlp_command(bin)
         .args(&args)

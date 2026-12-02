@@ -1,4 +1,49 @@
 import { invoke } from "@tauri-apps/api/core";
+import { isAndroid } from "$lib/platform";
+
+export type DynamicThemePalette = {
+  supported: boolean;
+  dark: boolean;
+  palette: Record<string, string>;
+};
+
+const DYNAMIC_THEME_VARS = [
+  "--primary",
+  "--pane",
+  "--sidebar-bg",
+  "--surface-src",
+  "--surface-hi-src",
+  "--popup-bg",
+  "--secondary",
+  "--tertiary",
+  "--content-border",
+  "--accent",
+  "--accent-text",
+  "--cta",
+  "--on-cta",
+];
+
+let cachedDynamicPalette: DynamicThemePalette | null = null;
+let dynamicPaletteApplyToken = 0;
+
+export async function loadDynamicThemePalette(dark?: boolean): Promise<DynamicThemePalette | null> {
+  if (!isAndroid()) return null;
+  try {
+    const res = await invoke<DynamicThemePalette>("plugin:libreget-android|get_dynamic_theme_palette", {
+      dark: dark ?? null,
+    });
+    if (res?.supported) {
+      cachedDynamicPalette = res;
+    }
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+export function getCachedDynamicThemePalette(): DynamicThemePalette | null {
+  return cachedDynamicPalette;
+}
 
 export type AppSettings = {
   schema_version: number;
@@ -215,9 +260,37 @@ function applyTypography(typo: TypographySettings | undefined) {
 
 let settings = $state<AppSettings | null>(null);
 
+function clearDynamicThemeVars() {
+  if (typeof document === "undefined") return;
+  const style = document.documentElement.style;
+  for (const key of DYNAMIC_THEME_VARS) {
+    style.removeProperty(key);
+  }
+}
+
 function applyTheme(theme: string) {
   if (typeof document === "undefined") return;
 
+  const token = ++dynamicPaletteApplyToken;
+  if (theme === "material-you") {
+    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.setAttribute("data-theme", prefersDark ? "dark" : "light");
+    if (cachedDynamicPalette && cachedDynamicPalette.dark === prefersDark) {
+      for (const [k, v] of Object.entries(cachedDynamicPalette.palette)) {
+        document.documentElement.style.setProperty(k, v);
+      }
+    }
+    void loadDynamicThemePalette(prefersDark).then((res) => {
+      if (token !== dynamicPaletteApplyToken || !res?.supported) return;
+      if (settings?.appearance.theme !== "material-you") return;
+      for (const [k, v] of Object.entries(res.palette)) {
+        document.documentElement.style.setProperty(k, v);
+      }
+    });
+    return;
+  }
+
+  clearDynamicThemeVars();
   if (theme === "system") {
     const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
     document.documentElement.setAttribute("data-theme", prefersDark ? "dark" : "light");

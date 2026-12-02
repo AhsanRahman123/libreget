@@ -403,9 +403,11 @@
     border-radius: var(--border-radius);
   }
 
-  .icon-btn:hover {
-    background: var(--button-elevated);
-    color: var(--secondary);
+  @media (hover: hover) {
+    .icon-btn:hover {
+      background: var(--button-elevated);
+      color: var(--secondary);
+    }
   }
 
   .setting-section {
@@ -598,9 +600,11 @@
     font-size: 11.5px;
   }
 
-  .ghost-btn:hover:not(:disabled) {
-    color: var(--secondary);
-    background: var(--button-elevated);
+  @media (hover: hover) {
+    .ghost-btn:hover:not(:disabled) {
+      color: var(--secondary);
+      background: var(--button-elevated);
+    }
   }
 
   .sync-section {
@@ -653,8 +657,10 @@
     cursor: pointer;
   }
 
-  .button:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--secondary) 8%, var(--button-elevated));
+  @media (hover: hover) {
+    .button:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--secondary) 8%, var(--button-elevated));
+    }
   }
 
   .button:disabled {
@@ -667,8 +673,10 @@
     color: #fff;
   }
 
-  .button.primary:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--blue) 90%, #000);
+  @media (hover: hover) {
+    .button.primary:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--blue) 90%, #000);
+    }
   }
 
   .loading-section,

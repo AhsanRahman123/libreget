@@ -167,9 +167,11 @@
     border-radius: var(--border-radius);
   }
 
-  .dialog-close:hover:not(:disabled) {
-    background: var(--button-hover);
-    color: var(--secondary);
+  @media (hover: hover) {
+    .dialog-close:hover:not(:disabled) {
+      background: var(--button-hover);
+      color: var(--secondary);
+    }
   }
 
   .dialog-close:disabled {
@@ -229,8 +231,10 @@
     transition: background 0.12s, border-color 0.12s;
   }
 
-  .codec-option:hover {
-    background: var(--button-hover);
+  @media (hover: hover) {
+    .codec-option:hover {
+      background: var(--button-hover);
+    }
   }
 
   .codec-option.selected {
@@ -339,8 +343,10 @@
     color: var(--secondary);
   }
 
-  .btn-secondary:hover:not(:disabled) {
-    background: var(--button-hover);
+  @media (hover: hover) {
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--button-hover);
+    }
   }
 
   .btn-primary {
@@ -348,8 +354,10 @@
     color: var(--on-accent);
   }
 
-  .btn-primary:hover:not(:disabled) {
-    filter: brightness(1.08);
+  @media (hover: hover) {
+    .btn-primary:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
   }
 
   .btn-primary:disabled,

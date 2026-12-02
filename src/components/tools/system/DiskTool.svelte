@@ -194,11 +194,15 @@
   @keyframes slide { from { margin-left: 0; } to { margin-left: 60%; } }
   .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
   .crumb { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--accent-hi); cursor: pointer; }
-  .crumb:hover { text-decoration: underline; }
+  @media (hover: hover) {
+    .crumb:hover { text-decoration: underline; }
+  }
   .treemap { width: 100%; aspect-ratio: 5 / 3; border-radius: var(--radius-lg); overflow: hidden; background: var(--surface); box-shadow: inset 0 0 0 var(--hairline) var(--content-border); }
   .treemap svg { width: 100%; height: 100%; display: block; }
   .treemap g.clickable { cursor: pointer; }
-  .treemap g:hover rect { fill-opacity: 1; }
+  @media (hover: hover) {
+    .treemap g:hover rect { fill-opacity: 1; }
+  }
   .treemap text { pointer-events: none; font-family: var(--font-display); }
   .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; margin-right: var(--space-2); }
   .danger { color: var(--danger); }

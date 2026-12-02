@@ -460,9 +460,11 @@
     border-radius: var(--border-radius);
   }
 
-  .icon-btn:hover {
-    background: var(--button-elevated);
-    color: var(--secondary);
+  @media (hover: hover) {
+    .icon-btn:hover {
+      background: var(--button-elevated);
+      color: var(--secondary);
+    }
   }
 
   .body {
@@ -711,8 +713,10 @@
     font-size: 12px;
   }
 
-  .primary-btn:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--blue) 90%, #000);
+  @media (hover: hover) {
+    .primary-btn:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--blue) 90%, #000);
+    }
   }
 
   .primary-btn:disabled {
@@ -731,9 +735,11 @@
     cursor: pointer;
   }
 
-  .ghost-btn:hover:not(:disabled) {
-    color: var(--secondary);
-    background: var(--button-elevated);
+  @media (hover: hover) {
+    .ghost-btn:hover:not(:disabled) {
+      color: var(--secondary);
+      background: var(--button-elevated);
+    }
   }
 
   .ghost-btn:disabled {
@@ -757,8 +763,10 @@
     padding: 5px 8px;
   }
 
-  .danger-btn:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--red) 12%, transparent);
+  @media (hover: hover) {
+    .danger-btn:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--red) 12%, transparent);
+    }
   }
 
   .danger-btn:disabled {

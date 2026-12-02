@@ -92,9 +92,11 @@
     animation: slide-in 200ms ease-out;
   }
 
-  .skip-btn:hover {
-    background: color-mix(in oklab, var(--accent) 60%, black);
-    border-color: var(--accent);
+  @media (hover: hover) {
+    .skip-btn:hover {
+      background: color-mix(in oklab, var(--accent) 60%, black);
+      border-color: var(--accent);
+    }
   }
 
   @keyframes slide-in {

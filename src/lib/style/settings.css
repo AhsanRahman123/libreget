@@ -1141,8 +1141,10 @@
   list-style: revert;
 }
 
-.more-themes > summary:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .more-themes > summary:hover {
+    color: var(--text);
+  }
 }
 
 .more-themes[open] > summary {
@@ -1188,8 +1190,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .theme-card:hover .theme-preview {
-    transform: none;
+  @media (hover: hover) {
+    .theme-card:hover .theme-preview {
+      transform: none;
+    }
   }
 }
 

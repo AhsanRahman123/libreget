@@ -410,8 +410,10 @@
   .bucket-card.selectable {
     cursor: pointer;
   }
-  .bucket-card:hover {
-    border-color: color-mix(in oklab, var(--content-border) 70%, transparent);
+  @media (hover: hover) {
+    .bucket-card:hover {
+      border-color: color-mix(in oklab, var(--content-border) 70%, transparent);
+    }
   }
   .bucket-card.selected {
     border-color: color-mix(in oklab, var(--accent) 70%, transparent);
@@ -475,9 +477,14 @@
     transition: opacity 120ms;
     flex-shrink: 0;
   }
-  .alias-display:hover .pencil,
   .alias-display:focus-visible .pencil {
     opacity: 0.6;
+  }
+
+  @media (hover: hover) {
+    .alias-display:hover .pencil {
+      opacity: 0.6;
+    }
   }
   .alias-input {
     width: 100%;
@@ -536,8 +543,10 @@
     text-overflow: ellipsis;
     vertical-align: bottom;
   }
-  .source-link:hover {
-    filter: brightness(1.2);
+  @media (hover: hover) {
+    .source-link:hover {
+      filter: brightness(1.2);
+    }
   }
   .time-line {
     color: var(--tertiary);
@@ -582,13 +591,17 @@
     cursor: pointer;
     transition: border-color 120ms, color 120ms, background 120ms;
   }
-  .ghost-btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .ghost-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
-  .ghost-btn.danger:hover {
-    border-color: var(--danger);
-    color: var(--danger);
+  @media (hover: hover) {
+    .ghost-btn.danger:hover {
+      border-color: var(--danger);
+      color: var(--danger);
+    }
   }
   .status-dot {
     width: 8px;
@@ -625,9 +638,14 @@
     cursor: pointer;
     padding: 5px 6px;
   }
-  .extra-account.selectable:hover,
   .extra-account.selected {
     background: color-mix(in oklab, var(--accent) 8%, transparent);
+  }
+
+  @media (hover: hover) {
+    .extra-account.selectable:hover {
+      background: color-mix(in oklab, var(--accent) 8%, transparent);
+    }
   }
   .extra-account:focus-visible {
     outline: 2px solid color-mix(in oklab, var(--accent) 60%, transparent);
@@ -661,13 +679,17 @@
     justify-content: center;
     transition: border-color 120ms, color 120ms;
   }
-  .mini-btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .mini-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
-  .mini-btn.danger:hover {
-    border-color: var(--danger);
-    color: var(--danger);
+  @media (hover: hover) {
+    .mini-btn.danger:hover {
+      border-color: var(--danger);
+      color: var(--danger);
+    }
   }
   .add-account-btn {
     margin-top: 8px;
@@ -681,7 +703,9 @@
     align-self: flex-start;
     transition: color 120ms;
   }
-  .add-account-btn:hover {
-    color: var(--accent);
+  @media (hover: hover) {
+    .add-account-btn:hover {
+      color: var(--accent);
+    }
   }
 </style>

@@ -481,9 +481,11 @@
     border-radius: var(--border-radius);
   }
 
-  .icon-btn:hover {
-    background: var(--button-elevated);
-    color: var(--secondary);
+  @media (hover: hover) {
+    .icon-btn:hover {
+      background: var(--button-elevated);
+      color: var(--secondary);
+    }
   }
 
   .tabs {
@@ -509,8 +511,10 @@
     border-bottom-color: var(--blue);
   }
 
-  .tab:not(.active):hover {
-    color: var(--secondary);
+  @media (hover: hover) {
+    .tab:not(.active):hover {
+      color: var(--secondary);
+    }
   }
 
   .body {
@@ -653,8 +657,10 @@
     cursor: pointer;
   }
 
-  .button:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--secondary) 8%, var(--button-elevated));
+  @media (hover: hover) {
+    .button:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--secondary) 8%, var(--button-elevated));
+    }
   }
 
   .button:disabled {
@@ -667,8 +673,10 @@
     color: #fff;
   }
 
-  .button.primary:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--blue) 90%, #000);
+  @media (hover: hover) {
+    .button.primary:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--blue) 90%, #000);
+    }
   }
 
   .button.danger {

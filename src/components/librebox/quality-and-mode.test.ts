@@ -30,8 +30,8 @@ describe("Home v1-hero UI and 4K/2K Quality & Mode wiring", () => {
       path.join(repoRoot, "src/components/settings/downloads/QualitySection.svelte"),
       "utf8",
     );
-    expect(qualitySection).toContain('<option value="2160p">{$t(\'librebox.quality_2160p\')}</option>');
-    expect(qualitySection).toContain('<option value="1440p">{$t(\'librebox.quality_1440p\')}</option>');
+    expect(qualitySection).toContain("{ value: \"2160p\", label: $t('librebox.quality_2160p') as string }");
+    expect(qualitySection).toContain("{ value: \"1440p\", label: $t('librebox.quality_1440p') as string }");
   });
 
   it("uses Video mode label and Quality and more toggle label in en.json", () => {

@@ -430,8 +430,13 @@
       view = "chats";
       loadChats();
     } catch {
-      view = "qr";
-      startQrLogin();
+      const { isAndroid } = await import("$lib/platform");
+      if (isAndroid()) {
+        view = "phone";
+      } else {
+        view = "qr";
+        startQrLogin();
+      }
     }
   }
 
@@ -1947,8 +1952,10 @@
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
   }
 
-  .view-tab:not(.active):hover {
-    color: var(--secondary);
+  @media (hover: hover) {
+    .view-tab:not(.active):hover {
+      color: var(--secondary);
+    }
   }
 
   .view-tab-count {
@@ -2040,8 +2047,10 @@
     color: #fff;
   }
 
-  .button.primary:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--blue) 90%, #000);
+  @media (hover: hover) {
+    .button.primary:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--blue) 90%, #000);
+    }
   }
 
   .subtext {
@@ -2082,9 +2091,11 @@
     flex-shrink: 0;
   }
 
-  .chat-info-btn:hover {
-    background: var(--button-elevated);
-    color: var(--secondary);
+  @media (hover: hover) {
+    .chat-info-btn:hover {
+      background: var(--button-elevated);
+      color: var(--secondary);
+    }
   }
 
   .manage-btn {

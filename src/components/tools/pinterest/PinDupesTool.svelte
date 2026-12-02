@@ -8,6 +8,7 @@
   import { onDestroy, onMount } from "svelte";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { askConfirm } from "$lib/stores/confirm-store.svelte";
   import { errText, onToolProgress, openUrl, pct, type ToolProgress } from "$lib/tools/rt";
   import { fmtCount, loadCookies, preview, type DupesOut } from "$lib/tools/pinterest";
   import PinCookies from "./PinCookies.svelte";
@@ -43,7 +44,7 @@
   async function unsave() {
     if (!selected.size || busy) return;
     if (!cookies) { showToast("error", $t("tools.pinterest.unsave_needs_cookies") as string); return; }
-    if (!confirm(`${$t("tools.pinterest.unsave_confirm")} (${selected.size})`)) return;
+    if (!(await askConfirm(`${$t("tools.pinterest.unsave_confirm")} (${selected.size})`))) return;
     busy = "unsave";
     try {
       const r = await invoke<{ done: string[]; failed: [string, string][] }>("tool_pin_unsave", { ids: [...selected], cookies });

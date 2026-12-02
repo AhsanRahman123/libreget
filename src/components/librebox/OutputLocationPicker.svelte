@@ -175,9 +175,11 @@
     outline-offset: var(--focus-ring-offset, 2px);
   }
 
-  .location-picker-trigger:hover {
-    background: var(--fill-2, rgba(255, 255, 255, 0.08));
-    color: var(--text, #fff);
+  @media (hover: hover) {
+    .location-picker-trigger:hover {
+      background: var(--fill-2, rgba(255, 255, 255, 0.08));
+      color: var(--text, #fff);
+    }
   }
 
   .location-picker-label {
@@ -255,12 +257,16 @@
     cursor: not-allowed;
   }
 
-  .location-picker-remove:hover {
-    color: var(--danger, #ff4d4f);
+  @media (hover: hover) {
+    .location-picker-remove:hover {
+      color: var(--danger, #ff4d4f);
+    }
   }
 
-  .location-picker-option:hover {
-    background: var(--fill-2, rgba(255, 255, 255, 0.08));
+  @media (hover: hover) {
+    .location-picker-option:hover {
+      background: var(--fill-2, rgba(255, 255, 255, 0.08));
+    }
   }
 
   .location-picker-option.active {

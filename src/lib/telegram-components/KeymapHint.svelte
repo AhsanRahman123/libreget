@@ -123,8 +123,10 @@
     padding: 4px 8px;
     border-radius: 4px;
   }
-  .keymap-close:hover {
-    background: color-mix(in oklab, var(--secondary) 8%, transparent);
+  @media (hover: hover) {
+    .keymap-close:hover {
+      background: color-mix(in oklab, var(--secondary) 8%, transparent);
+    }
   }
   .keymap-table {
     flex: 1;

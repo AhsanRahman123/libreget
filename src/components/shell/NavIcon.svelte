@@ -103,8 +103,10 @@
     transform: scale(1.08);
   }
 
-  :global(.mac-nav-item:hover) .nav-penguin-img:not(.nav-icon-active) {
-    transform: scale(1.08);
+  @media (hover: hover) {
+    :global(.mac-nav-item:hover) .nav-penguin-img:not(.nav-icon-active) {
+      transform: scale(1.08);
+    }
   }
 
   .nav-tile {
@@ -136,8 +138,10 @@
     transform: scale(1.05);
   }
 
-  :global(.mac-nav-item:hover) .nav-tile:not(.nav-icon-active) {
-    transform: scale(1.05);
+  @media (hover: hover) {
+    :global(.mac-nav-item:hover) .nav-tile:not(.nav-icon-active) {
+      transform: scale(1.05);
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -145,9 +149,11 @@
     .nav-tile {
       transition: none;
     }
-    :global(.mac-nav-item:hover) .nav-penguin-img:not(.nav-icon-active),
-    :global(.mac-nav-item:hover) .nav-tile:not(.nav-icon-active) {
-      transform: none;
+    @media (hover: hover) {
+      :global(.mac-nav-item:hover) .nav-penguin-img:not(.nav-icon-active),
+      :global(.mac-nav-item:hover) .nav-tile:not(.nav-icon-active) {
+        transform: none;
+      }
     }
   }
 </style>

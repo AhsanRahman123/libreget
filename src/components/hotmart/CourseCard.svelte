@@ -268,9 +268,11 @@
     border-radius: var(--border-radius);
   }
 
-  .card-sections:hover {
-    color: var(--secondary);
-    text-decoration: underline;
+  @media (hover: hover) {
+    .card-sections:hover {
+      color: var(--secondary);
+      text-decoration: underline;
+    }
   }
 
   .card-hint {

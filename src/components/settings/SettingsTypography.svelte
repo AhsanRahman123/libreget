@@ -401,9 +401,11 @@
     cursor: pointer;
     transition: border-color 120ms ease, background 120ms ease;
   }
-  .preset-card:hover {
-    border-color: color-mix(in oklab, var(--accent) 50%, var(--content-border));
-    background: color-mix(in oklab, var(--accent) 6%, transparent);
+  @media (hover: hover) {
+    .preset-card:hover {
+      border-color: color-mix(in oklab, var(--accent) 50%, var(--content-border));
+      background: color-mix(in oklab, var(--accent) 6%, transparent);
+    }
   }
   .preset-card.active {
     border-color: var(--accent);
@@ -516,8 +518,10 @@
     cursor: pointer;
     transition: background 120ms ease;
   }
-  .reset-btn:hover {
-    background: color-mix(in oklab, currentColor 8%, transparent);
+  @media (hover: hover) {
+    .reset-btn:hover {
+      background: color-mix(in oklab, currentColor 8%, transparent);
+    }
   }
 
   .modified {

@@ -117,6 +117,23 @@ pub trait PluginHost: Send + Sync {
     /// Default impl is a no-op so plugins compiled against SDK ≥ this version
     /// still load on older hosts without ABI breakage.
     fn emit_download_log(&self, _download_id: u64, _line: &str) {}
+
+    /// Export a finished plugin file or directory to user-visible scoped
+    /// storage (e.g. Android MediaStore or SAF tree) when `destination_uri`
+    /// points to a virtual URI or sandbox staging area.
+    ///
+    /// Returns the exported public path or URI when exported, or `None` when
+    /// no export occurred (desktop local paths or older hosts).
+    fn export_output<'a>(
+        &'a self,
+        _file_path: &'a std::path::Path,
+        _title: &'a str,
+        _platform: &'a str,
+        _destination_uri: &'a str,
+        _organize_by_platform: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PathBuf>> + Send + 'a>> {
+        Box::pin(async { None })
+    }
 }
 
 #[derive(Debug, Clone)]

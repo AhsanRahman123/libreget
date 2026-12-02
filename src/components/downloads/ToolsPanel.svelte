@@ -819,8 +819,10 @@
     font-weight: 600;
     cursor: pointer;
   }
-  .tool-btn:hover:not(:disabled) {
-    background: var(--accent-lo, var(--accent));
+  @media (hover: hover) {
+    .tool-btn:hover:not(:disabled) {
+      background: var(--accent-lo, var(--accent));
+    }
   }
   .tool-btn:disabled {
     opacity: 0.5;
@@ -842,9 +844,11 @@
     cursor: pointer;
     transition: border-color 0.12s ease, color 0.12s ease;
   }
-  .thumb-chip:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .thumb-chip:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .thumb-chip:disabled {
     opacity: 0.5;
@@ -882,9 +886,11 @@
     color: var(--secondary);
     border: none;
   }
-  .tool-btn.ghost:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .tool-btn.ghost:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .tool-num {
     width: 88px;

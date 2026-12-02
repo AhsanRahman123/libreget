@@ -708,9 +708,11 @@
     font-size: 13px;
     cursor: pointer;
   }
-  .back-btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .back-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .title-block {
     flex: 1;
@@ -759,9 +761,11 @@
   .speed-select option {
     color: black;
   }
-  .ghost-btn:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .ghost-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .ghost-btn:disabled {
     opacity: 0.4;

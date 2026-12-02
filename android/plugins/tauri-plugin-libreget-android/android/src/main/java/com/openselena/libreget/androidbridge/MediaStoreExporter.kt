@@ -40,8 +40,10 @@ object MediaStoreExporter {
         val platformDir = if (organizeByPlatform) sanitizePlatformDir(platform) else null
         val normalizedDest = destinationUri?.trim()?.takeIf { it.isNotEmpty() }
 
+        val targetDisplayName = resolveSingleDisplayName(source, title)
+
         if (normalizedDest != null && normalizedDest.startsWith("content://", ignoreCase = true)) {
-            val safResult = exportToSafTree(appCtx, source, normalizedDest, platformDir)
+            val safResult = exportToSafTree(appCtx, source, normalizedDest, platformDir, targetDisplayName)
             if (safResult != null) {
                 return safResult
             }
@@ -52,13 +54,14 @@ object MediaStoreExporter {
             var count = 0
             var allExported = true
             var firstResult: ExportResult? = null
-            source.walkTopDown().maxDepth(3).filter { it.isFile && !it.name.startsWith(".") }.forEach { f ->
+            source.walkTopDown().maxDepth(6).filter { it.isFile && !it.name.startsWith(".") }.forEach { f ->
                 if (count < 256) {
                     val res = exportSingleFileMediaStore(
                         appCtx,
                         f,
                         platformDir,
                         deleteStagedOnSuccess = staging,
+                        displayName = f.name,
                     )
                     if (res.contentUri != null) {
                         if (firstResult == null) {
@@ -81,7 +84,22 @@ object MediaStoreExporter {
             source,
             platformDir,
             deleteStagedOnSuccess = isStagingPath(appCtx, source),
+            displayName = targetDisplayName,
         )
+    }
+
+    internal fun resolveSingleDisplayName(source: File, rawTitle: String): String {
+        val cleaned = rawTitle.trim()
+            .replace(Regex("[/\\\\:*?\"<>|\\r\\n\\t\\u0000]"), "_")
+            .trim('.', ' ')
+            .take(120)
+            .trim('.', ' ')
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
+            return source.name
+        }
+        val ext = source.extension
+        if (ext.isEmpty()) return cleaned
+        return if (cleaned.endsWith(".$ext", ignoreCase = true)) cleaned else "$cleaned.$ext"
     }
 
     private enum class MediaKind { Video, Audio, Image, Download }
@@ -141,6 +159,7 @@ object MediaStoreExporter {
         source: File,
         treeUriString: String,
         platformDir: String?,
+        singleDisplayName: String,
     ): ExportResult? {
         return try {
             val treeUri = Uri.parse(treeUriString)
@@ -157,7 +176,7 @@ object MediaStoreExporter {
                 val staging = isStagingPath(appCtx, source)
                 var count = 0
                 var allCopied = true
-                source.walkTopDown().maxDepth(4).filter { it.isFile && !it.name.startsWith(".") }.forEach { f ->
+                source.walkTopDown().maxDepth(6).filter { it.isFile && !it.name.startsWith(".") }.forEach { f ->
                     if (count < 256) {
                         val relParent = f.parentFile?.relativeToOrNull(source)?.path?.takeIf { it.isNotBlank() && it != "." }
                         var parentDoc = courseDir
@@ -168,7 +187,7 @@ object MediaStoreExporter {
                             }
                         }
                         val mime = resolveMimeType(f, classifyExt(f.extension))
-                        val copiedUri = copyFileToSafDir(appCtx, f, parentDoc, mime)
+                        val copiedUri = copyFileToSafDir(appCtx, f, parentDoc, mime, f.name)
                         if (copiedUri != null) {
                             if (staging) f.delete()
                         } else {
@@ -186,7 +205,7 @@ object MediaStoreExporter {
 
             val kind = classifyExt(source.extension)
             val mime = resolveMimeType(source, kind)
-            val destUri = copyFileToSafDir(appCtx, source, baseDoc, mime) ?: return null
+            val destUri = copyFileToSafDir(appCtx, source, baseDoc, mime, singleDisplayName) ?: return null
             if (isStagingPath(appCtx, source)) {
                 source.delete()
             }
@@ -202,8 +221,9 @@ object MediaStoreExporter {
         source: File,
         targetDir: DocumentFile,
         mime: String,
+        desiredName: String,
     ): Uri? {
-        val uniqueName = uniqueSafFileName(targetDir, source.name)
+        val uniqueName = uniqueSafFileName(targetDir, desiredName)
         val created = targetDir.createFile(mime, uniqueName) ?: return null
         return try {
             appCtx.contentResolver.openOutputStream(created.uri, "w")?.use { output ->
@@ -261,12 +281,13 @@ object MediaStoreExporter {
         source: File,
         platformDir: String?,
         deleteStagedOnSuccess: Boolean,
+        displayName: String,
     ): ExportResult {
         val kind = classifyExt(source.extension)
         val mime = resolveMimeType(source, kind)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return exportViaMediaStoreQ(appCtx, source, kind, mime, platformDir, deleteStagedOnSuccess)
+            return exportViaMediaStoreQ(appCtx, source, kind, mime, platformDir, deleteStagedOnSuccess, displayName)
         }
 
         val publicBase = when (kind) {
@@ -279,7 +300,7 @@ object MediaStoreExporter {
             val rootDir = File(publicBase, "LibreGet")
             val destDir = if (platformDir != null) File(rootDir, platformDir) else rootDir
             if (!destDir.exists()) destDir.mkdirs()
-            val destFile = uniqueTargetFile(destDir, source.name)
+            val destFile = uniqueTargetFile(destDir, displayName)
             source.inputStream().use { input ->
                 destFile.outputStream().use { output ->
                     input.copyTo(output, 65536)
@@ -304,6 +325,7 @@ object MediaStoreExporter {
         mime: String,
         platformDir: String?,
         deleteStagedOnSuccess: Boolean,
+        displayName: String,
     ): ExportResult {
         val resolver = appCtx.contentResolver
         val collection: Uri = when (kind) {
@@ -314,7 +336,7 @@ object MediaStoreExporter {
         }
 
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, source.name)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDirFor(kind, platformDir))
             put(MediaStore.MediaColumns.IS_PENDING, 1)

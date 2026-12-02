@@ -492,6 +492,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
+          node scripts/trim-android-assets.mjs
 
       - name: Build, sign & upload Android release APKs and AAB
         if: steps.check_signing.outputs.enabled == 'true'
@@ -509,9 +510,9 @@ jobs:
           export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
           export ANDROID_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
 
-          ../node_modules/.bin/tauri android build --apk --split-per-abi --target aarch64 armv7
-          ../node_modules/.bin/tauri android build --apk --target aarch64 armv7
-          ../node_modules/.bin/tauri android build --aab --target aarch64 armv7
+          bash ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --split-per-abi --target aarch64 armv7
+          bash ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --apk --target aarch64 armv7
+          bash ../.github/gradle/run-gradle.sh ../node_modules/.bin/tauri android build --aab --target aarch64 armv7
 
           TAG="${GITHUB_REF#refs/tags/}"
           VERSION="${TAG#v}"

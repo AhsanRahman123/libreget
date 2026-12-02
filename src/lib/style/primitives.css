@@ -48,8 +48,10 @@
   color: var(--text-dim);
 }
 
-.input:hover:not(:disabled):not(:focus) {
-  background: var(--control-bg-hover);
+@media (hover: hover) {
+  .input:hover:not(:disabled):not(:focus) {
+    background: var(--control-bg-hover);
+  }
 }
 
 .input:focus,
@@ -131,11 +133,13 @@ input[type="radio"]:not([class]) {
   border-radius: var(--radius-full);
 }
 
-.checkbox:hover:not(:disabled),
-.radio:hover:not(:disabled),
-input[type="checkbox"]:not([class]):hover:not(:disabled),
-input[type="radio"]:not([class]):hover:not(:disabled) {
-  background: var(--control-bg-hover);
+@media (hover: hover) {
+  .checkbox:hover:not(:disabled),
+  .radio:hover:not(:disabled),
+  input[type="checkbox"]:not([class]):hover:not(:disabled),
+  input[type="radio"]:not([class]):hover:not(:disabled) {
+    background: var(--control-bg-hover);
+  }
 }
 
 .checkbox:checked,
@@ -647,9 +651,11 @@ input[type="radio"]:not([class]):disabled {
   padding: 0;
 }
 
-.section-header-action:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
+@media (hover: hover) {
+  .section-header-action:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
 }
 
 .section-header-action:focus-visible {

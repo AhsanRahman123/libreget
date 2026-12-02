@@ -288,10 +288,16 @@
     padding: 4px 8px;
   }
 
-  .rule-name:hover,
   .rule-name:focus {
     border-color: var(--border);
     outline: none;
+  }
+
+  @media (hover: hover) {
+    .rule-name:hover {
+      border-color: var(--border);
+      outline: none;
+    }
   }
 
   .rule-order {
@@ -315,9 +321,11 @@
     cursor: not-allowed;
   }
 
-  .icon-btn.danger:hover:not(:disabled) {
-    border-color: var(--danger);
-    color: var(--danger);
+  @media (hover: hover) {
+    .icon-btn.danger:hover:not(:disabled) {
+      border-color: var(--danger);
+      color: var(--danger);
+    }
   }
 
   .rule-body {

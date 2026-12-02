@@ -311,9 +311,11 @@
     font-family: inherit;
     cursor: pointer;
   }
-  .pick-btn:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .pick-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .filename {
     font-size: 12px;
@@ -379,9 +381,11 @@
     font-family: inherit;
     cursor: pointer;
   }
-  .marker-btn:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .marker-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .marker-btn:disabled {
     opacity: 0.5;
@@ -397,8 +401,10 @@
     font-family: inherit;
     cursor: pointer;
   }
-  .clip-btn:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--accent) 22%, var(--bg));
+  @media (hover: hover) {
+    .clip-btn:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--accent) 22%, var(--bg));
+    }
   }
   .clip-btn:disabled {
     opacity: 0.6;
@@ -473,10 +479,12 @@
     cursor: pointer;
     text-decoration: none;
   }
-  .btn-link:hover,
-  .btn-reveal:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .btn-link:hover,
+    .btn-reveal:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .hint {
     margin: 0;

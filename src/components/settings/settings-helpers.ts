@@ -30,8 +30,8 @@ export async function changeTheme(value: string) {
   await updateSettings({ appearance: { theme: value } });
 }
 
-export async function changeLanguage(e: Event) {
-  const value = (e.target as HTMLSelectElement).value;
+export async function changeLanguage(e: Event | string) {
+  const value = typeof e === "string" ? e : (e.target as HTMLSelectElement).value;
   await updateSettings({ appearance: { language: value } });
   await loadTranslations(value, "/settings");
   locale.set(value);
@@ -54,8 +54,8 @@ export async function changeNumber(section: string, key: string, e: Event) {
   }
 }
 
-export async function changeQuality(e: Event) {
-  const value = (e.target as HTMLSelectElement).value;
+export async function changeQuality(e: Event | string) {
+  const value = typeof e === "string" ? e : (e.target as HTMLSelectElement).value;
   await updateSettings({ download: { video_quality: value } });
 }
 

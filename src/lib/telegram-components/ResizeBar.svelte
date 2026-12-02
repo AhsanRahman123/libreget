@@ -68,9 +68,14 @@
     flex-shrink: 0;
     touch-action: none;
   }
-  .resize-bar:hover,
   .resize-bar.dragging {
     background: color-mix(in oklab, var(--accent) 40%, transparent);
+  }
+
+  @media (hover: hover) {
+    .resize-bar:hover {
+      background: color-mix(in oklab, var(--accent) 40%, transparent);
+    }
   }
   .resize-bar.dragging {
     cursor: col-resize;

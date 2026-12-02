@@ -40,6 +40,8 @@ class DownloadForegroundService : Service() {
             preventSleep: Boolean = true,
         ) {
             val appCtx = context.applicationContext
+            DownloadKeepAliveWorker.persistDownloadState(appCtx, activeCount, activeTitle)
+            DownloadKeepAliveWorker.syncSchedule(appCtx, activeCount)
             if (activeCount <= 0) {
                 try {
                     appCtx.stopService(Intent(appCtx, DownloadForegroundService::class.java))

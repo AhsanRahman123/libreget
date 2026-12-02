@@ -143,8 +143,10 @@
     padding: 4px 8px;
     border-radius: 4px;
   }
-  .album-close:hover {
-    background: color-mix(in oklab, var(--secondary) 8%, transparent);
+  @media (hover: hover) {
+    .album-close:hover {
+      background: color-mix(in oklab, var(--secondary) 8%, transparent);
+    }
   }
   .album-body {
     flex: 1;
@@ -168,8 +170,10 @@
     font-size: 22px;
     line-height: 1;
   }
-  .nav-btn:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--accent) 8%, transparent);
+  @media (hover: hover) {
+    .nav-btn:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--accent) 8%, transparent);
+    }
   }
   .nav-btn:disabled {
     opacity: 0.4;

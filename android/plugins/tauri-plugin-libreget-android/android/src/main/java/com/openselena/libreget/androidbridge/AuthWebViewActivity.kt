@@ -3,8 +3,10 @@ package com.openselena.libreget.androidbridge
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -28,10 +30,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
-class AuthWebViewActivity : AppCompatActivity() {
+open class AuthWebViewActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_URL = "url"
         const val EXTRA_TITLE = "title"
@@ -42,7 +45,13 @@ class AuthWebViewActivity : AppCompatActivity() {
         const val EXTRA_USER_AGENT = "userAgent"
         const val EXTRA_TIMEOUT_SECS = "timeoutSecs"
         const val EXTRA_RESULT_JSON = "resultJson"
+        const val INCOGNITO_DATA_SUFFIX = "incognito_store"
+        private const val CHROME_EPOCH_OFFSET_SECS = 11_644_473_600L
     }
+
+    protected open val isIncognitoProcess: Boolean = false
+
+    protected open fun prepareWebViewProcess() {}
 
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
@@ -75,6 +84,7 @@ class AuthWebViewActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        prepareWebViewProcess()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
@@ -331,17 +341,101 @@ class AuthWebViewActivity : AppCompatActivity() {
         val name: String,
         val value: String,
         val domain: String,
+        val path: String = "/",
+        val httpOnly: Boolean = false,
+        val secure: Boolean = true,
+        val expires: Long? = null,
     )
+
+    private fun hostMatchesTarget(hostKey: String, targetDomains: List<String>): Boolean {
+        val normalizedHost = hostKey.trimStart('.').lowercase()
+        if (normalizedHost.isEmpty()) return false
+        for (raw in targetDomains) {
+            val bare = raw.trim().trimStart('.').lowercase()
+            if (bare.isEmpty()) continue
+            if (normalizedHost == bare || normalizedHost.endsWith(".$bare")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun readCookiesFromSqlite(targetDomains: List<String>): List<CollectedCookie> {
+        if (targetDomains.isEmpty()) return emptyList()
+        val dirName = if (isIncognitoProcess) "app_webview_$INCOGNITO_DATA_SUFFIX" else "app_webview"
+        val candidates = listOf(
+            File(applicationInfo.dataDir, "$dirName/Default/Cookies"),
+            File(applicationInfo.dataDir, "$dirName/Cookies"),
+        )
+        val dbFile = candidates.firstOrNull { it.isFile && it.length() > 0L } ?: return emptyList()
+
+        val tempDir = File(cacheDir, "webview_cookie_read_${System.nanoTime()}").apply { mkdirs() }
+        val results = ArrayList<CollectedCookie>()
+        try {
+            val copiedDb = File(tempDir, "Cookies")
+            dbFile.copyTo(copiedDb, overwrite = true)
+            for (suffix in listOf("-wal", "-shm", "-journal")) {
+                val sidecar = File(dbFile.path + suffix)
+                if (sidecar.isFile) {
+                    sidecar.copyTo(File(tempDir, "Cookies$suffix"), overwrite = true)
+                }
+            }
+            val db = SQLiteDatabase.openDatabase(copiedDb.path, null, SQLiteDatabase.OPEN_READONLY)
+            db.use { sqlite ->
+                val cursor = sqlite.rawQuery(
+                    "SELECT host_key, name, value, path, is_secure, is_httponly, expires_utc FROM cookies",
+                    null,
+                )
+                cursor.use { c ->
+                    while (c.moveToNext()) {
+                        val hostKey = c.getString(0)?.trim().orEmpty()
+                        val name = c.getString(1)?.trim().orEmpty()
+                        val value = c.getString(2).orEmpty()
+                        if (name.isEmpty() || value.isEmpty() || !hostMatchesTarget(hostKey, targetDomains)) {
+                            continue
+                        }
+                        val path = c.getString(3)?.takeIf { it.isNotBlank() } ?: "/"
+                        val isSecure = c.getInt(4) != 0
+                        val isHttpOnly = c.getInt(5) != 0
+                        val expiresUtc = c.getLong(6)
+                        val unixExpires = if (expiresUtc > 0L) {
+                            val secs = (expiresUtc / 1_000_000L) - CHROME_EPOCH_OFFSET_SECS
+                            if (secs > 0L) secs else null
+                        } else {
+                            null
+                        }
+                        results.add(
+                            CollectedCookie(
+                                name = name,
+                                value = value,
+                                domain = hostKey,
+                                path = path,
+                                httpOnly = isHttpOnly,
+                                secure = isSecure,
+                                expires = unixExpires,
+                            ),
+                        )
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            tempDir.deleteRecursively()
+        }
+        return results
+    }
 
     private fun collectCookies(currentUrl: String): List<CollectedCookie> {
         val manager = CookieManager.getInstance()
         manager.flush()
 
         val probeUrls = LinkedHashSet<Pair<String, String>>()
+        val targetDomains = LinkedHashSet<String>()
         try {
             val host = Uri.parse(currentUrl).host
             if (!host.isNullOrBlank()) {
                 probeUrls.add(currentUrl to host)
+                targetDomains.add(host)
             }
         } catch (_: Throwable) {
         }
@@ -349,6 +443,7 @@ class AuthWebViewActivity : AppCompatActivity() {
         for (rawDomain in cookieDomains) {
             val clean = rawDomain.trim()
             if (clean.isEmpty()) continue
+            targetDomains.add(clean)
             val bare = clean.trimStart('.')
             probeUrls.add("https://$bare/" to clean)
             if (!bare.startsWith("www.")) {
@@ -357,6 +452,10 @@ class AuthWebViewActivity : AppCompatActivity() {
         }
 
         val dedup = LinkedHashMap<String, CollectedCookie>()
+        for (entry in readCookiesFromSqlite(targetDomains.toList())) {
+            dedup["${entry.domain.lowercase()}::${entry.path}::${entry.name}"] = entry
+        }
+
         for ((url, domain) in probeUrls) {
             val header = manager.getCookie(url) ?: continue
             for (part in header.split(';')) {
@@ -365,7 +464,12 @@ class AuthWebViewActivity : AppCompatActivity() {
                 val name = part.substring(0, eq).trim()
                 val value = part.substring(eq + 1).trim()
                 if (name.isEmpty()) continue
-                dedup["$domain::$name"] = CollectedCookie(name, value, domain)
+                val hasSqliteEntry = dedup.values.any { existing ->
+                    existing.name == name && hostMatchesTarget(existing.domain, listOf(domain))
+                }
+                if (!hasSqliteEntry) {
+                    dedup["$domain::/::$name"] = CollectedCookie(name = name, value = value, domain = domain)
+                }
             }
         }
         return dedup.values.toList()
@@ -387,9 +491,12 @@ class AuthWebViewActivity : AppCompatActivity() {
                     put("name", c.name)
                     put("value", c.value)
                     put("domain", c.domain)
-                    put("path", "/")
-                    put("httpOnly", false)
-                    put("secure", true)
+                    put("path", c.path)
+                    put("httpOnly", c.httpOnly)
+                    put("secure", c.secure)
+                    if (c.expires != null) {
+                        put("expires", c.expires)
+                    }
                 },
             )
         }

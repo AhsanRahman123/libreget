@@ -152,26 +152,32 @@
     border: none;
     color: var(--secondary);
   }
-  .btn.outline:hover {
-    border-color: var(--accent);
+  @media (hover: hover) {
+    .btn.outline:hover {
+      border-color: var(--accent);
+    }
   }
   .btn.filled {
     background: var(--accent);
     color: var(--on-accent);
     border: 1px solid var(--accent);
   }
-  .btn.filled:hover {
-    background: color-mix(in oklab, var(--accent) 85%, black);
-    border-color: color-mix(in oklab, var(--accent) 85%, black);
+  @media (hover: hover) {
+    .btn.filled:hover {
+      background: color-mix(in oklab, var(--accent) 85%, black);
+      border-color: color-mix(in oklab, var(--accent) 85%, black);
+    }
   }
   .btn.filled.danger {
     background: var(--error);
     border-color: var(--error);
     color: var(--on-error, var(--on-accent));
   }
-  .btn.filled.danger:hover {
-    background: color-mix(in oklab, var(--error) 85%, black);
-    border-color: color-mix(in oklab, var(--error) 85%, black);
+  @media (hover: hover) {
+    .btn.filled.danger:hover {
+      background: color-mix(in oklab, var(--error) 85%, black);
+      border-color: color-mix(in oklab, var(--error) 85%, black);
+    }
   }
   .btn:focus-visible {
     outline: var(--focus-ring, 2px solid var(--accent));

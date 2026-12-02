@@ -201,9 +201,11 @@
     flex-shrink: 0;
   }
 
-  .dialog-close:hover {
-    background: var(--button-hover);
-    color: var(--secondary);
+  @media (hover: hover) {
+    .dialog-close:hover {
+      background: var(--button-hover);
+      color: var(--secondary);
+    }
   }
 
   .sections-body {
@@ -257,8 +259,10 @@
     font-size: var(--text-sm);
   }
 
-  .link-btn:hover {
-    background: var(--button-hover);
+  @media (hover: hover) {
+    .link-btn:hover {
+      background: var(--button-hover);
+    }
   }
 
   .sections-list {
@@ -281,8 +285,10 @@
     cursor: pointer;
   }
 
-  .section-row:hover {
-    background: var(--button-hover);
+  @media (hover: hover) {
+    .section-row:hover {
+      background: var(--button-hover);
+    }
   }
 
   .section-row.checked {
@@ -347,8 +353,10 @@
     color: var(--secondary);
   }
 
-  .btn-secondary:hover {
-    background: var(--button-hover);
+  @media (hover: hover) {
+    .btn-secondary:hover {
+      background: var(--button-hover);
+    }
   }
 
   .btn-primary {

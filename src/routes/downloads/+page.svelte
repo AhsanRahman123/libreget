@@ -6,6 +6,8 @@
   import { t } from "$lib/i18n";
   import { setToolbar, type ToolbarAction } from "$lib/stores/toolbar-store.svelte";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { askConfirm } from "$lib/stores/confirm-store.svelte";
+  import MobileSelect from "$components/common/MobileSelect.svelte";
   import {
     getDownloads,
     formatBytes,
@@ -317,7 +319,7 @@
   }
 
   async function removeItemWithFile(id: number) {
-    if (!confirm($t("downloads.delete_file_confirm"))) return;
+    if (!(await askConfirm($t("downloads.delete_file_confirm") as string, { confirmLabel: $t("tools.common.remove") as string }))) return;
     try {
       await invoke("remove_download", { downloadId: id, deleteFile: true });
     } catch (e: any) {
@@ -327,7 +329,7 @@
   }
 
   async function clearFinished() {
-    if (!confirm($t("downloads.clear_confirm"))) return;
+    if (!(await askConfirm($t("downloads.clear_confirm") as string))) return;
     try {
       await invoke("clear_finished_downloads");
     } catch (e: any) {
@@ -453,7 +455,7 @@
   }
 
   async function clearHistory() {
-    if (!confirm($t("downloads.history_clear_confirm") as string)) return;
+    if (!(await askConfirm($t("downloads.history_clear_confirm") as string))) return;
     try {
       await invoke("clear_download_history");
       historyEntries = [];
@@ -568,6 +570,20 @@
     dropTargetId = null;
   }
 
+  async function moveQueuedItem(id: number, delta: -1 | 1) {
+    const order = grouped.queued.map((q) => q.id);
+    const idx = order.indexOf(id);
+    const nextIdx = idx + delta;
+    if (idx === -1 || nextIdx < 0 || nextIdx >= order.length) return;
+    [order[idx], order[nextIdx]] = [order[nextIdx], order[idx]];
+    try {
+      await invoke<boolean>("reorder_queue", { ids: order });
+    } catch (e: any) {
+      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+      showToast("error", msg);
+    }
+  }
+
   function onKeydown(e: KeyboardEvent) {
     const target = e.target as HTMLElement | null;
     const tag = target?.tagName?.toLowerCase();
@@ -623,24 +639,25 @@
         {#if dlStats.totalDownloads > 0}
           <span class="downloads-stats">{$t('downloads.stats_line', { count: String(dlStats.totalDownloads), size: formatBytes(dlStats.totalBytes) })}</span>
         {/if}
-        <label class="speed-limit-field">
+        <div class="speed-limit-field">
           <span class="speed-limit-label">{$t('settings.download.speed_limit')}</span>
-          <select
-            class="speed-limit-selector"
+          <MobileSelect
+            className="speed-limit-selector"
+            ariaLabel={$t('settings.download.speed_limit') as string}
             value={getSettings()?.download.speed_limit || "unlimited"}
-            onchange={(e) => {
-              const val = e.currentTarget.value;
+            onchange={(val) => {
               updateSettings({ download: { speed_limit: val === "unlimited" ? "" : val } });
             }}
-          >
-            <option value="unlimited">{$t('downloads.speed_unlimited')}</option>
-            <option value="500K">500 KB/s</option>
-            <option value="1M">1 MB/s</option>
-            <option value="2M">2 MB/s</option>
-            <option value="5M">5 MB/s</option>
-            <option value="10M">10 MB/s</option>
-          </select>
-        </label>
+            options={[
+              { value: "unlimited", label: $t('downloads.speed_unlimited') as string },
+              { value: "500K", label: "500 KB/s" },
+              { value: "1M", label: "1 MB/s" },
+              { value: "2M", label: "2 MB/s" },
+              { value: "5M", label: "5 MB/s" },
+              { value: "10M", label: "10 MB/s" },
+            ]}
+          />
+        </div>
       </div>
     </div>
 
@@ -949,19 +966,20 @@
                   </svg>
                 {/if}
               </button>
-            {:else if item.status === "complete" && item.filePath}
-
-              <button
-                class="action-icon-btn"
-                onclick={() => revealFile(item.filePath!)}
-                aria-label={$t('downloads.open_folder')}
-                title={$t('downloads.open_folder')}
-              >
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
-                </svg>
-              </button>
-              {#if caps.reencode && item.queueKind === "video"}
+            {:else if item.status === "complete"}
+              {#if item.filePath}
+                <button
+                  class="action-icon-btn"
+                  onclick={() => openFileFolder(item.filePath!)}
+                  aria-label={$t('downloads.open_folder')}
+                  title={$t('downloads.open_folder')}
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                  </svg>
+                </button>
+              {/if}
+              {#if caps.reencode && item.filePath && item.queueKind === "video"}
                 <button
                   class="action-icon-btn"
                   onclick={() => openReencode(item.filePath!)}
@@ -973,36 +991,6 @@
                     <polyline points="20 10 14 10 14 4" />
                     <line x1="14" y1="10" x2="21" y2="3" />
                     <line x1="3" y1="21" x2="10" y2="14" />
-                  </svg>
-                </button>
-              {/if}
-              <button
-                class="action-icon-btn"
-                class:confirm-remove={pendingRemove === item.id}
-                onclick={() => removeItem(item.id)}
-                aria-label={pendingRemove === item.id ? $t('downloads.confirm_remove') : $t('common.close')}
-                title={pendingRemove === item.id ? $t('downloads.confirm_remove') : undefined}
-              >
-                {#if pendingRemove === item.id}
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M5 12l5 5L20 7" />
-                  </svg>
-                {:else}
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M18 6L6 18M6 6l12 12" />
-                  </svg>
-                {/if}
-              </button>
-            {:else if item.status === "complete"}
-              {#if item.filePath}
-                <button
-                  class="action-icon-btn"
-                  onclick={() => openFileFolder(item.filePath!)}
-                  aria-label={$t('downloads.open_folder')}
-                  title={$t('downloads.open_folder')}
-                >
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
                   </svg>
                 </button>
               {/if}
@@ -1052,6 +1040,31 @@
                 {/if}
               </button>
             {:else if item.status === "queued"}
+              {#if grouped.queued.length > 1}
+                {@const qIdx = grouped.queued.findIndex((q) => q.id === item.id)}
+                <button
+                  class="action-icon-btn"
+                  disabled={qIdx <= 0}
+                  onclick={() => moveQueuedItem(item.id, -1)}
+                  aria-label="Move up"
+                  title="Move up"
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m18 15-6-6-6 6" />
+                  </svg>
+                </button>
+                <button
+                  class="action-icon-btn"
+                  disabled={qIdx === -1 || qIdx >= grouped.queued.length - 1}
+                  onclick={() => moveQueuedItem(item.id, 1)}
+                  aria-label="Move down"
+                  title="Move down"
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+              {/if}
               <button
                 class="action-icon-btn"
                 onclick={() => cancelGenericDownload(item.id)}
@@ -1394,7 +1407,7 @@
     color: var(--text-dim);
   }
 
-  .speed-limit-selector {
+  .speed-limit-field :global(.speed-limit-selector) {
     height: var(--control-h);
     font-size: var(--text-sm);
     padding-left: var(--space-2);

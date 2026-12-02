@@ -762,8 +762,10 @@
     pointer-events: none;
   }
 
-  .clear-btn:hover {
-    color: var(--text-muted);
+  @media (hover: hover) {
+    .clear-btn:hover {
+      color: var(--text-muted);
+    }
   }
 
   .go-btn {
@@ -781,8 +783,10 @@
     transition: background var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
   }
 
-  .go-btn:hover:not(:disabled) {
-    background: var(--cta-hover);
+  @media (hover: hover) {
+    .go-btn:hover:not(:disabled) {
+      background: var(--cta-hover);
+    }
   }
 
   .go-btn:active:not(:disabled) {
@@ -813,8 +817,10 @@
     transition: background var(--duration-fast) var(--ease-out);
   }
 
-  .paste-btn:hover {
-    background: var(--fill-2);
+  @media (hover: hover) {
+    .paste-btn:hover {
+      background: var(--fill-2);
+    }
   }
 
   .paste-btn kbd {
@@ -1000,8 +1006,10 @@
     transition: background var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
   }
 
-  .download-primary-btn:hover:not(:disabled) {
-    background: var(--cta-hover);
+  @media (hover: hover) {
+    .download-primary-btn:hover:not(:disabled) {
+      background: var(--cta-hover);
+    }
   }
 
   .download-primary-btn:active:not(:disabled) {

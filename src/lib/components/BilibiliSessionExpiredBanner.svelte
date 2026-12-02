@@ -141,7 +141,9 @@
     opacity: 0.6;
     cursor: not-allowed;
   }
-  .ghost:hover {
-    background: color-mix(in oklab, var(--text) 6%, transparent);
+  @media (hover: hover) {
+    .ghost:hover {
+      background: color-mix(in oklab, var(--text) 6%, transparent);
+    }
   }
 </style>

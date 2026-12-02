@@ -316,6 +316,7 @@ pub async fn start_udemy_course_download(
 
         match result {
             Ok(drm_skipped) => {
+                crate::finalize_course_export(&output_dir, &course.title, true).await;
                 let _ = app.emit(
                     "udemy-download-complete",
                     &UdemyDownloadCompleteEvent {
@@ -328,6 +329,7 @@ pub async fn start_udemy_course_download(
             }
             Err(e) => {
                 tracing::error!("[udemy] download error for '{}': {}", course.title, e);
+                crate::finalize_course_export(&output_dir, &course.title, false).await;
                 let _ = app.emit(
                     "udemy-download-complete",
                     &UdemyDownloadCompleteEvent {

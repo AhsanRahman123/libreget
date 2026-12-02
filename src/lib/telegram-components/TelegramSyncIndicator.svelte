@@ -124,10 +124,12 @@
     transition: background 150ms, color 150ms, border-color 150ms;
   }
 
-  .sync-pill:hover:not(:disabled) {
-    color: var(--secondary);
-    background: var(--button);
-    border-color: var(--input-border);
+  @media (hover: hover) {
+    .sync-pill:hover:not(:disabled) {
+      color: var(--secondary);
+      background: var(--button);
+      border-color: var(--input-border);
+    }
   }
 
   .sync-pill:disabled {

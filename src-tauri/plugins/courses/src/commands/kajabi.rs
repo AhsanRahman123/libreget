@@ -356,6 +356,7 @@ pub async fn start_kajabi_course_download(
 
         match result {
             Ok(()) => {
+                crate::finalize_course_export(&output_dir, &course.name, true).await;
                 let _ = app.emit(
                     "download-complete",
                     &KajabiDownloadCompleteEvent {
@@ -367,6 +368,7 @@ pub async fn start_kajabi_course_download(
             }
             Err(e) => {
                 tracing::error!("[kajabi] download error for '{}': {}", course.name, e);
+                crate::finalize_course_export(&output_dir, &course.name, false).await;
                 let _ = app.emit(
                     "download-complete",
                     &KajabiDownloadCompleteEvent {

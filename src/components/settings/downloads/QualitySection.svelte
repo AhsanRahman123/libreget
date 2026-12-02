@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
+  import MobileSelect from "$components/common/MobileSelect.svelte";
   import {
     getSettings,
     updateSettings,
@@ -53,15 +54,20 @@
         <span class="setting-label">{$t('settings.download.video_quality')}</span>
         <span class="setting-path">{$t('settings.download.video_quality_desc')}</span>
       </div>
-      <select class="select" value={settings.download.video_quality} onchange={changeQuality}>
-        <option value="best">{$t('librebox.quality_best')}</option>
-        <option value="2160p">{$t('librebox.quality_2160p')}</option>
-        <option value="1440p">{$t('librebox.quality_1440p')}</option>
-        <option value="1080p">{$t('librebox.quality_1080p')}</option>
-        <option value="720p">{$t('librebox.quality_720p')}</option>
-        <option value="480p">{$t('librebox.quality_480p')}</option>
-        <option value="360p">{$t('librebox.quality_360p')}</option>
-      </select>
+      <MobileSelect
+        ariaLabel={$t('settings.download.video_quality') as string}
+        value={settings.download.video_quality}
+        onchange={changeQuality}
+        options={[
+          { value: "best", label: $t('librebox.quality_best') as string },
+          { value: "2160p", label: $t('librebox.quality_2160p') as string },
+          { value: "1440p", label: $t('librebox.quality_1440p') as string },
+          { value: "1080p", label: $t('librebox.quality_1080p') as string },
+          { value: "720p", label: $t('librebox.quality_720p') as string },
+          { value: "480p", label: $t('librebox.quality_480p') as string },
+          { value: "360p", label: $t('librebox.quality_360p') as string },
+        ]}
+      />
     </div>
     <div class="divider"></div>
     <div class="setting-row">
@@ -81,10 +87,18 @@
           onchange={applySpeedLimit}
           aria-label={$t('settings.download.speed_limit') as string}
         />
-        <select class="select" bind:value={speedUnit} onchange={applySpeedLimit} aria-label="unit">
-          <option value="K">KB/s</option>
-          <option value="M">MB/s</option>
-        </select>
+        <MobileSelect
+          ariaLabel="unit"
+          bind:value={speedUnit}
+          onchange={(v) => {
+            speedUnit = v as "K" | "M";
+            applySpeedLimit();
+          }}
+          options={[
+            { value: "K", label: "KB/s" },
+            { value: "M", label: "MB/s" },
+          ]}
+        />
       </div>
     </div>
     <div class="divider"></div>

@@ -11,6 +11,9 @@ const COMMANDS: &[&str] = &[
     "reveal_file",
     "write_content_uri",
     "get_viewport_insets",
+    "get_dynamic_theme_palette",
+    "get_quick_share_enabled",
+    "set_quick_share_enabled",
 ];
 
 fn main() {

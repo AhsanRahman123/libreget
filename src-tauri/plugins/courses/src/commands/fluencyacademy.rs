@@ -256,6 +256,7 @@ pub async fn start_fluency_course_download(
 
         match result {
             Ok(()) => {
+                crate::finalize_course_export(&output_dir, &course.name, true).await;
                 let _ = app.emit(
                     "download-complete",
                     &FluencyDownloadCompleteEvent {
@@ -267,6 +268,7 @@ pub async fn start_fluency_course_download(
             }
             Err(e) => {
                 tracing::error!("[fluency] download error for '{}': {}", course.name, e);
+                crate::finalize_course_export(&output_dir, &course.name, false).await;
                 let _ = app.emit(
                     "download-complete",
                     &FluencyDownloadCompleteEvent {
