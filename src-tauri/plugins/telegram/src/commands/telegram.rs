@@ -640,8 +640,7 @@ pub async fn telegram_download_batch(
                             p.bandwidth.record_bytes(size);
                             p.save();
                         }
-                        if let (Some(dest_uri), Some(h)) =
-                            (virtual_dest.as_deref(), host.as_ref())
+                        if let (Some(dest_uri), Some(h)) = (virtual_dest.as_deref(), host.as_ref())
                         {
                             let title_stem = std::path::Path::new(&item.file_name)
                                 .file_stem()

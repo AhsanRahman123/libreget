@@ -139,8 +139,7 @@ impl LibregetPlugin for ConvertPlugin {
                         match result {
                             Ok(mut conv_result) => {
                                 if conv_result.success {
-                                    if let Some((dest_uri, file_name, stage_dir)) = virtual_export
-                                    {
+                                    if let Some((dest_uri, file_name, stage_dir)) = virtual_export {
                                         let title_stem = std::path::Path::new(&file_name)
                                             .file_stem()
                                             .and_then(|s| s.to_str())

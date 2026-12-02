@@ -918,10 +918,7 @@ async fn download_one(
             return Err(anyhow!("cancelado"));
         }
         if !out.success {
-            let tail = err_tail
-                .lock()
-                .map(|t| t.join(" / "))
-                .unwrap_or_default();
+            let tail = err_tail.lock().map(|t| t.join(" / ")).unwrap_or_default();
             return Err(anyhow!(
                 "{}",
                 if tail.trim().is_empty() {

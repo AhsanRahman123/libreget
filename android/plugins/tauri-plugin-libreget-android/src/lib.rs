@@ -145,7 +145,9 @@ async fn set_quick_share_enabled<R: Runtime>(
     app: AppHandle<R>,
     enabled: bool,
 ) -> Result<QuickShareStatus, String> {
-    app.libreget_android().set_quick_share_enabled(enabled).await
+    app.libreget_android()
+        .set_quick_share_enabled(enabled)
+        .await
 }
 
 pub trait LibreGetAndroidExt<R: Runtime> {
@@ -607,9 +609,7 @@ pub async fn warm_runtime_and_register_shares(app: AppHandle) {
                     "share-intent"
                 };
                 if let Err(err) = libreget_app_core::external_url::handle_external_url(
-                    &handle,
-                    shared_url,
-                    source,
+                    &handle, shared_url, source,
                 )
                 .await
                 {
