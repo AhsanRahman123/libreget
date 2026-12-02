@@ -17,3 +17,10 @@
     @app.tauri.annotation.PermissionCallback <methods>;
     @android.webkit.JavascriptInterface <methods>;
 }
+# AGP 9 R8 full mode strips reflective zero-arg Room constructors unless explicitly kept.
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
+-keep class androidx.work.impl.WorkDatabase_Impl {
+    <init>();
+}
