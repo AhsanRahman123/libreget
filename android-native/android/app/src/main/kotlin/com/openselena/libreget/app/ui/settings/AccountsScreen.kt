@@ -20,8 +20,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.openselena.libreget.app.R
 import com.openselena.libreget.app.core.LibreGetRuntime
+import com.openselena.libreget.app.ui.parts.Str
 import com.openselena.libreget.app.ui.parts.dotJoin
 import com.openselena.libreget.app.ui.parts.str
+import com.openselena.libreget.glass.R as GlassR
 import com.openselena.libreget.glass.controls.GroupedDivider
 import com.openselena.libreget.glass.controls.GroupedRow
 import com.openselena.libreget.glass.controls.GroupedSection
@@ -61,10 +63,12 @@ fun AccountsScreen(onBack: () -> Unit, demo: Boolean = false) {
       footer = str(R.string.accounts_mode_footer),
     ) {
       Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        val standardLabel = str(R.string.accounts_mode_standard)
+        val incognitoLabel = str(R.string.accounts_mode_incognito)
         Segmented(
           options = listOf(false, true),
           selected = incognito,
-          label = { inc -> str(if (inc) R.string.accounts_mode_incognito else R.string.accounts_mode_standard) },
+          label = { inc -> if (inc) incognitoLabel else standardLabel },
           onSelect = { incognito = it },
         )
       }
@@ -141,7 +145,7 @@ fun AccountsScreen(onBack: () -> Unit, demo: Boolean = false) {
     message = str(R.string.accounts_custom_url_sub),
     textField = AlertTextField(customUrl, { customUrl = it }, "https://example.com/login"),
     buttons = listOf(
-      DialogAction(str(R.string.cancel), DialogAction.Role.Cancel) { showCustomUrl = false },
+      DialogAction(str(R.string.job_cancel), DialogAction.Role.Cancel) { showCustomUrl = false },
       DialogAction(str(R.string.accounts_open_webview), enabled = customUrl.trim().length > 4) {
         val url = customUrl.trim()
         showCustomUrl = false
@@ -157,7 +161,7 @@ fun AccountsScreen(onBack: () -> Unit, demo: Boolean = false) {
     message = str(R.string.accounts_import_hint),
     textField = AlertTextField(pasteBody, { pasteBody = it }, "# Netscape HTTP Cookie File / JSON"),
     buttons = listOf(
-      DialogAction(str(R.string.cancel), DialogAction.Role.Cancel) { showPasteCookies = false },
+      DialogAction(str(R.string.job_cancel), DialogAction.Role.Cancel) { showPasteCookies = false },
       DialogAction(str(R.string.accounts_import_btn), enabled = pasteBody.isNotBlank()) {
         val body = pasteBody
         val hint = pasteSiteHint
@@ -167,10 +171,10 @@ fun AccountsScreen(onBack: () -> Unit, demo: Boolean = false) {
             .onSuccess { info ->
               pasteBody = ""
               pasteSiteHint = ""
-              statusMessage = str(R.string.accounts_import_ok, info.name, info.cookieCount.toInt())
+              statusMessage = Str.fmt(R.string.accounts_import_ok, info.name, info.cookieCount.toInt())
             }
             .onFailure { err ->
-              statusMessage = err.message ?: str(R.string.accounts_import_err)
+              statusMessage = err.message ?: Str.get(R.string.accounts_import_err)
             }
         }
       },
@@ -197,7 +201,7 @@ fun AccountsScreen(onBack: () -> Unit, demo: Boolean = false) {
         selectedAccount = null
         scope.launch { LibreGetRuntime.removeAccount(acc.siteKey) }
       },
-      DialogAction(str(R.string.cancel), DialogAction.Role.Cancel) { selectedAccount = null },
+      DialogAction(str(R.string.job_cancel), DialogAction.Role.Cancel) { selectedAccount = null },
     ),
   )
 
@@ -208,14 +212,14 @@ fun AccountsScreen(onBack: () -> Unit, demo: Boolean = false) {
     title = inspected?.first.orEmpty(),
     message = inspected?.second?.take(1200).orEmpty(),
     buttons = listOf(
-      DialogAction(str(R.string.job_copy_link)) {
+      DialogAction(str(R.string.ctx_copy_link)) {
         inspected?.second?.let { json ->
           context.getSystemService(ClipboardManager::class.java)
             ?.setPrimaryClip(ClipData.newPlainText("cookies", json))
         }
         viewingJson = null
       },
-      DialogAction(str(R.string.glass_close), DialogAction.Role.Cancel) { viewingJson = null },
+      DialogAction(str(GlassR.string.glass_close), DialogAction.Role.Cancel) { viewingJson = null },
     ),
   )
 
@@ -224,6 +228,6 @@ fun AccountsScreen(onBack: () -> Unit, demo: Boolean = false) {
     onDismiss = { statusMessage = null },
     title = str(R.string.accounts_title),
     message = statusMessage,
-    buttons = listOf(DialogAction(str(R.string.glass_ok)) { statusMessage = null }),
+    buttons = listOf(DialogAction(str(GlassR.string.glass_ok)) { statusMessage = null }),
   )
 }

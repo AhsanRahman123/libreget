@@ -119,6 +119,7 @@ jobs:
         with:
           path: ~/.cargo/bin/cargo-ndk
           key: cargo-ndk-${{ runner.os }}-1
+          save-always: true
 
       - name: Install cargo-ndk
         if: steps.cargo-ndk-cache.outputs.cache-hit != 'true'
@@ -132,6 +133,7 @@ jobs:
             android-native/target/android-engine/build
             android-native/target/android-engine/stage
           key: android-engine-${{ runner.os }}-${{ hashFiles('android-native/scripts/android-engine/**') }}
+          save-always: true
 
       - name: Build Android :engine (Python, QuickJS, gallery-dl, yt-dlp, FFmpeg)
         working-directory: android-native

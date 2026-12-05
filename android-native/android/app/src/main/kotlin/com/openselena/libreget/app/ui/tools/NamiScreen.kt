@@ -24,6 +24,7 @@ import com.openselena.libreget.app.core.LibreGetRuntime
 import com.openselena.libreget.app.ui.parts.dotJoin
 import com.openselena.libreget.app.ui.parts.str
 import com.openselena.libreget.app.ui.settings.SettingsPage
+import com.openselena.libreget.glass.R as GlassR
 import com.openselena.libreget.glass.controls.Card
 import com.openselena.libreget.glass.controls.GroupedDivider
 import com.openselena.libreget.glass.controls.GroupedRow
@@ -81,10 +82,11 @@ fun NamiScreen(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
+        val allLabel = str(R.string.nami_filter_all)
         Segmented(
           options = platformFilterOptions,
           selected = selectedFilter,
-          label = { plat -> if (plat == "all") str(R.string.nami_filter_all) else platformTitle(plat) },
+          label = { plat -> if (plat == "all") allLabel else platformTitle(plat) },
           onSelect = { selectedFilter = it },
         )
         Row(
@@ -152,7 +154,7 @@ fun NamiScreen(
           if (busy) {
             ProgressBar(0f, indeterminate = true)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-              LinkButton(str(R.string.cancel), onClick = { LibreGetRuntime.cancelNami() })
+              LinkButton(str(R.string.job_cancel), onClick = { LibreGetRuntime.cancelNami() })
             }
           }
         }
@@ -195,7 +197,7 @@ fun NamiScreen(
     message = str(R.string.nami_add_hint),
     textField = AlertTextField(addInput, { addInput = it }, str(R.string.nami_add_placeholder)),
     buttons = listOf(
-      DialogAction(str(R.string.cancel), DialogAction.Role.Cancel) { showAddDialog = false },
+      DialogAction(str(R.string.job_cancel), DialogAction.Role.Cancel) { showAddDialog = false },
       DialogAction(str(R.string.nami_save_btn), enabled = !demo && addInput.trim().isNotEmpty()) {
         val raw = addInput.trim()
         val chosen = addPlatform.takeIf { it != "auto" }
@@ -215,8 +217,8 @@ fun NamiScreen(
     title = str(R.string.nami_delete_title),
     message = delTarget?.url,
     buttons = listOf(
-      DialogAction(str(R.string.cancel), DialogAction.Role.Cancel) { confirmDelete = null },
-      DialogAction(str(R.string.delete), DialogAction.Role.Destructive) {
+      DialogAction(str(R.string.job_cancel), DialogAction.Role.Cancel) { confirmDelete = null },
+      DialogAction(str(R.string.ctx_delete), DialogAction.Role.Destructive) {
         val target = delTarget ?: return@DialogAction
         confirmDelete = null
         scope.launch { LibreGetRuntime.deleteNamiProfile(target.platform, target.url) }
@@ -229,7 +231,7 @@ fun NamiScreen(
     onDismiss = { errorMsg = null },
     title = str(R.string.nami_title),
     message = errorMsg,
-    buttons = listOf(DialogAction(str(R.string.glass_ok)) { errorMsg = null }),
+    buttons = listOf(DialogAction(str(GlassR.string.glass_ok)) { errorMsg = null }),
   )
 }
 
@@ -262,7 +264,7 @@ private fun CreatorRow(
       }
       PlainIconButton(
         sf = Sym.trash,
-        contentDescription = str(R.string.delete),
+        contentDescription = str(R.string.ctx_delete),
         tint = Palette.err,
         onClick = onDelete,
       )

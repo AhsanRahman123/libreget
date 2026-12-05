@@ -57,6 +57,7 @@ import com.openselena.libreget.app.R
 import com.openselena.libreget.app.core.LibreGetRuntime
 import com.openselena.libreget.app.ui.parts.dotJoin
 import com.openselena.libreget.app.ui.parts.str
+import com.openselena.libreget.glass.R as GlassR
 import com.openselena.libreget.glass.controls.Card
 import com.openselena.libreget.glass.controls.GlassNavButton
 import com.openselena.libreget.glass.controls.GroupedDivider
@@ -311,10 +312,12 @@ fun TelegramScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
           ) {
             if (!awaiting2fa) {
+              val phoneLabel = str(R.string.tg_mode_phone)
+              val qrLabel = str(R.string.tg_mode_qr)
               Segmented(
                 options = listOf(0, 1),
                 selected = authMethod,
-                label = { idx -> str(if (idx == 0) R.string.tg_mode_phone else R.string.tg_mode_qr) },
+                label = { idx -> if (idx == 0) phoneLabel else qrLabel },
                 onSelect = { authMethod = it },
               )
             }
@@ -464,7 +467,7 @@ fun TelegramScreen(
                     )
                     PlainIconButton(
                       sf = Sym.trash,
-                      contentDescription = str(R.string.delete),
+                      contentDescription = str(R.string.ctx_delete),
                       tint = Palette.err,
                       onClick = {
                         scope.launch {
@@ -603,20 +606,17 @@ fun TelegramScreen(
               placeholder = str(R.string.tg_search_media),
               leadingSf = Sym.magnifyingglass,
             )
+            val filterLabels = mapOf(
+              "all" to str(R.string.tg_filter_all),
+              "video" to str(R.string.tg_filter_video),
+              "photo" to str(R.string.tg_filter_photo),
+              "audio" to str(R.string.tg_filter_audio),
+              "document" to str(R.string.tg_filter_doc),
+            )
             Segmented(
               options = mediaFilterOptions,
               selected = mediaFilter,
-              label = { key ->
-                str(
-                  when (key) {
-                    "video" -> R.string.tg_filter_video
-                    "photo" -> R.string.tg_filter_photo
-                    "audio" -> R.string.tg_filter_audio
-                    "document" -> R.string.tg_filter_doc
-                    else -> R.string.tg_filter_all
-                  },
-                )
-              },
+              label = { key -> filterLabels[key] ?: key },
               onSelect = { next ->
                 mediaFilter = next
                 loadMedia(activeChat, next, mediaQuery)
@@ -743,7 +743,7 @@ fun TelegramScreen(
     title = str(R.string.tg_save_account),
     textField = AlertTextField(saveAccountLabel, { saveAccountLabel = it }, str(R.string.tg_account_label)),
     buttons = listOf(
-      DialogAction(str(R.string.cancel), DialogAction.Role.Cancel) { showSaveAccount = false },
+      DialogAction(str(R.string.job_cancel), DialogAction.Role.Cancel) { showSaveAccount = false },
       DialogAction(str(R.string.nami_save_btn)) {
         val label = saveAccountLabel.trim().ifEmpty { authenticatedPhone ?: "Telegram" }
         showSaveAccount = false
@@ -760,7 +760,7 @@ fun TelegramScreen(
     onDismiss = { authError = null },
     title = str(R.string.tg_title),
     message = authError,
-    buttons = listOf(DialogAction(str(R.string.glass_ok)) { authError = null }),
+    buttons = listOf(DialogAction(str(GlassR.string.glass_ok)) { authError = null }),
   )
 }
 
@@ -783,7 +783,7 @@ private fun TransferBanner(transfer: LibreGetRuntime.TelegramTransferState) {
         )
         transfer.activeId?.let { id ->
           LinkButton(
-            title = str(R.string.cancel),
+            title = str(R.string.job_cancel),
             onClick = {
               scope.launch {
                 LibreGetRuntime.telegramCall(
