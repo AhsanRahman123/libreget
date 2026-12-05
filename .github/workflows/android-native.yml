@@ -119,7 +119,6 @@ jobs:
         with:
           path: ~/.cargo/bin/cargo-ndk
           key: cargo-ndk-${{ runner.os }}-1
-          save-always: true
 
       - name: Install cargo-ndk
         if: steps.cargo-ndk-cache.outputs.cache-hit != 'true'
@@ -133,7 +132,6 @@ jobs:
             android-native/target/android-engine/build
             android-native/target/android-engine/stage
           key: android-engine-${{ runner.os }}-${{ hashFiles('android-native/scripts/android-engine/**') }}
-          save-always: true
 
       - name: Build Android :engine (Python, QuickJS, gallery-dl, yt-dlp, FFmpeg)
         working-directory: android-native
@@ -248,10 +246,36 @@ jobs:
   android-emulator-test:
     name: Emulator Verification (API 35 x86_64)
     needs: android-build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM and install emulator runtime libraries
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo chmod 666 /dev/kvm || true
+          fi
+          ls -la /dev/kvm || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpulse0 \
+            libnss3 \
+            libnspr4 \
+            libasound2t64 \
+            libxcomposite1 \
+            libxcursor1 \
+            libxdamage1 \
+            libxfixes3 \
+            libxi6 \
+            libxrandr2 \
+            libxtst6 \
+            libgl1 \
+            libglu1-mesa \
+            libfontconfig1
 
       - name: Download :engine androidTest APK
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -267,16 +291,8 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-options: -no-snapshot-save -no-audio -no-boot-anim -gpu swiftshader_indirect
+          emulator-options: -no-snapshot-save -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          pre-emulator-launch-script: LD_LIBRARY_PATH="${ANDROID_HOME}/emulator/lib64:${ANDROID_HOME}/emulator/lib64/qt/lib:${LD_LIBRARY_PATH:-}" ldd "${ANDROID_HOME}/emulator/qemu/linux-x86_64/qemu-system-x86_64" | grep "not found" || true
           script: |
-            set -euo pipefail
-            TEST_APK="$(find test-apks -name '*.apk' | head -n 1)"
-            adb install -r -t "$TEST_APK"
-            OUT="$(adb shell am instrument -w -r \
-              -e class 'com.openselena.libreget.engine.EngineDownloadTest#a_programs,com.openselena.libreget.engine.EngineDownloadTest#a1_gallery_dl_and_bindings' \
-              com.openselena.libreget.engine.test/androidx.test.runner.AndroidJUnitRunner)"
-            echo "$OUT"
-            if echo "$OUT" | grep -q "FAILURES"; then
-              exit 1
-            fi
-            echo "$OUT" | grep -q "^OK ("
+            adb install -r -t "$(find test-apks -name '*.apk' | head -n 1)"
+            bash -euo pipefail -c 'OUT="$(adb shell am instrument -w -e class com.openselena.libreget.engine.EngineDownloadTest#a_programs,com.openselena.libreget.engine.EngineDownloadTest#a1_gallery_dl_and_bindings com.openselena.libreget.engine.test/androidx.test.runner.AndroidJUnitRunner)"; printf "%s\n" "$OUT"; if printf "%s\n" "$OUT" | grep -q "FAILURES"; then exit 1; fi; printf "%s\n" "$OUT" | grep -q "OK ("'
