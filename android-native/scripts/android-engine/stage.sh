@@ -63,12 +63,15 @@ for abi in "${ABIS[@]}"; do
   cp "$FF"/lib/lib*_libreget.so "$J/"
   chmod 755 "$J"/*.so
 
-  # 有没有这台电脑的路径
+  # 有没有这台电脑的路径（python.org 预编译扩展自带的上游 /home/runner/work/cpython-android-source-deps 路径除外）
   for f in "$J"/*.so; do
     if LC_ALL=C grep -a -q -F -- "$HOME" "$f"; then
-      echo "还有本机路径：$f" >&2
-      LC_ALL=C strings -a "$f" | grep -F -- "$HOME" | head -3 >&2
-      exit 3
+      leaks="$(LC_ALL=C strings -a "$f" | grep -F -- "$HOME" | grep -v '/work/cpython-android-source-deps' || true)"
+      if [[ -n "$leaks" ]]; then
+        echo "还有本机路径：$f" >&2
+        printf '%s\n' "$leaks" | head -3 >&2
+        exit 3
+      fi
     fi
   done
 done
