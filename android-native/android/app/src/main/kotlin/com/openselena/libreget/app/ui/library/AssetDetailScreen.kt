@@ -144,7 +144,7 @@ private fun previewRatio(asset: Asset): Float {
 @Composable
 private fun CoverExtension(thumb: String?, height: Dp, ratio: Float, maxSide: Int = 720) {
   val res = stillRes(thumb)
-  val cover = rememberCover(if (res == null) thumb else null, maxSide = maxSide)
+  val cover = rememberCover(if (res == null) thumb else null, maxSide = maxSide).image
   Box(
     Modifier
       .fillMaxWidth()
