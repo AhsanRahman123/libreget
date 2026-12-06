@@ -360,7 +360,11 @@ object LibreGetRuntime {
   /** 清空已完成：完成的任务从列表里去掉（文件和素材都留着） */
   fun clearDone() {
     val c = core ?: return
-    for (j in _jobs.value.values) if (j.state == MobileJobState.DONE) runCatching { c.action(j.id, MobileAction.REMOVE) }
+    scope.launch(Dispatchers.IO) {
+      runCatching { c.clearDone() }
+        .onSuccess { _jobs.update { m -> m.filterValues { it.state != MobileJobState.DONE } } }
+        .onFailure { Log.w(TAG, "清空已完成失败", it) }
+    }
   }
 
   fun jobLog(id: ULong) = core?.jobLog(id).orEmpty()

@@ -330,12 +330,18 @@ impl MobileCore {
         }
         let req = AddRequest {
             url: url.clone(),
-            quality: o
-                .quality
-                .or_else(|| page_link.then(|| prefs.default_quality.clone())),
-            format: o
-                .format
-                .or_else(|| (page_link && !o.audio_only).then(|| prefs.default_format.clone())),
+            quality: if page_link {
+                o.quality.or_else(|| Some(prefs.default_quality.clone()))
+            } else {
+                None
+            },
+            format: if o.audio_only {
+                o.format
+            } else if page_link {
+                o.format.or_else(|| Some(prefs.default_format.clone()))
+            } else {
+                None
+            },
             audio_only: o.audio_only,
             page_url: o.page_url,
             page_title: o.page_title,
@@ -409,6 +415,11 @@ impl MobileCore {
     pub fn resume_all(&self) {
         let _g = self.rt.enter();
         self.core.resume_all();
+    }
+
+    pub fn clear_done(&self) -> u32 {
+        let _g = self.rt.enter();
+        self.core.clear_done() as u32
     }
 
     /// 读取信息（标题、时长、封面、清晰度和大小）。`cancel` 取消时马上返回 `cancelled`，正在跑的读取一起停下。

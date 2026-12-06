@@ -740,10 +740,10 @@ impl From<libreget_mobile_core::nami::PullAllSummary> for NamiPullAllSummary {
             failed: s.failed as u32,
             total_files_downloaded: s.total_files_downloaded,
             message: if s.total == 0 {
-                "No saved creator profiles".to_string()
+                "No saved profiles".to_string()
             } else {
                 format!(
-                    "Pulled {}/{} creators ({} new items)",
+                    "Downloaded {}/{} profiles ({} new items)",
                     s.succeeded, s.total, s.total_files_downloaded
                 )
             },

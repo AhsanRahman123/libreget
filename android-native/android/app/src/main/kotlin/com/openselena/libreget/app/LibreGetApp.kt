@@ -24,7 +24,6 @@ import com.openselena.libreget.app.core.computerItems
 import com.openselena.libreget.app.core.toComputer
 import com.openselena.libreget.app.core.phoneItems
 import com.openselena.libreget.app.core.toAsset
-import com.openselena.libreget.app.demo.ComposerMode
 import com.openselena.libreget.app.demo.ComputerMode
 import com.openselena.libreget.app.demo.DemoData
 import com.openselena.libreget.app.demo.DeviceScope
@@ -37,6 +36,7 @@ import com.openselena.libreget.app.demo.Tab
 import com.openselena.libreget.app.model.Asset
 import com.openselena.libreget.app.model.Computer
 import com.openselena.libreget.app.model.DownloadItem
+import com.openselena.libreget.app.model.JobState
 import com.openselena.libreget.app.model.Where
 import com.openselena.libreget.app.ui.AssetActions
 import com.openselena.libreget.app.ui.AssetOps
@@ -80,10 +80,10 @@ import com.openselena.libreget.glass.nav.GlassTabScaffold
 import com.openselena.libreget.glass.overlay.OverlayHost
 import com.openselena.libreget.glass.theme.LibreGetTheme
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import uniffi.libreget_mobile.CancelToken
+import kotlinx.coroutines.withContext
 import uniffi.libreget_mobile.MobileException
 import uniffi.libreget_mobile.MobileJob
 
@@ -152,8 +152,6 @@ private class AppState(scene: Scene, val demo: Boolean) {
   /** 配对过的电脑，最近用过的在前（输入卡、分享卡片默认发给第一台） */
   val realMacs: List<Computer> get() = if (!BuildConfig.ENABLE_REMOTE_PAIRING) emptyList() else devices.sortedByDescending { it.lastUsed ?: it.pairedAt ?: 0 }.map { it.toComputer() }
   val realMac: Computer? get() = realMacs.firstOrNull()
-  private var probeToken: CancelToken? = null
-  private var probeTask: Job? = null
 
   init {
     when (val p = scene.push) {
@@ -258,41 +256,17 @@ private class AppState(scene: Scene, val demo: Boolean) {
       }
       return
     }
-    // 所有链接都先在输入卡里读（流光，BRIEF 2.6），读完再加任务。核心把读到的结果按链接记 10 分钟，
-    // 加任务时同一条链接直接用，不读第二遍（work/mobile/M2b.md 9.2）
-    val token = CancelToken()
-    probeToken = token
-    sheet = Sheet.Composer(url, ComposerMode.Reading, startedAt = System.currentTimeMillis())
-    probeTask?.cancel()
-    probeTask = scope.launch {
-      var isPage: Boolean? = null
+    // Enqueue immediately on submit so metadata probing runs asynchronously on the Downloads card instead of locking Composer.
+    scope.launch {
       try {
-        val p = LibreGetRuntime.probe(url, token)
-        isPage = p.kind == "page"
-      } catch (e: MobileException.Failed) {
-        if (e.detail.code == "cancelled") {
-          if ((sheet as? Sheet.Composer)?.mode == ComposerMode.Reading) sheet = Sheet.Composer(url)
-          return@launch
-        }
-      } catch (e: Exception) {
-        // 其他意外：照样交给核心
-      }
-      if (token.isCancelled()) return@launch
-      try {
-        LibreGetRuntime.add(addOptions(url, fmt, isPage))
-        if ((sheet as? Sheet.Composer)?.mode == ComposerMode.Reading) sheet = null
-        // 加好以后回到下载页、看这台手机（新任务在这里）
+        withContext(Dispatchers.IO) { LibreGetRuntime.add(addOptions(url, fmt, isPage = null)) }
+        sheet = null
         tab = Tab.Downloads
         stacks.getValue(Tab.Downloads).clear()
       } catch (e: MobileException.Failed) {
         sheet = Sheet.Composer(url, error = e.detail.message)
       }
     }
-  }
-
-  /** 读取中点了停止，或者把输入卡划掉了 */
-  fun stopReading() {
-    probeToken?.cancel()
   }
 }
 
@@ -498,10 +472,10 @@ private fun Shell(s: AppState) {
     ComposerSheet(
       sheet = sheet as? Sheet.Composer,
       macs = s.macs,
-      onDismiss = { s.stopReading(); close() },
+      onDismiss = close,
       onConnect = { s.sheet = Sheet.Computers },
       onSubmit = { url, dest, fmt -> s.submit(url, dest, fmt, scope) },
-      onStop = { s.stopReading() },
+      onStop = close,
     )
     if (BuildConfig.ENABLE_REMOTE_PAIRING || s.demo) {
       ComputersSheet(
@@ -567,6 +541,9 @@ private fun TabRoot(s: AppState, allPaused: Boolean) {
   val trailing: @Composable RowScope.() -> Unit = {
     MoreButton(
       allPaused = allPaused,
+      showQueueActions = s.tab == Tab.Downloads,
+      canPauseOrResume = !s.demo && s.items.any { it.where == Where.Phone && it.pendingId == null && it.job.state.isActive },
+      canClearDone = !s.demo && s.items.any { it.where == Where.Phone && it.job.state == JobState.Done },
       onPauseAll = { if (!s.demo) LibreGetRuntime.pauseAll() },
       onResumeAll = { if (!s.demo) LibreGetRuntime.resumeAll() },
       onClearDone = { if (!s.demo) LibreGetRuntime.clearDone() },

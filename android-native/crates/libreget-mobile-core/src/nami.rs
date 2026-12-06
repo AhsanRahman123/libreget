@@ -995,7 +995,7 @@ pub async fn run_download(
                 download_id: download_id.to_string(),
                 url: clean_url.clone(),
                 platform: plat.clone(),
-                message: "Trying video extractor fallback (yt-dlp)...".to_string(),
+                message: "Checking videos...".to_string(),
                 files_downloaded: total_files,
                 stage: Some(stage_label.to_string()),
                 stage_index,
@@ -1354,7 +1354,7 @@ pub async fn pull_all(
             url: p.url.clone(),
             platform: p.platform.clone(),
             message: format!(
-                "Pulling {} ({}/{total})...",
+                "Downloading {} ({}/{total})...",
                 p.username.as_deref().unwrap_or(&p.url),
                 idx + 1
             ),

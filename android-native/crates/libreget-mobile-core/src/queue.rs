@@ -648,6 +648,37 @@ impl Core {
         Ok(())
     }
 
+    /// Removes all completed (`JobState::Done`) jobs from the queue without deleting finished files.
+    pub fn clear_done(&self) -> usize {
+        let removed_ids: Vec<JobId> = {
+            let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
+            let ids: Vec<JobId> = jobs
+                .iter()
+                .filter(|(_, j)| j.state == JobState::Done)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in &ids {
+                jobs.remove(id);
+            }
+            ids
+        };
+        if removed_ids.is_empty() {
+            return 0;
+        }
+        {
+            let mut done = self.done.lock().unwrap_or_else(|p| p.into_inner());
+            for id in &removed_ids {
+                done.remove(id);
+            }
+        }
+        for id in &removed_ids {
+            self.emit(Event::JobRemoved { id: *id });
+        }
+        self.persist_queue();
+        self.wake.notify_one();
+        removed_ids.len()
+    }
+
     /// 录直播「停止并保存」：界面马上换成「正在保存录到的部分」（不等引擎反应过来），引擎收到以后让录制的进程收尾，
     /// 录到的部分照常整理、入库。`limit`：录满了设定的秒数、自动停下的（AI 助手、命令行 `--max-minutes`），任务记录里写明
     fn stop_recording(&self, id: JobId, limit: Option<u64>) -> Result<()> {
@@ -3674,6 +3705,50 @@ mod tests {
             !ytmp.exists() && !p.movies.join(".libreget-tmp").exists(),
             "这个链接没有别的任务了：中间目录删掉"
         );
+    }
+
+    #[tokio::test]
+    async fn clear_done_removes_only_done_and_keeps_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Paths::portable(dir.path());
+        p.ensure().unwrap();
+        std::fs::write(p.settings(), br#"{"autoUpdate": false, "ytdlpPath": "/nonexistent/libreget-test/yt-dlp", "aria2Path": "/nonexistent/libreget-test/aria2c"}"#).unwrap();
+        std::fs::create_dir_all(&p.movies).unwrap();
+        let done_file = p.movies.join("done.mp4");
+        std::fs::write(&done_file, b"ok").unwrap();
+        let fail = serde_json::json!({"code": "network", "message": "x", "raw": "", "action": "retry", "next": ""});
+        let saved = serde_json::json!([
+            {"req": {"url": "https://example.invalid/done.mp4"}, "title": "done-job", "job": {"state": "done", "phase": "done", "path": done_file, "assetId": 1, "log": []}},
+            {"req": {"url": "https://example.invalid/fail.mp4"}, "title": "failed-job", "job": {"state": "failed", "phase": "dl", "log": [], "fail": fail}},
+            {"req": {"url": "https://example.invalid/pause.mp4"}, "title": "paused-job", "job": {"state": "pause", "phase": "dl", "log": []}}
+        ]);
+        std::fs::write(
+            p.data.join("queue.json"),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+        let core = Core::open(Options {
+            paths: p.clone(),
+            sidecar_dir: None,
+            restore: true,
+        })
+        .await
+        .unwrap();
+        let mut rx = core.subscribe();
+        assert_eq!(core.clear_done(), 1);
+        assert!(done_file.exists());
+        let titles: Vec<String> = core.jobs().into_iter().map(|j| j.title).collect();
+        assert!(!titles.contains(&"done-job".to_string()));
+        assert!(titles.contains(&"failed-job".to_string()));
+        assert!(titles.contains(&"paused-job".to_string()));
+        assert_eq!(core.clear_done(), 0);
+        let mut removed = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, Event::JobRemoved { .. }) {
+                removed = true;
+            }
+        }
+        assert!(removed);
     }
 
     // ------------------------------------------------------------------ 录直播「停止并保存」（集成和收尾）

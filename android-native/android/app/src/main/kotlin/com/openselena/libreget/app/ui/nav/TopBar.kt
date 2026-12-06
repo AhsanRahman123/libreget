@@ -129,6 +129,9 @@ fun BrandTitlePill(title: String = "LibreGet") {
 @Composable
 fun MoreButton(
   allPaused: Boolean,
+  showQueueActions: Boolean = true,
+  canPauseOrResume: Boolean = true,
+  canClearDone: Boolean = true,
   onPauseAll: () -> Unit,
   onResumeAll: () -> Unit,
   onClearDone: () -> Unit,
@@ -137,27 +140,42 @@ fun MoreButton(
   onAccounts: () -> Unit,
   onSettings: () -> Unit,
 ) {
-  MenuButton(
-    listOf(
-      MenuSection(
-        listOf(
-          if (allPaused) MenuAction(str(R.string.resume_all), Sym.playFill, onClick = onResumeAll) else MenuAction(str(R.string.pause_all), Sym.pauseFill, onClick = onPauseAll),
-          MenuAction(str(R.string.clear_done), Sym.checkmarkCircle, onClick = onClearDone),
-        ),
-      ),
+  val queueActions = if (!showQueueActions) {
+    emptyList()
+  } else {
+    buildList {
+      if (canPauseOrResume) {
+        add(
+          if (allPaused) MenuAction(str(R.string.resume_all), Sym.playFill, onClick = onResumeAll)
+          else MenuAction(str(R.string.pause_all), Sym.pauseFill, onClick = onPauseAll),
+        )
+      }
+      if (canPauseOrResume || canClearDone) {
+        add(MenuAction(str(R.string.clear_done), Sym.checkmarkCircle, enabled = canClearDone, onClick = onClearDone))
+      }
+    }
+  }
+  val sections = buildList {
+    if (queueActions.isNotEmpty()) add(MenuSection(queueActions))
+    add(
       MenuSection(
         listOf(
           MenuAction(str(R.string.nami_title), Sym.squareStack, onClick = onNami),
           MenuAction(str(R.string.tg_title), Sym.paperplane, onClick = onTelegram),
         ),
       ),
+    )
+    add(
       MenuSection(
         listOf(
           MenuAction(str(R.string.accounts_title), Sym.lock, onClick = onAccounts),
           MenuAction(str(R.string.settings), Sym.gearshape, onClick = onSettings),
         ),
       ),
-    ),
+    )
+  }
+  MenuButton(
+    sections,
     modifier = Modifier.size(44.dp).glassEffect(GlassEffect.Regular.interactive(), GlassShapes.circle),
     contentDescription = str(R.string.more),
   ) {

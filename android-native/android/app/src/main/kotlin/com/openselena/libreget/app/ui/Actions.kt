@@ -149,7 +149,8 @@ fun copy(context: Context, text: String) {
  isPage：读取信息说是网页（kind = page）；读取失败时按认不认得这个网站猜。
  */
 fun addOptions(url: String, fmt: FmtChoice, isPage: Boolean?, pageTitle: String? = null): AddOptions {
-  val page = isPage ?: (platOf(url) != null)
+  // Default to allowing quality/format when pre-probe is skipped; MobileCore::add strips them for direct/HLS links via detect().
+  val page = isPage ?: true
   val audio = fmt == FmtChoice.Mp3 || fmt == FmtChoice.Aac || fmt == FmtChoice.Flac
   val (quality, format) = when (fmt) {
     FmtChoice.Best -> "最高可用" to "MP4"

@@ -460,3 +460,36 @@ fn mobile_telegram_commands_exposed() {
     assert!(cmds.iter().any(|c| c == "telegram_list_chats"));
     assert!(cmds.iter().any(|c| c == "telegram_download_media"));
 }
+
+#[test]
+fn mobile_add_preserves_page_options_and_strips_direct_format() {
+    let d = tempfile::tempdir().unwrap();
+    let m = open_unlocked(d.path(), Platform::Android, "en");
+    let page = m
+        .add(AddOptions {
+            url: "https://vimeo.com/123456".into(),
+            quality: Some("1080p".into()),
+            format: Some("MKV".into()),
+            audio_only: false,
+            page_url: None,
+            page_title: None,
+        })
+        .unwrap();
+    assert_eq!(page.format, "MKV · 1080p");
+
+    let file = m
+        .add(AddOptions {
+            url: "https://example.invalid/clip.webm".into(),
+            quality: Some("1080p".into()),
+            format: Some("MP4".into()),
+            audio_only: false,
+            page_url: None,
+            page_title: None,
+        })
+        .unwrap();
+    assert_eq!(file.format, "WEBM");
+
+    let _ = m.action(page.id, MobileAction::Pause);
+    let _ = m.action(file.id, MobileAction::Pause);
+    assert_eq!(m.clear_done(), 0);
+}
