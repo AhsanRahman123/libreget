@@ -2,6 +2,7 @@ package com.openselena.libreget.app
 
 import android.app.Application
 import android.os.Build
+import com.openselena.libreget.app.core.AppReleaseManager
 import com.openselena.libreget.app.core.LibreGetRuntime
 import com.openselena.libreget.app.ui.parts.Str
 import java.io.File
@@ -13,6 +14,7 @@ class LibreGetApplication : Application() {
     Str.res = resources
     Str.ctx = this
     if (isIncognitoProcess()) return
+    AppReleaseManager.cleanStaleApks(this)
     LibreGetRuntime.init(this)
   }
 

@@ -18,6 +18,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import com.openselena.libreget.app.BuildConfig
+import com.openselena.libreget.app.core.AppReleaseManager
 import com.openselena.libreget.app.core.LibreGetRuntime
 import com.openselena.libreget.app.core.RemoteRuntime
 import com.openselena.libreget.app.core.computerItems
@@ -69,8 +70,10 @@ import com.openselena.libreget.app.ui.parts.str
 import com.openselena.libreget.app.ui.search.SearchScreen
 import com.openselena.libreget.app.ui.settings.AboutScreen
 import com.openselena.libreget.app.ui.settings.AccountsScreen
+import com.openselena.libreget.app.ui.settings.ChangelogScreen
 import com.openselena.libreget.app.ui.settings.ProxyScreen
 import com.openselena.libreget.app.ui.settings.SettingsScreen
+import com.openselena.libreget.app.ui.settings.UpdateSheet
 import com.openselena.libreget.app.ui.share.ShareSheet
 import com.openselena.libreget.app.ui.tools.NamiScreen
 import com.openselena.libreget.app.ui.tools.TelegramScreen
@@ -157,7 +160,7 @@ private class AppState(scene: Scene, val demo: Boolean) {
     when (val p = scene.push) {
       null -> {}
       // 代理、关于是从设置里点进去的：栈里先放设置
-      Screen.SettingsProxy, Screen.SettingsAbout -> stacks.getValue(scene.tab).addAll(listOf(Screen.Settings, p))
+      Screen.SettingsProxy, Screen.SettingsAbout, Screen.SettingsChangelog -> stacks.getValue(scene.tab).addAll(listOf(Screen.Settings, p))
       else -> stacks.getValue(scene.tab).add(p)
     }
   }
@@ -283,6 +286,7 @@ private fun Shell(s: AppState) {
     }
   }
   if (!s.demo) {
+    LaunchedEffect(s.demo) { AppReleaseManager.checkUpdate(context, manual = false) }
     LaunchedEffect(s) { LibreGetRuntime.jobs.collect { s.jobsMap = it } }
     if (BuildConfig.ENABLE_REMOTE_PAIRING) {
       LaunchedEffect(s) {
@@ -409,6 +413,7 @@ private fun Shell(s: AppState) {
           onAccounts = { s.push(Screen.Accounts) },
           onProxy = { s.push(Screen.SettingsProxy) },
           onAbout = { s.push(Screen.SettingsAbout) },
+          onChangelog = { s.push(Screen.SettingsChangelog) },
           onComputers = { s.sheet = Sheet.Computers },
           proxyManual = s.proxyManual,
           demo = s.demo,
@@ -422,7 +427,8 @@ private fun Shell(s: AppState) {
         )
         Screen.Telegram -> TelegramScreen(onBack = { s.pop() }, demo = s.demo)
         Screen.SettingsProxy -> ProxyScreen(onBack = { s.pop() }, initialManual = s.proxyManual, demo = s.demo)
-        Screen.SettingsAbout -> AboutScreen(onBack = { s.pop() })
+        Screen.SettingsAbout -> AboutScreen(onBack = { s.pop() }, onChangelog = { s.push(Screen.SettingsChangelog) })
+        Screen.SettingsChangelog -> ChangelogScreen(onBack = { s.pop() }, demo = s.demo)
         Screen.PairScan -> {
           var status by remember { mutableStateOf<String?>(null) }
           var busy by remember { mutableStateOf(false) }
@@ -480,6 +486,15 @@ private fun Shell(s: AppState) {
       onStop = { if (!s.demo) LibreGetRuntime.cancelPrefetch(); close() },
       onPrefetch = { url -> if (!s.demo) LibreGetRuntime.prefetch(url) },
     )
+    if (!s.demo) {
+      val updateState by AppReleaseManager.update.collectAsState()
+      val updateVisible by AppReleaseManager.promptVisible.collectAsState()
+      UpdateSheet(
+        visible = updateVisible,
+        state = updateState,
+        onDismiss = { AppReleaseManager.dismissPrompt() },
+      )
+    }
     if (BuildConfig.ENABLE_REMOTE_PAIRING || s.demo) {
       ComputersSheet(
         visible = sheet == Sheet.Computers,

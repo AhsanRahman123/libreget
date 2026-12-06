@@ -49,7 +49,7 @@ android {
     applicationId = "com.openselena.libreget"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
+    versionCode = 10000
     versionName = "1.0.0"
     buildConfigField("boolean", "ENABLE_REMOTE_PAIRING", "false")
   }

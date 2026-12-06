@@ -24,6 +24,7 @@ sealed interface Screen {
   data object Telegram : Screen
   data object SettingsProxy : Screen
   data object SettingsAbout : Screen
+  data object SettingsChangelog : Screen
   /** 扫码配对（全屏取景）。输 6 位数是 sheet，见 [Sheet.PairCode] */
   data object PairScan : Screen
 }

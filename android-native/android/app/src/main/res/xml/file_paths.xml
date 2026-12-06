@@ -3,4 +3,5 @@
 <paths>
   <external-files-path name="saved" path="." />
   <files-path name="downloads" path="downloads/" />
+  <cache-path name="updates" path="updates/" />
 </paths>

@@ -1,13 +1,26 @@
 package com.openselena.libreget.app.ui.settings
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.openselena.libreget.app.R
+import com.openselena.libreget.app.core.AppReleaseManager
 import com.openselena.libreget.app.core.LibreGetRuntime
+import com.openselena.libreget.app.core.UpdateState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import com.openselena.libreget.glass.icons.Icon
 import com.openselena.libreget.glass.overlay.MenuButton
@@ -105,10 +118,37 @@ private fun <T> PickerRow(title: String, value: String, options: List<T>, select
  pairedCount：配对过几台电脑（远程控制接上以前是 0）。
  */
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onAccounts: () -> Unit, onProxy: () -> Unit, onAbout: () -> Unit, onComputers: () -> Unit, proxyManual: Boolean, demo: Boolean = true, pairedCount: Int = 1) {
+fun SettingsScreen(
+  onBack: () -> Unit,
+  onAccounts: () -> Unit,
+  onProxy: () -> Unit,
+  onAbout: () -> Unit,
+  onChangelog: () -> Unit = {},
+  onComputers: () -> Unit,
+  proxyManual: Boolean,
+  demo: Boolean = true,
+  pairedCount: Int = 1,
+) {
   val context = LocalContext.current
   val live by LibreGetRuntime.settings.collectAsState()
   val accounts by LibreGetRuntime.accounts.collectAsState()
+  val updateState by AppReleaseManager.update.collectAsState()
+  var resumeTick by remember { mutableIntStateOf(0) }
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+  val notifGranted = remember(resumeTick, demo) {
+    demo || Build.VERSION.SDK_INT < 33 ||
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+  }
+  val batteryUnrestricted = remember(resumeTick, demo) {
+    demo || (context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true)
+  }
   val st = if (demo) null else live
   val quality = st?.defaultQuality ?: "最高可用"
   val format = st?.defaultFormat ?: "MP4"
@@ -132,6 +172,29 @@ fun SettingsScreen(onBack: () -> Unit, onAccounts: () -> Unit, onProxy: () -> Un
       PickerRow(str(R.string.set_concurrency), str(R.string.set_concurrency_value, conc), (1..5).toList(), conc, { cLabels.getValue(it) }, enabled = st != null) { n ->
         st?.let { LibreGetRuntime.saveSettings(it.copy(concurrency = n.toUInt())) }
       }
+      GroupedDivider()
+      GroupedRow(
+        str(R.string.set_notifications),
+        value = str(if (notifGranted) R.string.set_perm_allowed else R.string.set_perm_off),
+        chevron = true,
+        onClick = {
+          val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+          runCatching { context.startActivity(intent) }
+        },
+      )
+      GroupedDivider()
+      GroupedRow(
+        str(R.string.set_battery),
+        value = str(if (batteryUnrestricted) R.string.set_battery_unrestricted else R.string.set_battery_optimized),
+        chevron = true,
+        onClick = {
+          val batteryIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+          val appIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+          runCatching { context.startActivity(batteryIntent) }
+            .onFailure { runCatching { context.startActivity(appIntent) } }
+        },
+      )
     }
     if (BuildConfig.ENABLE_REMOTE_PAIRING || demo) {
       GroupedSection(header = str(R.string.set_computers)) {
@@ -155,6 +218,31 @@ fun SettingsScreen(onBack: () -> Unit, onAccounts: () -> Unit, onProxy: () -> Un
       GroupedDivider()
       // 安卓是完整版：手机上也有下载引擎（PLAN 1「完整版加上 yt-dlp 版本」）。引擎打包（:engine）接上以前写「还没装上」
       GroupedRow(str(R.string.set_engine), value = if (demo) "yt-dlp 2026.11.18" else LibreGetRuntime.engine?.let { "yt-dlp ${it.ytdlp}" } ?: if (LibreGetRuntime.engineInstalled()) "yt-dlp" else str(R.string.set_engine_missing))
+      GroupedDivider()
+      GroupedRow(str(R.string.set_changelog), chevron = true, onClick = onChangelog)
+      GroupedDivider()
+      val updateValue = when (val u = updateState) {
+        is UpdateState.Checking -> str(R.string.update_checking)
+        is UpdateState.UpToDate -> str(R.string.update_up_to_date)
+        is UpdateState.Available -> str(R.string.update_available_badge, u.info.version)
+        is UpdateState.Downloading -> if (u.progress >= 0f) "${(u.progress * 100).toInt()}%" else str(R.string.update_downloading)
+        is UpdateState.Ready -> str(R.string.update_ready_badge, u.info.version)
+        is UpdateState.Failed -> str(R.string.update_failed_short)
+        is UpdateState.Idle -> null
+      }
+      GroupedRow(
+        str(R.string.set_check_updates),
+        value = updateValue,
+        chevron = true,
+        onClick = {
+          if (demo) return@GroupedRow
+          when (val u = updateState) {
+            is UpdateState.Available, is UpdateState.Downloading, is UpdateState.Ready -> AppReleaseManager.showPrompt()
+            is UpdateState.Failed -> if (u.info != null) AppReleaseManager.showPrompt() else AppReleaseManager.checkUpdate(context, manual = true)
+            else -> AppReleaseManager.checkUpdate(context, manual = true)
+          }
+        },
+      )
       GroupedDivider()
       GroupedRow(str(R.string.set_licenses), chevron = true, onClick = onAbout)
       GroupedDivider()
@@ -247,7 +335,7 @@ private val LICENSES = listOf(
 
 /** 07-about：logo、版本、许可证列表 */
 @Composable
-fun AboutScreen(onBack: () -> Unit) {
+fun AboutScreen(onBack: () -> Unit, onChangelog: (() -> Unit)? = null) {
   val context = LocalContext.current
   SettingsPage(str(R.string.set_about), onBack) {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -263,6 +351,10 @@ fun AboutScreen(onBack: () -> Unit) {
       GroupedRow(str(R.string.set_source), sf = Sym.chevronLeftForwardslashChevronRight, value = "GitHub", chevron = true, onClick = {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/OpenSelena/libreget"))) }
       })
+      if (onChangelog != null) {
+        GroupedDivider()
+        GroupedRow(str(R.string.set_changelog), sf = Sym.docText, chevron = true, onClick = onChangelog)
+      }
     }
     GroupedSection(header = str(R.string.set_licenses), footer = str(R.string.about_stills_footer)) {
       LICENSES.forEachIndexed { i, l ->
