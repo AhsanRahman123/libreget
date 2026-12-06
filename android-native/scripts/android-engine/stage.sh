@@ -82,7 +82,49 @@ rm -rf "$T"
 mkdir -p "$T/lib"
 cp -R "$WORK/build/stdlib/lib/python$PY_MAJOR" "$T/lib/"
 cp "$ENGINE_SRC/python/libreget_boot.py" "$T/lib/python$PY_MAJOR/"
-cp "$WORK/dl/yt-dlp/yt-dlp" "$T/yt-dlp"
+mkdir -p "$T/bundled_ytdlp"
+python3 - "$WORK/dl/yt-dlp/yt-dlp" "$T/bundled_ytdlp" "$T/yt-dlp" <<'PY'
+import os, sys, zipfile
+from pathlib import Path
+
+zipapp = Path(sys.argv[1])
+root = Path(sys.argv[2]).resolve()
+entry = Path(sys.argv[3])
+
+with zipfile.ZipFile(zipapp) as zf:
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        rel = info.filename
+        if rel.startswith("/") or "\\" in rel or ".." in rel.split("/"):
+            raise RuntimeError(f"Unsafe yt-dlp zipapp path: {rel}")
+        parts = rel.split("/")
+        if "__pycache__" in parts or rel.endswith((".pyc", ".pyo")):
+            continue
+        target = (root / rel).resolve()
+        if not str(target).startswith(str(root) + os.sep):
+            raise RuntimeError(f"Path escape in yt-dlp zipapp: {rel}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info) as src, open(target, "wb") as dst:
+            dst.write(src.read())
+
+if not (root / "__main__.py").is_file() or not (root / "yt_dlp" / "__init__.py").is_file():
+    raise RuntimeError("Missing yt-dlp __main__.py or yt_dlp/__init__.py after extraction")
+
+entry.write_text(
+    "import os\n"
+    "import runpy\n"
+    "import sys\n"
+    "\n"
+    "_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bundled_ytdlp')\n"
+    "if os.path.isdir(_ROOT) and _ROOT not in sys.path:\n"
+    "    sys.path.insert(0, _ROOT)\n"
+    "\n"
+    "if __name__ == '__main__':\n"
+    "    runpy.run_path(os.path.join(_ROOT, '__main__.py'), run_name='__main__')\n",
+    encoding="utf-8",
+)
+PY
 mkdir -p "$T/lib/python$PY_MAJOR/site-packages"
 python3 - "$WORK/dl/gallery-dl" "$T/lib/python$PY_MAJOR/site-packages" <<'PY'
 import os, sys, zipfile

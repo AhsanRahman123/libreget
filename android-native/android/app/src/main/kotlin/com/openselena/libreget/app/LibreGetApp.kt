@@ -242,6 +242,7 @@ private class AppState(scene: Scene, val demo: Boolean) {
     if (demo) { sheet = null; return }
     val m = macs.firstOrNull { it.id == macId }
     if (m != null) {
+      LibreGetRuntime.cancelPrefetch()
       // 发到电脑：在线就发，连不上进「等电脑上线」（RemoteHub.send 自己判断）。清晰度、格式按网页链接的规矩带
       val o = addOptions(url, fmt, null)
       scope.launch {
@@ -257,6 +258,7 @@ private class AppState(scene: Scene, val demo: Boolean) {
       return
     }
     // Enqueue immediately on submit so metadata probing runs asynchronously on the Downloads card instead of locking Composer.
+    LibreGetRuntime.cancelPrefetch(keepUrl = url)
     scope.launch {
       try {
         withContext(Dispatchers.IO) { LibreGetRuntime.add(addOptions(url, fmt, isPage = null)) }
@@ -472,10 +474,11 @@ private fun Shell(s: AppState) {
     ComposerSheet(
       sheet = sheet as? Sheet.Composer,
       macs = s.macs,
-      onDismiss = close,
+      onDismiss = { if (!s.demo) LibreGetRuntime.cancelPrefetch(); close() },
       onConnect = { s.sheet = Sheet.Computers },
       onSubmit = { url, dest, fmt -> s.submit(url, dest, fmt, scope) },
-      onStop = close,
+      onStop = { if (!s.demo) LibreGetRuntime.cancelPrefetch(); close() },
+      onPrefetch = { url -> if (!s.demo) LibreGetRuntime.prefetch(url) },
     )
     if (BuildConfig.ENABLE_REMOTE_PAIRING || s.demo) {
       ComputersSheet(
@@ -565,6 +568,7 @@ private fun TabRoot(s: AppState, allPaused: Boolean) {
       onConnect = { s.sheet = Sheet.Computers },
       onSubmit = { url, dest, fmt -> s.submit(url, dest, fmt, scope) },
       onTry = { url -> s.sheet = Sheet.Composer(url) },
+      onPrefetch = { url -> if (!s.demo) LibreGetRuntime.prefetch(url) },
     )
     Tab.Library -> LibraryScreen(
       scope = s.scope,

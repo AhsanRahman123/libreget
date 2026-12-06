@@ -87,6 +87,7 @@ fun DownloadsScreen(
   onConnect: () -> Unit,
   onSubmit: (url: String, macId: String?, FmtChoice) -> Unit = { _, _, _ -> },
   onTry: (url: String) -> Unit = {},
+  onPrefetch: (String) -> Unit = {},
 ) {
   // 每台电脑一组（BRIEF 2.1）；演示数据的电脑任务没有设备 id，算第一台的
   val mac = macs.firstOrNull()
@@ -99,7 +100,7 @@ fun DownloadsScreen(
   }
   if (shown.isEmpty()) {
     GlassScaffold(navigation = navigation, trailing = trailing, topEdgeEffect = false) { padding ->
-      EmptyDownloads(macs, padding, onConnect, onSubmit, onTry)
+      EmptyDownloads(macs, padding, onConnect, onSubmit, onTry, onPrefetch)
     }
     return
   }
@@ -182,7 +183,7 @@ private fun GroupHeader(title: String, status: String?, online: Boolean?) {
  所以是白卡不是玻璃）、「试试这些链接」三个胶囊。
  */
 @Composable
-private fun EmptyDownloads(macs: List<Computer>, padding: PaddingValues, onConnect: () -> Unit, onSubmit: (String, String?, FmtChoice) -> Unit, onTry: (String) -> Unit) {
+private fun EmptyDownloads(macs: List<Computer>, padding: PaddingValues, onConnect: () -> Unit, onSubmit: (String, String?, FmtChoice) -> Unit, onTry: (String) -> Unit, onPrefetch: (String) -> Unit = {}) {
   Box(
     Modifier
       .fillMaxSize()
@@ -198,7 +199,7 @@ private fun EmptyDownloads(macs: List<Computer>, padding: PaddingValues, onConne
       Spacer(Modifier.height(20.dp))
       Text(str(R.string.empty_title), style = LibreGetType.title2, textAlign = TextAlign.Center)
       Spacer(Modifier.height(24.dp))
-      ComposerCard(macs = macs, inSheet = false, onConnect = onConnect, onSubmit = onSubmit)
+      ComposerCard(macs = macs, inSheet = false, onConnect = onConnect, onSubmit = onSubmit, onPrefetch = onPrefetch)
       Spacer(Modifier.height(16.dp))
       Text(str(R.string.empty_tries), style = LibreGetType.footnote, color = Palette.ink3)
       Spacer(Modifier.height(8.dp))

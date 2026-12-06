@@ -160,6 +160,7 @@ fun ComposerSheet(
   onConnect: () -> Unit,
   onSubmit: (url: String, macId: String?, FmtChoice) -> Unit = { _, _, _ -> onDismiss() },
   onStop: () -> Unit = {},
+  onPrefetch: (String) -> Unit = {},
 ) {
   // 关的时候 sheet 已经是 null，退场动画里还要画上一次的内容
   var last by remember { mutableStateOf(sheet) }
@@ -177,6 +178,7 @@ fun ComposerSheet(
       onConnect = onConnect,
       onSubmit = onSubmit,
       onStop = onStop,
+      onPrefetch = onPrefetch,
     )
   }
 }
@@ -203,6 +205,7 @@ fun ComposerCard(
   onConnect: () -> Unit = {},
   onSubmit: (url: String, macId: String?, FmtChoice) -> Unit = { _, _, _ -> },
   onStop: () -> Unit = {},
+  onPrefetch: (String) -> Unit = {},
 ) {
   // 去向：哪台电脑（id），空 = 这台手机。默认最近用过的那台（macs 按最近用过排）
   val mac = macs.firstOrNull()
@@ -225,6 +228,19 @@ fun ComposerCard(
       delay(350)
       focus.requestFocus()
       keyboard?.show()
+    }
+  }
+  LaunchedEffect(value.text, reading, destMac?.id, onPrefetch) {
+    if (reading || destMac != null) {
+      onPrefetch("")
+      return@LaunchedEffect
+    }
+    val normalized = value.text.trim()
+    if (normalized.startsWith("http://", ignoreCase = true) || normalized.startsWith("https://", ignoreCase = true)) {
+      delay(250)
+      onPrefetch(normalized)
+    } else {
+      onPrefetch("")
     }
   }
   val shape = RoundedCornerShape(Radius.xxl)

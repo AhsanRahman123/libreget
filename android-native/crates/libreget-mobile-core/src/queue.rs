@@ -1187,6 +1187,39 @@ impl Core {
             }
             match eng {
                 Engine::YtDlp => {
+                    struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+                    impl Drop for AbortOnDrop {
+                        fn drop(&mut self) {
+                            if let Some(handle) = self.0.take() {
+                                handle.abort();
+                            }
+                        }
+                    }
+
+                    let oembed_guard = if job.untitled && ytdlp::youtube_id(&job.url).is_some() {
+                        let http = ctx.http.clone();
+                        let yt_url = job.url.clone();
+                        let jh = h.clone();
+                        Some(AbortOnDrop(Some(tokio::spawn(async move {
+                            if let Some((title, thumb)) =
+                                ytdlp::youtube_oembed_preview(&http, &yt_url).await
+                            {
+                                jh.update(|j| {
+                                    if j.untitled {
+                                        if let Some(t) = title {
+                                            j.title = t;
+                                            j.untitled = false;
+                                        }
+                                        if j.thumb.is_none() {
+                                            j.thumb = thumb;
+                                        }
+                                    }
+                                });
+                            }
+                        }))))
+                    } else {
+                        None
+                    };
                     let nh = h.clone();
                     let note = move |s: String| {
                         nh.update(|j| j.warn(s));
@@ -1201,6 +1234,7 @@ impl Core {
                         extra: vec![],
                     };
                     let mut res = ytdlp::probe_url(&ctx.tools, &ctx.http, &pr).await;
+                    drop(oembed_guard);
                     // YouTube 要登录 / 要验证（年龄限制、会员、确认不是机器人）：有现成的登录状态就当场带上再读一次，不用用户再点
                     if let Err(f) = &res {
                         if matches!(

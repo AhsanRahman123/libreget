@@ -9,6 +9,7 @@ import com.openselena.libreget.engine.LibreGetEngine
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -373,6 +374,48 @@ object LibreGetRuntime {
   suspend fun probe(url: String, token: CancelToken): MobileProbe {
     val c = core ?: throw notReady()
     return c.probe(url, token)
+  }
+
+  private val prefetchLock = Any()
+  private var prefetchUrl: String? = null
+  private var prefetchToken: CancelToken? = null
+  private var prefetchJob: Job? = null
+
+  /** Warm metadata probe in background for an explicit http(s) link without touching clipboard. */
+  fun prefetch(rawUrl: String) {
+    val url = rawUrl.trim()
+    if (url.isEmpty() || (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true))) {
+      cancelPrefetch()
+      return
+    }
+    val c = core ?: return
+    synchronized(prefetchLock) {
+      if (prefetchUrl == url && prefetchJob?.isActive == true) return
+      prefetchToken?.cancel()
+      prefetchJob?.cancel()
+      val tok = CancelToken()
+      prefetchUrl = url
+      prefetchToken = tok
+      prefetchJob = scope.launch(Dispatchers.IO) {
+        try {
+          c.probe(url, tok)
+        } catch (_: Throwable) {
+        }
+      }
+    }
+  }
+
+  /** Cancel any background prefetch unless it matches [keepUrl]. */
+  fun cancelPrefetch(keepUrl: String? = null) {
+    val keep = keepUrl?.trim()?.takeIf { it.isNotEmpty() }
+    synchronized(prefetchLock) {
+      if (keep != null && prefetchUrl == keep) return
+      prefetchToken?.cancel()
+      prefetchJob?.cancel()
+      prefetchUrl = null
+      prefetchToken = null
+      prefetchJob = null
+    }
   }
 
   // ------------------------------------------------------------------ 素材库

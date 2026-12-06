@@ -166,3 +166,72 @@ async fn phone_reads_once_desktop_unchanged() {
         std::fs::read_to_string(&dcalls).unwrap()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phone_concurrent_probes_share_inflight() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    let lib = d.path().join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    let calls = d.path().join("concurrent-calls.txt");
+    let file = out.join("concur.mp4");
+    std::fs::write(
+        lib.join("libytdlp.so"),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{c}'\nsleep 0.25\nfor a; do if [ \"$a\" = \"-J\" ]; then echo '{INFO}'; exit 0; fi; done\nmkdir -p '{o}'\nprintf x > '{f}'\necho 'CAPTAE|F|{f}'\nexit 0\n",
+            c = calls.display(),
+            o = out.display(),
+            f = file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        lib.join("libytdlp.so"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let core = Core::open_with(
+        Options {
+            paths: Paths::portable(&d.path().join("phone-concur")),
+            sidecar_dir: None,
+            restore: false,
+        },
+        Arc::new(AndroidRunner::new(lib.display().to_string())),
+    )
+    .await
+    .unwrap();
+    settings(&core, None);
+
+    let headers = BTreeMap::new();
+    let note = |_: String| {};
+    let r1 = ProbeReq {
+        url: "https://www.youtube.com/watch?v=probeConcur001",
+        headers: &headers,
+        item: None,
+        record_live: false,
+        note: &note,
+        auth: None,
+        extra: vec![],
+    };
+    let r2 = ProbeReq {
+        url: "https://www.youtube.com/watch?v=probeConcur001",
+        headers: &headers,
+        item: None,
+        record_live: false,
+        note: &note,
+        auth: None,
+        extra: vec![],
+    };
+    let (a, b) = tokio::join!(
+        probe_url(&core.toolbox(), &core.http(), &r1),
+        probe_url(&core.toolbox(), &core.http(), &r2),
+    );
+    assert!(a.is_ok(), "{a:?}");
+    assert!(b.is_ok(), "{b:?}");
+    assert_eq!(
+        count(&calls).0,
+        1,
+        "concurrent probes share one in-flight yt-dlp invocation: {}",
+        std::fs::read_to_string(&calls).unwrap()
+    );
+}

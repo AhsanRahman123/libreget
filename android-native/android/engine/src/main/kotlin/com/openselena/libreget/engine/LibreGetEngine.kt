@@ -69,6 +69,7 @@ object LibreGetEngine {
     val gdlVer = meta.optString("gallerydl", "")
     val ok = stamp.isFile && stamp.readText().trim() == want &&
       File(home, "lib/python3.14/os.py").isFile && File(home, "yt-dlp").isFile &&
+      File(home, "bundled_ytdlp/yt_dlp/__init__.py").isFile &&
       (gdlVer.isEmpty() || File(home, "lib/python3.14/site-packages/gallery_dl/__main__.py").isFile)
     if (!ok) {
       extract(ctx, home, want)

@@ -418,8 +418,11 @@ pub fn pagelist_count(v: &Value) -> Option<u32> {
     (n > 0).then_some(n)
 }
 
-/// YouTube oEmbed：Some(true) 公开视频，Some(false) 不公开或不存在，None 没问到（网络问题）。
-pub async fn youtube_public(http: &reqwest::Client, url: &str) -> Option<bool> {
+async fn fetch_youtube_oembed(
+    http: &reqwest::Client,
+    url: &str,
+    timeout: Duration,
+) -> Option<(u16, Option<Value>)> {
     let id = youtube_id(url)?;
     let watch = format!("https://www.youtube.com/watch?v={id}");
     let api = url::Url::parse_with_params(
@@ -427,17 +430,46 @@ pub async fn youtube_public(http: &reqwest::Client, url: &str) -> Option<bool> {
         &[("url", watch.as_str()), ("format", "json")],
     )
     .ok()?;
-    let r = http
-        .get(api)
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .ok()?;
-    match r.status().as_u16() {
+    let r = http.get(api).timeout(timeout).send().await.ok()?;
+    let code = r.status().as_u16();
+    let body = if code == 200 {
+        r.json::<Value>().await.ok()
+    } else {
+        None
+    };
+    Some((code, body))
+}
+
+/// YouTube oEmbed：Some(true) 公开视频，Some(false) 不公开或不存在，None 没问到（网络问题）。
+pub async fn youtube_public(http: &reqwest::Client, url: &str) -> Option<bool> {
+    let (code, _) = fetch_youtube_oembed(http, url, Duration::from_secs(15)).await?;
+    match code {
         200 => Some(true),
         400 | 401 | 403 | 404 => Some(false),
         _ => None,
     }
+}
+
+/// Fetches quick YouTube title and thumbnail via oEmbed before full yt-dlp extraction completes.
+pub async fn youtube_oembed_preview(
+    http: &reqwest::Client,
+    url: &str,
+) -> Option<(Option<String>, Option<String>)> {
+    let (code, body) = fetch_youtube_oembed(http, url, Duration::from_secs(3)).await?;
+    if code != 200 {
+        return None;
+    }
+    let body = body?;
+    let pick = |k: &str| {
+        body.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let title = pick("title");
+    let thumb = pick("thumbnail_url");
+    (title.is_some() || thumb.is_some()).then_some((title, thumb))
 }
 
 /// YouTube 按会话做实验时的几种报错（DIAGNOSIS 第 1 节）：公开视频也可能这样，换一组客户端常常就好了。
@@ -473,7 +505,16 @@ async fn run_probe(
     let mut c = tools
         .command(Tool::YtDlp)
         .map_err(|e| errors::from_anyhow(&e, url))?;
-    c.arg("-J");
+    c.args([
+        "-J",
+        "--no-warnings",
+        "--socket-timeout",
+        "15",
+        "--retries",
+        "1",
+        "--extractor-retries",
+        "2",
+    ]);
     // B 站多 P：yt-dlp 把分 P 当播放列表，加了 --no-playlist 就只给第 1 P
     if !bilibili_parts(url) {
         c.arg("--no-playlist");
@@ -599,6 +640,23 @@ const PROBE_TTL: Duration = Duration::from_secs(600);
 
 type ProbeCache = std::sync::Mutex<HashMap<String, (std::time::Instant, Probed)>>;
 static PROBE_CACHE: std::sync::LazyLock<ProbeCache> = std::sync::LazyLock::new(Default::default);
+type InflightResult = std::result::Result<Probed, Failure>;
+type InflightMap = HashMap<String, tokio::sync::watch::Receiver<Option<InflightResult>>>;
+static INFLIGHT_PROBES: std::sync::LazyLock<std::sync::Mutex<InflightMap>> =
+    std::sync::LazyLock::new(Default::default);
+
+struct InflightGuard(Option<String>);
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if let Some(key) = self.0.take() {
+            INFLIGHT_PROBES
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&key);
+        }
+    }
+}
 
 /// 缓存的键；这次不该用缓存时 None
 fn probe_cache_key(tools: &Toolbox, r: &ProbeReq<'_>) -> Option<String> {
@@ -639,16 +697,64 @@ pub async fn probe_url(
     http: &reqwest::Client,
     r: &ProbeReq<'_>,
 ) -> std::result::Result<Probed, Failure> {
-    let key = probe_cache_key(tools, r);
-    if let Some(v) = key.as_deref().and_then(probe_cached) {
+    let Some(key) = probe_cache_key(tools, r) else {
+        return probe_url_uncached(tools, http, r).await;
+    };
+    if let Some(v) = probe_cached(&key) {
         tracing::info!("10 分钟内读过 {}，直接用上次读到的信息", r.url);
         return Ok(v);
     }
-    let v = probe_url_uncached(tools, http, r).await?;
-    if let Some(k) = key {
-        probe_remember(k, &v);
+
+    // Deduplicate concurrent unauthenticated probes (e.g. background paste prefetch followed by queue Phase::Probe).
+    enum Inflight {
+        Wait(tokio::sync::watch::Receiver<Option<std::result::Result<Probed, Failure>>>),
+        Lead(
+            tokio::sync::watch::Sender<Option<std::result::Result<Probed, Failure>>>,
+            InflightGuard,
+        ),
     }
-    Ok(v)
+    let inflight = {
+        let mut map = INFLIGHT_PROBES.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(rx) = map.get(&key) {
+            Inflight::Wait(rx.clone())
+        } else {
+            let (tx, rx) = tokio::sync::watch::channel(None);
+            map.insert(key.clone(), rx);
+            Inflight::Lead(tx, InflightGuard(Some(key.clone())))
+        }
+    };
+    match inflight {
+        Inflight::Wait(mut rx) => {
+            loop {
+                if let Some(res) = rx.borrow().clone() {
+                    if !matches!(&res, Err(f) if f.code == ErrorCode::Cancelled) {
+                        return res;
+                    }
+                    break;
+                }
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+            if let Some(v) = probe_cached(&key) {
+                return Ok(v);
+            }
+            let res = probe_url_uncached(tools, http, r).await;
+            if let Ok(ref v) = res {
+                probe_remember(key, v);
+            }
+            res
+        }
+        Inflight::Lead(tx, leader_guard) => {
+            let res = probe_url_uncached(tools, http, r).await;
+            if let Ok(ref v) = res {
+                probe_remember(key, v);
+            }
+            let _ = tx.send(Some(res.clone()));
+            drop(leader_guard);
+            res
+        }
+    }
 }
 
 async fn probe_url_uncached(
