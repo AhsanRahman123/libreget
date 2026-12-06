@@ -211,6 +211,7 @@ data class Asset(
   val dur: String = "",
   val size: String = "",
   val thumb: String? = null,
+  val mediaUri: String? = null,
   val tags: List<String> = emptyList(),
   /** 「今天 06:55」（列表上的） */
   val `when`: String = "",

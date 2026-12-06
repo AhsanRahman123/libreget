@@ -20,7 +20,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 pub const NAMI_PLATFORMS: &[&str] = &["instagram", "tiktok", "facebook", "x"];
@@ -1099,16 +1098,20 @@ async fn run_tool_stage(
     on_file: &Arc<dyn Fn(i64, Option<String>) + Send + Sync>,
 ) -> Result<DownloadResult> {
     let mut cmd = core.toolbox().command(tool)?;
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     let mut child = cmd
         .spawn()
         .with_context(|| format!("Failed to launch {}", tool.exe()))?;
+    let child_pid = child.id();
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
 
     let count = Arc::new(AtomicU32::new(0));
-    let imported_ids = Arc::new(AsyncMutex::new(Vec::new()));
+    let imported_ids = Arc::new(Mutex::new(Vec::new()));
     let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(24)));
 
     let core_out = core.clone();
@@ -1122,10 +1125,19 @@ async fn run_tool_stage(
     let ids_out = imported_ids.clone();
     let progress_out = on_progress.clone();
     let file_out = on_file.clone();
+    let cancel_out = cancel.clone();
 
     let out_task = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        loop {
+            let line = tokio::select! {
+                biased;
+                _ = cancel_out.cancelled() => break,
+                res = lines.next_line() => match res {
+                    Ok(Some(l)) => l,
+                    _ => break,
+                },
+            };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -1144,6 +1156,9 @@ async fn run_tool_stage(
                 });
 
             if let Some(raw_path) = extracted {
+                if cancel_out.is_cancelled() {
+                    break;
+                }
                 let resolved = resolve_downloaded_path(&dest_out, &raw_path);
                 if resolved.is_file() {
                     let cur = count_out.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1152,8 +1167,16 @@ async fn run_tool_stage(
                     )
                     .await
                     {
-                        ids_out.lock().await.push(asset_id);
-                        file_out(asset_id, thumb);
+                        ids_out
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push(asset_id);
+                        if !cancel_out.is_cancelled() {
+                            file_out(asset_id, thumb);
+                        }
+                    }
+                    if cancel_out.is_cancelled() {
+                        break;
                     }
                     let short = resolved
                         .file_name()
@@ -1181,10 +1204,19 @@ async fn run_tool_stage(
     let count_err = count.clone();
     let tail_err = stderr_tail.clone();
     let progress_err = on_progress.clone();
+    let cancel_err = cancel.clone();
 
     let err_task = tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        loop {
+            let line = tokio::select! {
+                biased;
+                _ = cancel_err.cancelled() => break,
+                res = lines.next_line() => match res {
+                    Ok(Some(l)) => l,
+                    _ => break,
+                },
+            };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -1197,7 +1229,10 @@ async fn run_tool_stage(
                 g.push_back(trimmed.to_string());
             }
             let lower = trimmed.to_ascii_lowercase();
-            if !lower.starts_with("[debug]") && !lower.contains("sleeping") {
+            if !lower.starts_with("[debug]")
+                && !lower.contains("sleeping")
+                && !cancel_err.is_cancelled()
+            {
                 let cur = count_err.load(Ordering::SeqCst);
                 progress_err(DownloadProgress {
                     download_id: id_err.clone(),
@@ -1214,12 +1249,15 @@ async fn run_tool_stage(
     });
 
     let status = tokio::select! {
-        st = child.wait() => st?,
+        biased;
         _ = cancel.cancelled() => {
+            if let Some(pid) = child_pid {
+                crate::tools::kill_tree(pid);
+            }
             let _ = child.kill().await;
-            let _ = out_task.await;
-            let _ = err_task.await;
-            let ids = imported_ids.lock().await.clone();
+            out_task.abort();
+            err_task.abort();
+            let ids = imported_ids.lock().unwrap_or_else(|p| p.into_inner()).clone();
             return Ok(DownloadResult {
                 success: false,
                 message: "Download cancelled".to_string(),
@@ -1228,12 +1266,16 @@ async fn run_tool_stage(
                 asset_ids: ids,
             });
         }
+        st = child.wait() => st?,
     };
 
     let _ = out_task.await;
     let _ = err_task.await;
     let total = count.load(Ordering::SeqCst);
-    let ids = imported_ids.lock().await.clone();
+    let ids = imported_ids
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
     let tail = stderr_tail
         .lock()
         .unwrap_or_else(|p| p.into_inner())

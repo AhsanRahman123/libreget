@@ -32,7 +32,7 @@ fun ScrollEdgeEffect(edge: ScrollEdge, height: Dp, color: Color, modifier: Modif
   val top = edge == ScrollEdge.Top
   if (tier == GlassTier.Full && backdrop != null) {
     // 两层的叠法：(模糊半径, 这一层清晰到哪儿（占高度的比例）, 叠多少底色)
-    for ((radius, reach, tint) in listOf(Triple(4.dp, 1f, 0.55f), Triple(14.dp, 0.6f, 0.45f))) {
+    for ((radius, reach, tint) in listOf(Triple(4.dp, 1f, 0.88f), Triple(14.dp, 0.6f, 0.70f))) {
       Box(
         modifier
           .fillMaxWidth()

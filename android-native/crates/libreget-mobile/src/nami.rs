@@ -14,7 +14,7 @@ pub trait NamiListener: Send + Sync {
 #[uniffi::export]
 impl MobileCore {
     pub fn nami_set_listener(&self, listener: Option<Arc<dyn NamiListener>>) {
-        *self.nami_listener.lock().unwrap() = listener;
+        *self.nami_listener.lock().unwrap_or_else(|p| p.into_inner()) = listener;
     }
 
     pub fn nami_profiles(&self, platform: Option<String>) -> Result<Vec<NamiProfile>, MobileError> {
@@ -74,7 +74,11 @@ impl MobileCore {
     ) -> Result<NamiDownloadResult, MobileError> {
         let core = self.core.clone();
         let store = self.login_store.clone();
-        let listener = self.nami_listener.lock().unwrap().clone();
+        let listener = self
+            .nami_listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let on_progress: Arc<dyn Fn(nami::DownloadProgress) + Send + Sync> = {
             let listener = listener.clone();
             Arc::new(move |p| {
@@ -122,7 +126,11 @@ impl MobileCore {
     ) -> Result<NamiPullAllSummary, MobileError> {
         let core = self.core.clone();
         let store = self.login_store.clone();
-        let listener = self.nami_listener.lock().unwrap().clone();
+        let listener = self
+            .nami_listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let on_progress: Arc<dyn Fn(nami::DownloadProgress) + Send + Sync> = {
             let listener = listener.clone();
             Arc::new(move |p| {

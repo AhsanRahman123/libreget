@@ -1,5 +1,7 @@
 package com.openselena.libreget.app.demo
 
+import androidx.annotation.StringRes
+import com.openselena.libreget.app.R
 import com.openselena.libreget.app.model.Asset
 import com.openselena.libreget.app.model.Computer
 import com.openselena.libreget.app.model.DownloadItem
@@ -174,11 +176,11 @@ object DemoData {
 
   // ---------------- 空页面「试试这些链接」（同桌面端 pages/Downloads.tsx 的 TRIES：Blender 开放电影） ----------------
 
-  data class Try(val label: String, val url: String, val sf: String?, val site: String?)
+  data class Try(val label: String, val url: String, val sf: String?, val site: String?, @StringRes val labelRes: Int? = null)
 
   val tries = listOf(
     Try("Big Buck Bunny", "https://www.youtube.com/watch?v=aqz-KE-bpKQ", null, "youtube"),
-    Try("Sintel 预告片", "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4", "film", null),
-    Try("M3U8 测试流", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", "list.and.film", null),
+    Try("Sintel trailer", "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4", "film", null, R.string.try_sintel),
+    Try("M3U8 test stream", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", "list.and.film", null, R.string.try_m3u8),
   )
 }

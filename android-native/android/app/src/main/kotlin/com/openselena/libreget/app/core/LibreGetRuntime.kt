@@ -6,6 +6,7 @@ import android.util.Log
 import com.openselena.libreget.app.BuildConfig
 import com.openselena.libreget.core.LibreGetTls
 import com.openselena.libreget.engine.LibreGetEngine
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -81,7 +82,11 @@ object LibreGetRuntime {
   var initError: String? = null
     private set
 
-  val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  val scope = CoroutineScope(
+    SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, t ->
+      Log.e(TAG, "LibreGetRuntime coroutine error", t)
+    },
+  )
 
   private val _jobs = MutableStateFlow<Map<ULong, MobileJob>>(emptyMap())
   /** 全部任务，按 id */
@@ -208,6 +213,7 @@ object LibreGetRuntime {
 
   private object NamiHandler : NamiListener {
     override fun onProgress(progress: NamiProgress) {
+      if (namiCancel?.isCancelled() == true) return
       _namiProgress.value = progress
       _namiStatus.value = progress.message
     }
@@ -500,6 +506,7 @@ object LibreGetRuntime {
         )
       }
       _namiBusy.value = false
+      _namiProgress.value = null
       namiCancel = null
       refreshNamiProfiles()
       _namiStatus.value = result.fold(
@@ -522,6 +529,7 @@ object LibreGetRuntime {
         c.namiPullAll(platform, earlyExitThreshold, token)
       }
       _namiBusy.value = false
+      _namiProgress.value = null
       namiCancel = null
       refreshNamiProfiles()
       _namiStatus.value = result.fold(
@@ -533,6 +541,7 @@ object LibreGetRuntime {
 
   fun cancelNami() {
     namiCancel?.cancel()
+    _namiProgress.value = null
     _namiStatus.value = "Cancelling..."
   }
 

@@ -3,6 +3,7 @@ package com.openselena.libreget.app.ui.parts
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,13 +36,19 @@ object Covers {
   }
   private val net = Semaphore(4)
 
-  fun cached(key: String): ImageBitmap? = mem.get(key)
+  fun cached(key: String, maxSide: Int = 720): ImageBitmap? = mem.get(cacheKey(key, maxSide))
 
-  suspend fun load(context: Context, key: String): ImageBitmap? = withContext(Dispatchers.IO) {
-    mem.get(key)?.let { return@withContext it }
-    val file = if (key.startsWith("http://") || key.startsWith("https://")) download(context, key) else File(key).takeIf { it.isFile }
-    val bmp = file?.let { decode(it) } ?: return@withContext null
-    bmp.asImageBitmap().also { mem.put(key, it) }
+  private fun cacheKey(key: String, maxSide: Int): String = if (maxSide == 720) key else "$key@$maxSide"
+
+  suspend fun load(context: Context, key: String, maxSide: Int = 720): ImageBitmap? = withContext(Dispatchers.IO) {
+    val ck = cacheKey(key, maxSide)
+    mem.get(ck)?.let { return@withContext it }
+    val bmp = when {
+      key.startsWith("content://") -> decodeUri(context, Uri.parse(key), maxSide)
+      key.startsWith("http://") || key.startsWith("https://") -> download(context, key)?.let { decode(it, maxSide) }
+      else -> File(key).takeIf { it.isFile }?.let { decode(it, maxSide) }
+    } ?: return@withContext null
+    bmp.asImageBitmap().also { mem.put(ck, it) }
   }
 
   private fun decode(f: File, maxSide: Int = 720): Bitmap? = runCatching {
@@ -50,6 +57,15 @@ object Covers {
     if (o.outWidth <= 0) return null
     val s = Integer.highestOneBit(max(1, max(o.outWidth, o.outHeight) / maxSide))
     BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s })
+  }.getOrNull()
+
+  private fun decodeUri(context: Context, uri: Uri, maxSide: Int): Bitmap? = runCatching {
+    val cr = context.contentResolver
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+    if (o.outWidth <= 0) return null
+    val s = Integer.highestOneBit(max(1, max(o.outWidth, o.outHeight) / maxSide))
+    cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s }) }
   }.getOrNull()
 
   private suspend fun download(context: Context, url: String): File? {
@@ -80,15 +96,15 @@ class CoverState(val image: ImageBitmap?, val fresh: Boolean)
 
 /** 读封面：thumb 是文件路径或网址；演示剧照（still:）和空的不读 */
 @Composable
-fun rememberCover(thumb: String?): CoverState {
+fun rememberCover(thumb: String?, maxSide: Int = 720): CoverState {
   val key = thumb?.takeIf { it.isNotEmpty() && !it.startsWith("still:") }
   val context = LocalContext.current
   // 内存里已经有的直接给（不淡入）
-  val initial = remember(key) { key?.let { Covers.cached(it) } }
-  var state by remember(key) { mutableStateOf(CoverState(initial, fresh = false)) }
-  LaunchedEffect(key) {
+  val initial = remember(key, maxSide) { key?.let { Covers.cached(it, maxSide) } }
+  var state by remember(key, maxSide) { mutableStateOf(CoverState(initial, fresh = false)) }
+  LaunchedEffect(key, maxSide) {
     if (key != null && state.image == null) {
-      val img = Covers.load(context, key)
+      val img = Covers.load(context, key, maxSide)
       if (img != null) state = CoverState(img, fresh = true)
     }
   }

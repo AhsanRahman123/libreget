@@ -36,7 +36,7 @@ impl MobilePluginHost {
     }
 
     pub(crate) fn set_listener(&self, listener: Option<Arc<dyn TelegramListener>>) {
-        *self.listener.lock().unwrap() = listener;
+        *self.listener.lock().unwrap_or_else(|p| p.into_inner()) = listener;
     }
 
     fn settings_file(&self, plugin_id: &str) -> PathBuf {
@@ -45,7 +45,11 @@ impl MobilePluginHost {
 
     fn schedule_download_import(&self, raw_path: String, title: String) {
         let core = self.core.clone();
-        let listener = self.listener.lock().unwrap().clone();
+        let listener = self
+            .listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let imported = self.imported_paths.clone();
         self.rt.spawn(async move {
             let path = PathBuf::from(&raw_path);
@@ -71,7 +75,7 @@ impl MobilePluginHost {
 
             for file in targets {
                 {
-                    let mut guard = imported.lock().unwrap();
+                    let mut guard = imported.lock().unwrap_or_else(|p| p.into_inner());
                     if !guard.insert(file.clone()) {
                         continue;
                     }
@@ -170,7 +174,12 @@ async fn import_telegram_file(
 
 impl PluginHost for MobilePluginHost {
     fn emit_event(&self, name: &str, payload: Value) -> anyhow::Result<()> {
-        if let Some(l) = self.listener.lock().unwrap().clone() {
+        if let Some(l) = self
+            .listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
             l.on_event(name.to_string(), payload.to_string());
         }
         if name == "generic-download-complete"
@@ -189,7 +198,12 @@ impl PluginHost for MobilePluginHost {
     }
 
     fn show_toast(&self, toast_type: &str, message: &str) -> anyhow::Result<()> {
-        if let Some(l) = self.listener.lock().unwrap().clone() {
+        if let Some(l) = self
+            .listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
             l.on_event(
                 "telegram-toast".to_string(),
                 json!({ "type": toast_type, "message": message }).to_string(),

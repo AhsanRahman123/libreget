@@ -1113,6 +1113,13 @@ impl Auth {
         Ok((a, Some(f)))
     }
 
+    pub fn cookie_file(&self) -> Result<Option<CookieFile>> {
+        if self.cookies.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(CookieFile::write(&self.dir, &self.cookies)?))
+    }
+
     /// 自己发 HTTP 请求的地方（M3U8 引擎、直链读取信息）用的 cookie 罐子
     pub fn jar(&self) -> Jar {
         Jar(Arc::new(JarInner {

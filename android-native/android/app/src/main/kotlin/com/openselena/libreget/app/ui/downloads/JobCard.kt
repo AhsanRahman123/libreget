@@ -107,7 +107,7 @@ fun JobCard(item: DownloadItem, macName: String?, onOpen: () -> Unit, modifier: 
       Spacer(Modifier.width(12.dp))
       Column(Modifier.weight(1f).padding(top = 1.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(
-          j.title,
+          if (j.untitled && view == JobView.Fail) j.src else j.title,
           style = if (j.untitled) LibreGetType.footnote.monospaced().weight(FontWeight.Medium) else LibreGetType.subheadline.weight(FontWeight.SemiBold),
           maxLines = 2,
         )

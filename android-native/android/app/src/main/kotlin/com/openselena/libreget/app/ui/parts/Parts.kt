@@ -130,10 +130,12 @@ fun Thumb(
   plat: String? = null,
   corner: Dp = Radius.sm,
   dim: Boolean = false,
+  contentScale: ContentScale = ContentScale.Crop,
+  maxSide: Int = 720,
   overlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
   val res = stillRes(thumb)
-  val cover = rememberCover(if (res == null) thumb else null)
+  val cover = rememberCover(if (res == null) thumb else null, maxSide = maxSide)
   val has = res != null || cover.image != null
   Box(modifier.clip(RoundedCornerShape(corner)).background(if (has) Palette.thumb else Palette.well)) {
     if (!has) {
@@ -150,9 +152,9 @@ fun Thumb(
       LaunchedEffect(cover.image) { if (alpha.value < 1f) alpha.animateTo(1f, tween(300, easing = Ease.OutQuint)) }
       val m = Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value }
       if (res != null) {
-        Image(painterResource(res), contentDescription = null, contentScale = ContentScale.Crop, colorFilter = if (dim) Grayscale else null, modifier = m)
+        Image(painterResource(res), contentDescription = null, contentScale = contentScale, colorFilter = if (dim) Grayscale else null, modifier = m)
       } else {
-        Image(cover.image!!, contentDescription = null, contentScale = ContentScale.Crop, colorFilter = if (dim) Grayscale else null, modifier = m)
+        Image(cover.image!!, contentDescription = null, contentScale = contentScale, colorFilter = if (dim) Grayscale else null, modifier = m)
       }
       if (dur.isNotEmpty()) DurationBadge(dur, Modifier.align(Alignment.BottomEnd).padding(5.dp))
     }

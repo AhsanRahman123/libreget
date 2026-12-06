@@ -1119,6 +1119,7 @@ impl Core {
             .and_then(|p| p.file_name())
             .map(|s| s.to_string_lossy().to_string());
         let mut hls_pick: Option<(String, Option<String>)> = None;
+        let mut gallery_dl_post = false;
         if job.meta.is_none()
             || (eng == Engine::Hls && job.phase == Phase::Pick)
             || (eng == Engine::Hls && job.vars.is_empty() && job.segs.is_empty())
@@ -1225,8 +1226,8 @@ impl Core {
                             res = ytdlp::probe_url(&ctx.tools, &ctx.http, &pr).await;
                         }
                     }
-                    match res? {
-                        ytdlp::Probed::List { title, entries, .. } => {
+                    match res {
+                        Ok(ytdlp::Probed::List { title, entries, .. }) => {
                             // 播放列表、多视频帖子：停下来等用户选（state=pause + phase=probe + choose）
                             let n = entries.len();
                             h.update(|j| {
@@ -1246,12 +1247,12 @@ impl Core {
                             });
                             return Ok(());
                         }
-                        ytdlp::Probed::Video {
+                        Ok(ytdlp::Probed::Video {
                             info,
                             mut raw,
                             playlist,
                             extra,
-                        } => {
+                        }) => {
                             // 下载时用 --load-info-json，不再重新解析网页。存盘前去掉我们带进去的登录 cookie（下载时会重新带上）
                             ytdlp::strip_auth_cookies(&mut raw, &ctx.auth);
                             ytdlp::prepare_info(&mut raw);
@@ -1290,6 +1291,25 @@ impl Core {
                                 j.meta = Some(info);
                             });
                         }
+                        Err(ref f)
+                            if d.plat == Some("instagram")
+                                && !req.audio_only
+                                && ctx.tools.has(crate::tools::Tool::GalleryDl)
+                                && matches!(
+                                    f.code,
+                                    crate::errors::ErrorCode::NoMedia
+                                        | crate::errors::ErrorCode::Unsupported
+                                ) =>
+                        {
+                            gallery_dl_post = true;
+                            kind_hint = "image";
+                            h.update(|j| {
+                                j.log(
+                                    "No video stream found; using gallery-dl for Instagram media",
+                                );
+                            });
+                        }
+                        Err(e) => return Err(e.into()),
                     }
                 }
                 Engine::Aria2 => {
@@ -1504,6 +1524,10 @@ impl Core {
         // 录直播要马上记下开始录了
         self.persist_queue();
         let out = match eng {
+            Engine::YtDlp if gallery_dl_post => {
+                self.download_instagram_gallery(&ctx, &h, &job.url, &out_dir)
+                    .await?
+            }
             Engine::YtDlp => {
                 let mut ij = info_json
                     .exists()
@@ -1591,6 +1615,19 @@ impl Core {
                         ytdlp::download(&ctx, &job.url, Some(&info_json), &out_dir, no_watermark)
                             .await?
                     }
+                    Err(e)
+                        if d.plat == Some("instagram")
+                            && !req.audio_only
+                            && ctx.tools.has(crate::tools::Tool::GalleryDl)
+                            && matches!(
+                                crate::errors::from_anyhow(&e, &job.url).code,
+                                crate::errors::ErrorCode::NoMedia
+                                    | crate::errors::ErrorCode::Unsupported
+                            ) =>
+                    {
+                        self.download_instagram_gallery(&ctx, &h, &job.url, &out_dir)
+                            .await?
+                    }
                     r => r?,
                 }
             }
@@ -1673,6 +1710,153 @@ impl Core {
 
         self.finish_done(&h, &path, asset_id, media.as_ref());
         Ok(())
+    }
+
+    /// Download single/carousel Instagram photo posts via bundled `gallery-dl` when `yt-dlp` has no video stream.
+    async fn download_instagram_gallery(
+        &self,
+        ctx: &Ctx,
+        h: &JobHandle,
+        url: &str,
+        out_dir: &Path,
+    ) -> Result<crate::engine::Output> {
+        let tmp_dir = out_dir.join(format!(".libreget-gdl-{}", now_ms()));
+        tokio::fs::create_dir_all(&tmp_dir).await?;
+        let cookie_file = ctx.auth.cookie_file()?;
+        let ua = ctx
+            .auth
+            .user_agent
+            .as_deref()
+            .unwrap_or(crate::nami::DEFAULT_UA);
+
+        let mut args = vec![
+            "-D".to_string(),
+            tmp_dir.to_string_lossy().to_string(),
+            "--no-part".to_string(),
+            "-o".to_string(),
+            format!("user-agent={ua}"),
+            "--Print".to_string(),
+            "after:FILE_OK:{_path}".to_string(),
+        ];
+        if let Some(cf) = &cookie_file {
+            args.push("--cookies".to_string());
+            args.push(cf.path().to_string_lossy().to_string());
+        }
+        args.push("--".to_string());
+        args.push(url.to_string());
+
+        let mut cmd = ctx.tools.command(crate::tools::Tool::GalleryDl)?;
+        cmd.args(&args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let output = cmd.output().await?;
+        drop(cookie_file);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut downloaded = Vec::new();
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if let Some(pos) = trimmed.find("FILE_OK:") {
+                let raw = trimmed[pos + "FILE_OK:".len()..].trim();
+                let cand = PathBuf::from(raw);
+                let src = if cand.is_file() {
+                    cand
+                } else {
+                    let joined = tmp_dir.join(&cand);
+                    if joined.is_file() {
+                        joined
+                    } else if let Some(name) = cand.file_name() {
+                        tmp_dir.join(name)
+                    } else {
+                        joined
+                    }
+                };
+                if src.is_file() && !downloaded.contains(&src) {
+                    downloaded.push(src);
+                }
+            }
+        }
+
+        let mut moved = Vec::new();
+        for src in downloaded {
+            let fname = src
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("instagram_photo.jpg");
+            let dest = crate::util::unique_path(out_dir.join(fname));
+            if tokio::fs::rename(&src, &dest).await.is_err() {
+                tokio::fs::copy(&src, &dest).await?;
+                let _ = tokio::fs::remove_file(&src).await;
+            }
+            moved.push(dest);
+        }
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+
+        let mut iter = moved.into_iter();
+        let Some(first) = iter.next() else {
+            let err_msg = stderr.trim();
+            if !err_msg.is_empty() {
+                let mapped = crate::errors::from_anyhow(&anyhow!("{err_msg}"), url);
+                if matches!(
+                    mapped.code,
+                    crate::errors::ErrorCode::NeedLogin
+                        | crate::errors::ErrorCode::NeedVerify
+                        | crate::errors::ErrorCode::RateLimited
+                        | crate::errors::ErrorCode::Unavailable
+                ) {
+                    return Err(mapped.into());
+                }
+            }
+            return Err(crate::errors::image_post(format!(
+                "gallery-dl extracted no media ({url}): {err_msg}"
+            ))
+            .into());
+        };
+
+        let first_ext = first
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_uppercase())
+            .unwrap_or_default();
+        let first_stem = first
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        h.update(|j| {
+            if j.untitled {
+                j.title = first_stem.clone();
+                j.untitled = false;
+            }
+            if !first_ext.is_empty() {
+                j.fmt = first_ext.clone();
+            }
+            j.path = Some(first.clone());
+        });
+
+        let snap = h.snapshot();
+        for extra in iter {
+            let media = crate::ffmpeg::probe(&ctx.tools, &extra).await.ok();
+            if let Ok(asset_id) = self.ingest_probed(&snap, &extra, media).await {
+                let item_title = extra
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                self.emit(Event::Finished {
+                    id: h.id,
+                    title: item_title,
+                    path: extra,
+                    asset_id: Some(asset_id),
+                });
+            }
+        }
+
+        Ok(crate::engine::Output {
+            path: first,
+            format_done: true,
+        })
     }
 
     /// 这个任务不再只下一段（其实是整个视频、截不了）：去掉时间段，入库时就不当成片段、标题不带时间段；

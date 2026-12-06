@@ -123,8 +123,8 @@ fun longWhen(ms: Long): String =
 fun MobileAsset.toAsset(remote: Boolean = false): Asset {
   val place = if (remote) null else MediaSaver.placeOf(id)
   val location = when (place) {
-    // Movies/LibreGet、Pictures/LibreGet 在相册里是同一个「LibreGet」相册
-    MediaSaver.Place.Movies, MediaSaver.Place.Pictures -> Str.get(R.string.dir_photos)
+    MediaSaver.Place.Movies -> Str.get(R.string.dir_movies)
+    MediaSaver.Place.Pictures -> Str.get(R.string.dir_photos)
     MediaSaver.Place.Music -> Str.get(R.string.dir_music)
     null -> ""
   }
@@ -142,6 +142,7 @@ fun MobileAsset.toAsset(remote: Boolean = false): Asset {
     dur = clock(duration),
     size = mb(bytes.toDouble() / MB),
     thumb = (if (remote) null else MediaSaver.thumbFor(id)) ?: thumb,
+    mediaUri = if (remote) null else MediaSaver.mediaSourceFor(this),
     tags = tags,
     `when` = shortWhen(createdAt),
     downloadedAt = longWhen(createdAt),

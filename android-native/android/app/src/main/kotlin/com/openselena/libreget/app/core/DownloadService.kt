@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import com.openselena.libreget.app.MainActivity
 import com.openselena.libreget.app.R
 import com.openselena.libreget.app.model.speed
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,7 +40,11 @@ import uniffi.libreget_mobile.MobileJobState
    额度用完时再开前台服务会被系统拒绝，也是同一句话。打开 App（回到前台）额度就恢复，[MainActivity] 回到前台时再开一次。
  */
 class DownloadService : Service() {
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+  private val scope = CoroutineScope(
+    SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, t ->
+      Log.e(TAG, "DownloadService coroutine error", t)
+    },
+  )
   private var watcher: Job? = null
   private var foreground = false
 

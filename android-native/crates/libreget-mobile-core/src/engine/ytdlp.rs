@@ -1609,7 +1609,7 @@ fn interpret(
         return single(e, url, record_live).map(Interp::Done);
     }
     if entries.is_empty() {
-        if errors::is_image_post(url) {
+        if errors::is_image_post(url) || errors::site_name(url) == Some("Instagram") {
             return Err(errors::image_post(format!(
                 "playlist has no entries ({url})"
             )));

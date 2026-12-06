@@ -31,3 +31,4 @@ strip = "symbols"
 
 [patch.crates-io]
 grammers-session = { path = "crates/grammers-session" }
+grammers-mtsender = { path = "crates/grammers-mtsender" }

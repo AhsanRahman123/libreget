@@ -51,10 +51,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.openselena.libreget.app.R
 import com.openselena.libreget.app.core.LibreGetRuntime
+import com.openselena.libreget.app.ui.parts.Str
 import com.openselena.libreget.app.ui.parts.dotJoin
 import com.openselena.libreget.app.ui.parts.str
 import com.openselena.libreget.glass.R as GlassR
@@ -88,6 +91,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import uniffi.libreget_mobile.MobileException
 
 private data class TgChat(
   val id: Long,
@@ -163,7 +167,7 @@ fun TelegramScreen(
       val res = LibreGetRuntime.telegramCall("telegram_list_chats")
       chatsLoading = false
       res.onSuccess { chats = parseChats(it) }
-      res.onFailure { authError = it.message }
+      res.onFailure { authError = formatTelegramError(it) }
     }
   }
 
@@ -197,7 +201,7 @@ fun TelegramScreen(
       }
       mediaLoading = false
       res.onSuccess { mediaItems = parseMediaItems(it) }
-      res.onFailure { authError = it.message }
+      res.onFailure { authError = formatTelegramError(it) }
     }
   }
 
@@ -220,7 +224,7 @@ fun TelegramScreen(
         .onSuccess { raw ->
           qrSvg = runCatching { JSONObject(raw).optString("svg") }.getOrNull()?.takeIf { it.isNotBlank() }
         }
-        .onFailure { authError = it.message }
+        .onFailure { authError = formatTelegramError(it) }
     }
     while (authenticatedPhone == null && !awaiting2fa && authMethod == 1) {
       delay(2000)
@@ -347,7 +351,7 @@ fun TelegramScreen(
                         awaiting2fa = false
                         passwordInput = ""
                         loadChats()
-                      }.onFailure { authError = it.message }
+                      }.onFailure { authError = formatTelegramError(it) }
                     }
                   },
                   modifier = Modifier.fillMaxWidth(),
@@ -371,7 +375,7 @@ fun TelegramScreen(
                         JSONObject().put("phone", phoneInput.trim()),
                       )
                       authBusy = false
-                      res.onSuccess { awaitingCode = true }.onFailure { authError = it.message }
+                      res.onSuccess { awaitingCode = true }.onFailure { authError = formatTelegramError(it) }
                     }
                   },
                   modifier = Modifier.fillMaxWidth(),
@@ -400,12 +404,12 @@ fun TelegramScreen(
                         awaitingCode = false
                         loadChats()
                       }.onFailure { err ->
-                        val msg = err.message.orEmpty()
-                        if (msg.startsWith("password_required:")) {
-                          passwordHint = msg.removePrefix("password_required:").ifBlank { null }
+                        val raw = telegramErrorRaw(err)
+                        if (raw.startsWith("password_required:")) {
+                          passwordHint = raw.removePrefix("password_required:").ifBlank { null }
                           awaiting2fa = true
                         } else {
-                          authError = msg
+                          authError = formatTelegramError(err)
                         }
                       }
                     }
@@ -431,6 +435,7 @@ fun TelegramScreen(
                       qrSvg = null
                       LibreGetRuntime.telegramCall("telegram_qr_start")
                         .onSuccess { raw -> qrSvg = JSONObject(raw).optString("svg") }
+                        .onFailure { authError = formatTelegramError(it) }
                     }
                   },
                   modifier = Modifier.fillMaxWidth(),
@@ -461,7 +466,7 @@ fun TelegramScreen(
                           ).onSuccess {
                             authenticatedPhone = acc.phoneRedacted ?: acc.label
                             loadChats()
-                          }.onFailure { authError = it.message }
+                          }.onFailure { authError = formatTelegramError(it) }
                         }
                       },
                     )
@@ -647,7 +652,7 @@ fun TelegramScreen(
                         .put("chat_type", activeChat.chatType)
                         .put("chat_title", activeChat.title)
                         .put("items", itemsArr),
-                    )
+                    ).onFailure { authError = formatTelegramError(it) }
                   }
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -725,7 +730,7 @@ fun TelegramScreen(
                           .put("chat_title", activeChat.title)
                           .put("message_id", item.messageId)
                           .put("file_name", item.fileName),
-                      )
+                      ).onFailure { authError = formatTelegramError(it) }
                     }
                   },
                 )
@@ -825,6 +830,7 @@ private fun InlineTextField(
       singleLine = true,
       textStyle = LibreGetType.body.copy(color = Palette.ink),
       cursorBrush = SolidColor(Palette.accent),
+      visualTransformation = if (keyboardType == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
       keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done),
       modifier = Modifier.weight(1f).padding(vertical = 10.dp).semantics { contentDescription = placeholder },
       decorationBox = { inner ->
@@ -959,6 +965,23 @@ private fun parseAccounts(raw: String): List<TgAccount> {
         ),
       )
     }
+  }
+}
+
+private fun telegramErrorRaw(t: Throwable): String = when (t) {
+  is MobileException.Failed -> t.detail.raw.ifBlank { t.detail.message }
+  else -> t.message.orEmpty()
+}
+
+private fun formatTelegramError(t: Throwable): String {
+  val raw = telegramErrorRaw(t)
+  return when {
+    raw == "invalid_code" -> Str.get(R.string.tg_err_invalid_code)
+    raw == "invalid_password" -> Str.get(R.string.tg_err_invalid_password)
+    raw == "no_session" -> Str.get(R.string.tg_err_no_session)
+    raw.startsWith("password_required:") -> raw.removePrefix("password_required:").ifBlank { Str.get(R.string.tg_2fa_title) }
+    raw.isNotBlank() -> raw
+    else -> Str.get(R.string.tg_err_generic)
   }
 }
 

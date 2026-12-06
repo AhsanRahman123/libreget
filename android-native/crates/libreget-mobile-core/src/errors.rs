@@ -1547,7 +1547,15 @@ fn classify_detail(text: &str, url: &str) -> Detail {
                 "没有视频",
             ],
         ))
-        || (site_name(url) == Some("小红书") && e.contains("no video formats found"))
+        || (matches!(site_name(url), Some("小红书") | Some("Instagram"))
+            && has(
+                &e,
+                &[
+                    "no video formats found",
+                    "no video could be found",
+                    "playlist has no entries",
+                ],
+            ))
     {
         return image_post_detail();
     }

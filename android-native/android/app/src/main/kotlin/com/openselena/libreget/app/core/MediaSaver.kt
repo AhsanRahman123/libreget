@@ -51,6 +51,12 @@ object MediaSaver {
 
   fun thumbFor(id: Long): String? = File(thumbs, "$id.jpg").takeIf { it.isFile }?.path
 
+  fun mediaSourceFor(a: MobileAsset): String? {
+    prefs.getString("uri:${a.id}", null)?.let { return it }
+    prefs.getString("file:${a.id}", null)?.takeIf { File(it).isFile }?.let { return it }
+    return a.path.takeIf { it.isNotBlank() && File(it).isFile }
+  }
+
   fun placeOf(id: Long): Place? = prefs.getString("place:$id", null)?.let { runCatching { Place.valueOf(it) }.getOrNull() }
 
   /** 打开、分享用的地址（MediaStore 的 content://，或 FileProvider 给的） */

@@ -2,6 +2,7 @@
 
 package com.openselena.libreget.app.ui.library
 
+import com.openselena.libreget.app.BuildConfig
 import com.openselena.libreget.app.R
 import com.openselena.libreget.app.ui.LocalAssetActions
 import com.openselena.libreget.app.ui.parts.rememberCover
@@ -111,8 +112,10 @@ fun AssetDetailScreen(asset: Asset, remote: Boolean, saving: Float?, macName: St
       // 导航栏那一段（状态栏 + 按钮行）和下面的封面连在一起，中间不留缝
       Column {
         val top = padding.calculateTopPadding()
-        if (asset.kind == "audio") Spacer(Modifier.height(top)) else CoverExtension(asset.thumb, top)
-        Preview(asset, onPlay = { act.open(asset) })
+        val previewSrc = if (asset.kind == "image") asset.mediaUri ?: asset.thumb else asset.thumb
+        val ratio = previewRatio(asset)
+        if (asset.kind == "audio") Spacer(Modifier.height(top)) else CoverExtension(previewSrc, top, ratio, maxSide = if (asset.kind == "image") 1440 else 720)
+        Preview(asset, previewSrc, ratio, onPlay = { act.open(asset) })
       }
       Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(asset.title, style = LibreGetType.title3)
@@ -125,14 +128,23 @@ fun AssetDetailScreen(asset: Asset, remote: Boolean, saving: Float?, macName: St
   }
 }
 
+private fun previewRatio(asset: Asset): Float {
+  val w = asset.width
+  val h = asset.height
+  if (w != null && h != null && w > 0 && h > 0) {
+    return (w.toFloat() / h.toFloat()).coerceIn(0.65f, 16f / 9f)
+  }
+  return 16f / 9f
+}
+
 /**
  封面往上的延伸（iOS `backgroundExtensionEffect()`）：把封面上下翻过来、底边对着封面的顶边，再模糊，铺满导航栏和状态栏那一段。
  这样接缝两边是同一排像素，往上越来越糊。安卓 12 以下没有模糊，只铺翻过来的图再盖一层淡淡的底色。
  */
 @Composable
-private fun CoverExtension(thumb: String?, height: Dp) {
+private fun CoverExtension(thumb: String?, height: Dp, ratio: Float, maxSide: Int = 720) {
   val res = stillRes(thumb)
-  val cover = rememberCover(if (res == null) thumb else null).image
+  val cover = rememberCover(if (res == null) thumb else null, maxSide = maxSide)
   Box(
     Modifier
       .fillMaxWidth()
@@ -149,12 +161,12 @@ private fun CoverExtension(thumb: String?, height: Dp) {
       Image(
         painter,
         contentDescription = null,
-        contentScale = ContentScale.Crop,
+        contentScale = ContentScale.Fit,
         modifier = Modifier
           .align(Alignment.BottomCenter)
           .fillMaxWidth()
           .wrapContentHeight(align = Alignment.Bottom, unbounded = true)
-          .aspectRatio(16f / 9f)
+          .aspectRatio(ratio)
           .graphicsLayer { scaleY = -1f },
       )
     }
@@ -162,38 +174,51 @@ private fun CoverExtension(thumb: String?, height: Dp) {
   }
 }
 
-/** 预览：铺满宽的 16:9 封面（不圆角、不投影，贴着上面的延伸）+ 正中半透明深色圆里一个白色三角 + 时长角标 */
+/** 预览：按比例自适应铺宽封面（不圆角、不投影，贴着上面的延伸）；仅视频显示播放三角 */
 @Composable
-private fun Preview(asset: Asset, onPlay: () -> Unit) {
+private fun Preview(asset: Asset, thumb: String?, ratio: Float, onPlay: () -> Unit) {
   val playLabel = str(R.string.asset_play)
-  val m = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+  val m = Modifier.fillMaxWidth().aspectRatio(ratio)
   if (asset.kind == "audio") {
     WaveformCover(m.clickable(role = Role.Button, onClick = onPlay).semantics { contentDescription = playLabel }, dur = asset.dur, corner = 0.dp)
     return
   }
-  Thumb(asset.thumb, m, dur = asset.dur, plat = asset.plat, corner = 0.dp) {
-    Box(
-      Modifier
-        .align(Alignment.Center)
-        .size(56.dp)
-        .clip(CircleShape)
-        .background(Color.Black.copy(alpha = 0.32f))
-        .clickable(role = Role.Button, onClick = onPlay)
-        .semantics { contentDescription = playLabel },
-      contentAlignment = Alignment.Center,
-    ) {
-      Icon(Sym.playFill, size = 24.dp, tint = Color.White, modifier = Modifier.padding(start = 3.dp))
+  val isVideo = asset.kind == "video"
+  Thumb(
+    thumb,
+    m.clickable(role = Role.Button, onClick = onPlay).semantics { contentDescription = asset.title },
+    dur = asset.dur,
+    plat = asset.plat,
+    corner = 0.dp,
+    contentScale = ContentScale.Fit,
+    maxSide = if (asset.kind == "image") 1440 else 720,
+  ) {
+    if (isVideo) {
+      Box(
+        Modifier
+          .align(Alignment.Center)
+          .size(56.dp)
+          .clip(CircleShape)
+          .background(Color.Black.copy(alpha = 0.32f))
+          .clickable(role = Role.Button, onClick = onPlay)
+          .semantics { contentDescription = playLabel },
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(Sym.playFill, size = 24.dp, tint = Color.White, modifier = Modifier.padding(start = 3.dp))
+      }
     }
   }
 }
 
-/** 手机上的素材：一排四个方块（白卡、图标在上、字在下；字长时自己换行，四块一样高） */
+/** 手机上的素材：一排操作方块（白卡、图标在上、字在下；字长时自己换行，各块一样高） */
 @Composable
 private fun LocalActions(asset: Asset, modifier: Modifier = Modifier) {
   val act = LocalAssetActions.current
   Row(modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     ActionTile(str(R.string.ctx_share), Sym.squareAndArrowUp) { act.share(asset) }
-    ActionTile(str(R.string.ctx_send_mac), Sym.squareAndArrowDown) { act.transfer(asset, false) }
+    if (BuildConfig.ENABLE_REMOTE_PAIRING) {
+      ActionTile(str(R.string.ctx_send_mac), Sym.squareAndArrowDown) { act.transfer(asset, false) }
+    }
     ActionTile(str(R.string.ctx_show_files), Sym.folder) { act.showFiles(asset) }
     ActionTile(str(R.string.ctx_delete), Sym.trash, danger = true) { act.delete(asset) }
   }
@@ -286,7 +311,7 @@ private fun Info(a: Asset) {
 }
 
 @Composable
-private fun InfoRow(label: String, value: String, link: Boolean, labelWidth: Dp = 64.dp) {
+private fun InfoRow(label: String, value: String, link: Boolean, labelWidth: Dp = 104.dp) {
   Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
     Text(label, style = LibreGetType.subheadline, color = Palette.ink3, modifier = Modifier.width(labelWidth))
     Text(

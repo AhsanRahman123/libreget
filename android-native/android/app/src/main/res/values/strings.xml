@@ -28,9 +28,10 @@
   <string name="bar_idle">Paste a link to download</string>
   <string name="bar_paste">Paste</string>
   <string name="bar_new">New download</string>
-  <string name="empty_title">Paste a link to start downloading</string>
-  <string name="empty_sub">Works with YouTube, Bilibili, X, TikTok and thousands more sites, plus M3U8 and direct links</string>
+  <string name="empty_title">Grab a link, get the file</string>
   <string name="empty_tries">Try these links</string>
+  <string name="try_sintel">Sintel trailer</string>
+  <string name="try_m3u8">M3U8 test stream</string>
   <string name="job_reading">Getting video info…</string>
   <string name="job_reading_a11y">Getting video info</string>
   <string name="job_auto_pick">Using %2$s in %1$d s</string>
@@ -315,7 +316,7 @@
   <string name="accounts_import_err">Could not parse valid cookies from input</string>
   <string name="accounts_view_cookies">Inspect JSON cookies</string>
   <string name="accounts_sign_out">Sign out &amp; remove cookies</string>
-  <string name="nami_title">Nami Creators</string>
+  <string name="nami_title">Nami</string>
   <string name="nami_platform_header">Creator platforms</string>
   <string name="nami_platform_footer">Uses bundled gallery-dl, yt-dlp, and site cookies from Accounts &amp; Cookies</string>
   <string name="nami_filter_all">All</string>
@@ -368,4 +369,8 @@
   <string name="tg_filter_photo">Photo</string>
   <string name="tg_filter_audio">Audio</string>
   <string name="tg_filter_doc">Files</string>
+  <string name="tg_err_invalid_code">Invalid login code. Please check and try again.</string>
+  <string name="tg_err_invalid_password">Incorrect two-step verification password.</string>
+  <string name="tg_err_no_session">Session expired. Request a new login code.</string>
+  <string name="tg_err_generic">Telegram request failed</string>
 </resources>

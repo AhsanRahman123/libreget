@@ -1,6 +1,7 @@
 package com.openselena.libreget.app.ui.library
 
 import androidx.annotation.StringRes
+import com.openselena.libreget.app.BuildConfig
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.RowScope
@@ -237,7 +238,7 @@ private fun assetMenu(a: Asset, remote: Boolean): List<MenuSection> {
   val first = buildList {
     add(MenuAction(str(R.string.ctx_share), Sym.squareAndArrowUp) { act.share(a) })
     if (remote) add(MenuAction(str(R.string.ctx_save_phone), Sym.squareAndArrowDown) { act.transfer(a, true) })
-    else add(MenuAction(str(R.string.ctx_send_mac), Sym.laptopcomputer) { act.transfer(a, false) })
+    else if (BuildConfig.ENABLE_REMOTE_PAIRING) add(MenuAction(str(R.string.ctx_send_mac), Sym.laptopcomputer) { act.transfer(a, false) })
     if (!remote) add(MenuAction(str(R.string.ctx_show_files), Sym.folder) { act.showFiles(a) })
   }
   return listOf(MenuSection(first), MenuSection(listOf(MenuAction(str(R.string.ctx_delete), Sym.trash, destructive = true) { act.delete(a) })))

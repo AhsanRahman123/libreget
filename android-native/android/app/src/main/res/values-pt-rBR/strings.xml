@@ -27,9 +27,10 @@
   <string name="bar_idle">Cole um link para baixar</string>
   <string name="bar_paste">Colar</string>
   <string name="bar_new">Novo download</string>
-  <string name="empty_title">Cole um link para começar a baixar</string>
-  <string name="empty_sub">Funciona com YouTube, Bilibili, X, TikTok e milhares de outros sites, além de M3U8 e links diretos</string>
+  <string name="empty_title">Cole um link, pegue o arquivo</string>
   <string name="empty_tries">Experimente estes links</string>
+  <string name="try_sintel">Trailer Sintel</string>
+  <string name="try_m3u8">Fluxo de teste M3U8</string>
   <string name="job_reading">Lendo informações do vídeo…</string>
   <string name="job_reading_a11y">Lendo informações do vídeo</string>
   <string name="job_auto_pick">Usando %2$s em %1$d s</string>
@@ -314,7 +315,7 @@
   <string name="accounts_import_err">Não foi possível ler cookies válidos</string>
   <string name="accounts_view_cookies">Ver cookies JSON</string>
   <string name="accounts_sign_out">Sair e remover cookies</string>
-  <string name="nami_title">Criadores Nami</string>
+  <string name="nami_title">Nami</string>
   <string name="nami_platform_header">Plataformas</string>
   <string name="nami_platform_footer">Usa gallery-dl, yt-dlp e cookies salvos em Contas e Cookies</string>
   <string name="nami_filter_all">Todos</string>
@@ -367,4 +368,8 @@
   <string name="tg_filter_photo">Foto</string>
   <string name="tg_filter_audio">Áudio</string>
   <string name="tg_filter_doc">Arquivos</string>
+  <string name="tg_err_invalid_code">Código inválido. Verifique e tente novamente.</string>
+  <string name="tg_err_invalid_password">Senha da verificação em duas etapas incorreta.</string>
+  <string name="tg_err_no_session">Sessão expirada. Solicite um novo código.</string>
+  <string name="tg_err_generic">Falha na solicitação do Telegram</string>
 </resources>

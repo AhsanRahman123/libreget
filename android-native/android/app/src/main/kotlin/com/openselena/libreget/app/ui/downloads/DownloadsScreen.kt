@@ -197,8 +197,6 @@ private fun EmptyDownloads(macs: List<Computer>, padding: PaddingValues, onConne
       LibreGetLogo(size = 56.dp)
       Spacer(Modifier.height(20.dp))
       Text(str(R.string.empty_title), style = LibreGetType.title2, textAlign = TextAlign.Center)
-      Spacer(Modifier.height(6.dp))
-      Text(str(R.string.empty_sub), style = LibreGetType.subheadline, color = Palette.ink3, textAlign = TextAlign.Center)
       Spacer(Modifier.height(24.dp))
       ComposerCard(macs = macs, inSheet = false, onConnect = onConnect, onSubmit = onSubmit)
       Spacer(Modifier.height(16.dp))
@@ -228,6 +226,6 @@ private fun TryChip(t: DemoData.Try, onClick: () -> Unit) {
     horizontalArrangement = Arrangement.spacedBy(6.dp),
   ) {
     if (t.site != null) SiteMark(t.site, size = 14.dp) else if (t.sf != null) Icon(t.sf, size = 15.dp, tint = Palette.ink2)
-    Text(t.label, style = LibreGetType.footnote.weight(FontWeight.Medium), color = Palette.ink, maxLines = 1)
+    Text(t.labelRes?.let { str(it) } ?: t.label, style = LibreGetType.footnote.weight(FontWeight.Medium), color = Palette.ink, maxLines = 1)
   }
 }

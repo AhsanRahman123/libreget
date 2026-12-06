@@ -458,7 +458,12 @@ impl MobileCore {
                 }
             }
         });
-        if let Some(old) = self.listener.lock().unwrap().replace(task) {
+        if let Some(old) = self
+            .listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(task)
+        {
             old.abort();
         }
     }
@@ -738,7 +743,12 @@ impl Drop for MobileCore {
     fn drop(&mut self) {
         use libreget_plugin_sdk::LibregetPlugin;
         self.telegram.shutdown();
-        if let Some(t) = self.listener.lock().unwrap().take() {
+        if let Some(t) = self
+            .listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
             t.abort();
         }
     }
