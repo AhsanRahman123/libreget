@@ -412,4 +412,6 @@
   <string name="update_allow_installs">Allow App Installs</string>
   <string name="update_retry">Retry Download</string>
   <string name="update_download_btn">Download &amp; Update</string>
+  <string name="announcement_sheet_title">Announcement</string>
+  <string name="announcement_dismiss">Dismiss</string>
 </resources>

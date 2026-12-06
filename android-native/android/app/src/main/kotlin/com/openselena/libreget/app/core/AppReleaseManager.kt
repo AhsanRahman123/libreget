@@ -28,6 +28,10 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 
 data class ReleaseEntry(
   val tag: String,
@@ -43,6 +47,21 @@ data class AndroidUpdateInfo(
   val url: String,
   val sha256: String,
   val abi: String,
+)
+
+data class AnnouncementCta(
+  val label: String,
+  val url: String,
+)
+
+data class AnnouncementInfo(
+  val id: String,
+  val title: String,
+  val body: String,
+  val badge: String?,
+  val thumbnailPath: String?,
+  val highlights: List<String>,
+  val cta: AnnouncementCta?,
 )
 
 sealed interface ChangelogState {
@@ -67,9 +86,11 @@ object AppReleaseManager {
   private const val TAG = "LibreGetUpdates"
   private const val RELEASES_API = "https://api.github.com/repos/OpenSelena/libreget/releases"
   private const val ANDROID_MANIFEST_URL = "https://github.com/OpenSelena/libreget/releases/latest/download/android-latest.json"
+  private const val ANNOUNCEMENTS_URL = "https://raw.githubusercontent.com/OpenSelena/libreget/main/assets/announcements.json"
   private const val PREFS = "updates"
   private const val KEY_CHANGELOG = "changelog_cache"
   private const val KEY_LAST_CHECK = "last_update_check_ms"
+  private const val KEY_SEEN_ANNOUNCEMENTS = "seen_announcements"
   private const val CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
 
   private val scope = CoroutineScope(
@@ -87,8 +108,12 @@ object AppReleaseManager {
   private val _promptVisible = MutableStateFlow(false)
   val promptVisible: StateFlow<Boolean> = _promptVisible.asStateFlow()
 
+  private val _announcement = MutableStateFlow<AnnouncementInfo?>(null)
+  val announcement: StateFlow<AnnouncementInfo?> = _announcement.asStateFlow()
+
   private var changelogJob: Job? = null
   private var updateJob: Job? = null
+  private var announcementJob: Job? = null
 
   fun showPrompt() {
     _promptVisible.value = true
@@ -96,6 +121,39 @@ object AppReleaseManager {
 
   fun dismissPrompt() {
     _promptVisible.value = false
+  }
+
+  fun checkAnnouncement(context: Context) {
+    val ctx = context.applicationContext
+    if (announcementJob?.isActive == true || _announcement.value != null) return
+    announcementJob = scope.launch(Dispatchers.IO) {
+      try {
+        val raw = httpGetString(ANNOUNCEMENTS_URL, accept = "application/json", timeoutMs = 5_000) ?: return@launch
+        val json = JSONObject(raw)
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val seen = prefs.getStringSet(KEY_SEEN_ANNOUNCEMENTS, emptySet()).orEmpty()
+        val parsed = parseEligibleAnnouncement(json, seen, BuildConfig.VERSION_NAME, System.currentTimeMillis()) ?: return@launch
+        val localThumb = parsed.thumbnailUrl?.let { cacheAnnouncementImage(ctx, it) }
+        _announcement.value = parsed.info.copy(thumbnailPath = localThumb)
+      } catch (e: Exception) {
+        Log.d(TAG, "Announcement check skipped", e)
+      }
+    }
+  }
+
+  fun dismissAnnouncement(context: Context, id: String?) {
+    val ctx = context.applicationContext
+    _announcement.value = null
+    if (!id.isNullOrBlank()) {
+      val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      val seen = HashSet(prefs.getStringSet(KEY_SEEN_ANNOUNCEMENTS, emptySet()).orEmpty())
+      if (seen.add(id)) {
+        prefs.edit { putStringSet(KEY_SEEN_ANNOUNCEMENTS, seen) }
+      }
+    }
+    scope.launch(Dispatchers.IO) {
+      File(ctx.cacheDir, "announcements").deleteRecursively()
+    }
   }
 
   fun cleanStaleApks(context: Context) {
@@ -383,8 +441,8 @@ object AppReleaseManager {
     prefs.edit { putString(KEY_CHANGELOG, arr.toString()) }
   }
 
-  private fun httpGetString(url: String, accept: String): String? {
-    val conn = openRedirectedConnection(url, accept = accept, timeoutMs = 15_000)
+  private fun httpGetString(url: String, accept: String, timeoutMs: Int = 15_000): String? {
+    val conn = openRedirectedConnection(url, accept = accept, timeoutMs = timeoutMs)
     return try {
       when (val code = conn.responseCode) {
         404 -> null
@@ -432,4 +490,111 @@ object AppReleaseManager {
     val port = parsed.port.takeIf { it > 0 } ?: return null
     return Proxy(if (isSocks) Proxy.Type.SOCKS else Proxy.Type.HTTP, InetSocketAddress(host, port))
   }
+
+  private data class ParsedAnnouncement(val info: AnnouncementInfo, val thumbnailUrl: String?)
+
+  private fun parseEligibleAnnouncement(
+    json: JSONObject,
+    seenIds: Set<String>,
+    currentVersion: String,
+    nowMs: Long,
+  ): ParsedAnnouncement? {
+    val id = json.optNonBlank("id") ?: return null
+    val title = json.optNonBlank("title") ?: return null
+    if (json.has("active") && !json.optBoolean("active", true)) return null
+    val expiresAt = json.optNonBlank("expires_at")
+    if (expiresAt != null) {
+      val expMs = parseIsoTimestampMs(expiresAt)
+      if (expMs != null && expMs < nowMs) return null
+    }
+    val minVersion = json.optNonBlank("min_app_version")
+    if (minVersion != null && compareVersions(currentVersion, minVersion) < 0) return null
+    if (id in seenIds) return null
+
+    val body = json.optNonBlank("body").orEmpty()
+    val badge = json.optNonBlank("badge")
+    val thumbUrl = json.optNonBlank("thumbnail")?.takeIf(::isHttpUrl)
+    val highlightsArr = json.optJSONArray("highlights")
+    val highlights = if (highlightsArr != null) {
+      buildList {
+        for (i in 0 until highlightsArr.length()) {
+          if (!highlightsArr.isNull(i)) {
+            highlightsArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let(::add)
+          }
+        }
+      }
+    } else {
+      emptyList()
+    }
+    val ctaObj = json.optJSONObject("cta")
+    val cta = ctaObj?.let { obj ->
+      val label = obj.optNonBlank("label")
+      val url = obj.optNonBlank("url")?.takeIf(::isHttpUrl)
+      if (label != null && url != null) AnnouncementCta(label = label, url = url) else null
+    }
+    return ParsedAnnouncement(
+      info = AnnouncementInfo(
+        id = id,
+        title = title,
+        body = body,
+        badge = badge,
+        thumbnailPath = null,
+        highlights = highlights,
+        cta = cta,
+      ),
+      thumbnailUrl = thumbUrl,
+    )
+  }
+
+  private fun cacheAnnouncementImage(ctx: Context, url: String): String? = runCatching {
+    val dir = File(ctx.cacheDir, "announcements").apply { mkdirs() }
+    val name = MessageDigest.getInstance("SHA-1").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
+    val dest = File(dir, name)
+    if (dest.isFile && dest.length() > 0L) return dest.path
+    val conn = openRedirectedConnection(url, accept = "image/*", timeoutMs = 8_000)
+    try {
+      if (conn.responseCode !in 200..299) return null
+      val tmp = File(dir, "$name.part")
+      conn.inputStream.use { input ->
+        FileOutputStream(tmp).use { out -> input.copyTo(out) }
+      }
+      if (!tmp.renameTo(dest)) {
+        tmp.copyTo(dest, overwrite = true)
+        tmp.delete()
+      }
+      dest.takeIf { it.isFile && it.length() > 0L }?.path
+    } finally {
+      conn.disconnect()
+    }
+  }.getOrNull()
+
+  private fun JSONObject.optNonBlank(key: String): String? =
+    if (isNull(key)) null else optString(key, "").trim().takeIf { it.isNotEmpty() }
+
+  private fun isHttpUrl(raw: String): Boolean {
+    val scheme = runCatching { URI(raw).scheme?.lowercase() }.getOrNull()
+    return scheme == "http" || scheme == "https"
+  }
+
+  private fun parseIsoTimestampMs(raw: String): Long? =
+    runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull()
+      ?: runCatching { OffsetDateTime.parse(raw).toInstant().toEpochMilli() }.getOrNull()
+      ?: runCatching { LocalDate.parse(raw).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrNull()
+
+  private fun compareVersions(a: String, b: String): Int {
+    val pa = parseVersionParts(a)
+    val pb = parseVersionParts(b)
+    val len = maxOf(pa.size, pb.size)
+    for (i in 0 until len) {
+      val va = pa.getOrElse(i) { 0 }
+      val vb = pb.getOrElse(i) { 0 }
+      if (va != vb) return va.compareTo(vb)
+    }
+    return 0
+  }
+
+  private fun parseVersionParts(raw: String): List<Int> =
+    raw.trim().removePrefix("v").removePrefix("V")
+      .split('.')
+      .map { seg -> seg.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
 }

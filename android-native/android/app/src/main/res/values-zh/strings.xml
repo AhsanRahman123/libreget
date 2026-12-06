@@ -469,4 +469,6 @@
   <string name="update_allow_installs">去开启安装权限</string>
   <string name="update_retry">重试下载</string>
   <string name="update_download_btn">下载并更新</string>
+  <string name="announcement_sheet_title">公告</string>
+  <string name="announcement_dismiss">知道了</string>
 </resources>

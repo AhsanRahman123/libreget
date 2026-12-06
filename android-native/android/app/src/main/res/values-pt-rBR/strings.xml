@@ -411,4 +411,6 @@
   <string name="update_allow_installs">Permitir instalações</string>
   <string name="update_retry">Tentar novamente</string>
   <string name="update_download_btn">Baixar e atualizar</string>
+  <string name="announcement_sheet_title">Comunicado</string>
+  <string name="announcement_dismiss">Dispensar</string>
 </resources>
