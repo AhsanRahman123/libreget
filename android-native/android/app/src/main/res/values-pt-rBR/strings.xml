@@ -68,6 +68,7 @@
   <string name="dir_movies">Filmes › LibreGet</string>
   <string name="dir_files">Arquivos › LibreGet</string>
   <string name="dir_photos">Fotos › LibreGet</string>
+  <string name="dir_downloads">Downloads › LibreGet</string>
   <string name="step_probe">Ler informações do vídeo</string>
   <string name="step_pick_variant">Escolher qualidade</string>
   <string name="step_pick_quality">Escolher qualidade</string>
@@ -203,9 +204,15 @@
   <string name="pair_rescan">Escanear de novo</string>
   <string name="pair_code_a11y">Código de pareamento, %1$d dígitos digitados</string>
   <string name="set_downloads">Downloads</string>
-  <string name="set_downloads_footer">Vídeos e imagens vão para LibreGet em Fotos, áudio vai para a pasta LibreGet em Música</string>
+  <string name="set_downloads_footer">Vídeos e imagens vão para LibreGet em Fotos, áudio vai para Música e outros arquivos vão para Downloads</string>
+  <string name="set_downloads_custom_footer">Todos os downloads vão para %1$s</string>
   <string name="set_save_to">Salvar em</string>
-  <string name="set_save_to_value">Fotos e Música</string>
+  <string name="set_save_to_value">Fotos, Música e Downloads</string>
+  <string name="set_save_default">Padrão (Fotos, Música, Downloads)</string>
+  <string name="set_save_choose_folder">Escolher pasta…</string>
+  <string name="set_storage_perm">Acesso ao armazenamento</string>
+  <string name="set_storage_public">Permitido (pastas públicas)</string>
+  <string name="set_storage_private">Apenas pasta do app (toque para permitir)</string>
   <string name="set_quality">Qualidade padrão</string>
   <string name="set_format">Formato</string>
   <string name="set_concurrency">Downloads simultâneos</string>

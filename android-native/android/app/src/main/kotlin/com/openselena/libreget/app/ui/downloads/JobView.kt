@@ -8,6 +8,7 @@ import com.openselena.libreget.app.model.JobState
 import com.openselena.libreget.app.model.Phase
 import com.openselena.libreget.app.model.Where
 import com.openselena.libreget.app.R
+import com.openselena.libreget.app.core.MediaSaver
 import com.openselena.libreget.app.ui.parts.Str
 import com.openselena.libreget.app.model.mb
 import com.openselena.libreget.app.model.percent
@@ -73,7 +74,7 @@ fun Job.variantName(): String = (vars.getOrNull(vIdx) ?: vars.firstOrNull())?.p 
 /** 保存到哪（桌面端 saveDirOf 的手机版）：电脑上是「影片 › LibreGet」，手机上视频进相册、声音进 Music/LibreGet（MediaSaver） */
 fun saveDirOf(item: DownloadItem): String = when (item.where) {
   Where.Computer -> Str.get(if (item.job.audio) R.string.dir_music else R.string.dir_movies)
-  Where.Phone -> Str.get(if (item.job.audio) R.string.dir_music else R.string.dir_photos)
+  Where.Phone -> MediaSaver.customFolderLabel() ?: Str.get(if (item.job.audio) R.string.dir_music else R.string.dir_photos)
 }
 
 /** 下载下来是什么、最后存成什么（桌面端 formatPair）：M3U8 一律存成 MP4 */

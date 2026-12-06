@@ -96,6 +96,7 @@
   <string name="dir_movies">影片 › LibreGet</string>
   <string name="dir_files">文件 › LibreGet</string>
   <string name="dir_photos">相册 › LibreGet</string>
+  <string name="dir_downloads">下载 › LibreGet</string>
 
   <!-- 步骤（桌面端 flowOf / stepsOf） -->
   <string name="step_probe">读取视频信息</string>
@@ -257,9 +258,15 @@
 
   <!-- ───── 设置（BRIEF 07） ───── -->
   <string name="set_downloads">下载</string>
-  <string name="set_downloads_footer">视频和图片存进相册里的 LibreGet，声音存进音乐里的 LibreGet 文件夹</string>
+  <string name="set_downloads_footer">视频和图片存进相册里的 LibreGet，声音存进音乐，其余文件存进下载</string>
+  <string name="set_downloads_custom_footer">所有下载文件都将保存到 %1$s</string>
   <string name="set_save_to">存到</string>
-  <string name="set_save_to_value">相册和音乐</string>
+  <string name="set_save_to_value">相册、音乐和下载</string>
+  <string name="set_save_default">默认（相册、音乐、下载）</string>
+  <string name="set_save_choose_folder">选择文件夹…</string>
+  <string name="set_storage_perm">存储权限</string>
+  <string name="set_storage_public">已授权（公共文件夹）</string>
+  <string name="set_storage_private">仅限应用目录（点此授权）</string>
   <string name="set_quality">默认清晰度</string>
   <string name="set_format">格式</string>
   <string name="set_concurrency">同时下载</string>

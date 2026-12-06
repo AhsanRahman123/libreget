@@ -69,6 +69,7 @@
   <string name="dir_movies">Movies › LibreGet</string>
   <string name="dir_files">Files › LibreGet</string>
   <string name="dir_photos">Photos › LibreGet</string>
+  <string name="dir_downloads">Downloads › LibreGet</string>
   <string name="step_probe">Get video info</string>
   <string name="step_pick_variant">Choose quality</string>
   <string name="step_pick_quality">Choose quality</string>
@@ -204,9 +205,15 @@
   <string name="pair_rescan">Scan Again</string>
   <string name="pair_code_a11y">Pairing code, %1$d digits entered</string>
   <string name="set_downloads">Downloads</string>
-  <string name="set_downloads_footer">Videos and images go to LibreGet in Photos, audio goes to the LibreGet folder in Music</string>
+  <string name="set_downloads_footer">Videos and images go to LibreGet in Photos, audio goes to Music, and other files go to Downloads</string>
+  <string name="set_downloads_custom_footer">All downloads go to %1$s</string>
   <string name="set_save_to">Save to</string>
-  <string name="set_save_to_value">Photos and Music</string>
+  <string name="set_save_to_value">Photos, Music and Downloads</string>
+  <string name="set_save_default">Default (Photos, Music, Downloads)</string>
+  <string name="set_save_choose_folder">Choose folder…</string>
+  <string name="set_storage_perm">Storage access</string>
+  <string name="set_storage_public">Granted (public folders)</string>
+  <string name="set_storage_private">App folder only (tap to grant)</string>
   <string name="set_quality">Default quality</string>
   <string name="set_format">Format</string>
   <string name="set_concurrency">Download at once</string>

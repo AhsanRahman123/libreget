@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -16,7 +18,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.openselena.libreget.app.R
 import com.openselena.libreget.app.core.AppReleaseManager
 import com.openselena.libreget.app.core.LibreGetRuntime
+import com.openselena.libreget.app.core.MediaSaver
 import com.openselena.libreget.app.core.UpdateState
+import com.openselena.libreget.glass.overlay.MenuAction
+import com.openselena.libreget.glass.overlay.MenuSection
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
@@ -149,6 +154,19 @@ fun SettingsScreen(
   val batteryUnrestricted = remember(resumeTick, demo) {
     demo || (context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true)
   }
+  var saveFolderTick by remember { mutableIntStateOf(0) }
+  val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    if (uri != null) {
+      MediaSaver.setCustomFolder(context, uri)
+      saveFolderTick++
+    }
+  }
+  val askLegacyWrite = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+    resumeTick++
+  }
+  val customSaveLabel = remember(saveFolderTick, demo) {
+    if (demo) null else MediaSaver.customFolderLabel()
+  }
   val st = if (demo) null else live
   val quality = st?.defaultQuality ?: "最高可用"
   val format = st?.defaultFormat ?: "MP4"
@@ -157,9 +175,34 @@ fun SettingsScreen(
   val qLabels = QUALITIES.associateWith { qualityLabel(it) }
   val fLabels = FORMATS.associateWith { formatLabel(it) }
   val cLabels = (1..5).associateWith { str(R.string.set_concurrency_value, it) }
+  val downloadsFooter = customSaveLabel?.let { str(R.string.set_downloads_custom_footer, it) } ?: str(R.string.set_downloads_footer)
   SettingsPage(str(R.string.settings), onBack) {
-    GroupedSection(header = str(R.string.set_downloads), footer = str(R.string.set_downloads_footer)) {
-      GroupedRow(str(R.string.set_save_to), value = str(R.string.set_save_to_value))
+    GroupedSection(header = str(R.string.set_downloads), footer = downloadsFooter) {
+      MenuButton(
+        sections = listOf(
+          MenuSection(
+            listOf(
+              MenuAction(title = str(R.string.set_save_default), checked = customSaveLabel == null) {
+                MediaSaver.setCustomFolder(context, null)
+                saveFolderTick++
+              },
+              MenuAction(title = str(R.string.set_save_choose_folder), sf = Sym.folder) {
+                pickFolder.launch(MediaSaver.customFolderUri())
+              },
+            ),
+          ),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+        enabled = !demo,
+        contentDescription = str(R.string.set_save_to),
+        order = MenuOrder.Fixed,
+      ) {
+        GroupedRow(
+          str(R.string.set_save_to),
+          value = customSaveLabel ?: str(R.string.set_save_to_value),
+          trailing = { Icon(Sym.chevronUpChevronDown, size = 15.dp, weight = FontWeight.Medium, tint = Palette.ink4) },
+        )
+      }
       GroupedDivider()
       PickerRow(str(R.string.set_quality), qLabels[quality] ?: quality, QUALITIES, quality, { qLabels.getValue(it) }, enabled = st != null) { q ->
         st?.let { LibreGetRuntime.saveSettings(it.copy(defaultQuality = q)) }
@@ -195,6 +238,25 @@ fun SettingsScreen(
             .onFailure { runCatching { context.startActivity(appIntent) } }
         },
       )
+      if (Build.VERSION.SDK_INT <= 28) {
+        GroupedDivider()
+        val legacyWriteGranted = demo ||
+          ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        GroupedRow(
+          str(R.string.set_storage_perm),
+          value = str(if (legacyWriteGranted) R.string.set_storage_public else R.string.set_storage_private),
+          chevron = true,
+          onClick = {
+            if (!demo && !legacyWriteGranted) {
+              askLegacyWrite.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } else {
+              runCatching {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+              }
+            }
+          },
+        )
+      }
     }
     if (BuildConfig.ENABLE_REMOTE_PAIRING || demo) {
       GroupedSection(header = str(R.string.set_computers)) {

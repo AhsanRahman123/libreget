@@ -122,10 +122,11 @@ fun longWhen(ms: Long): String =
 /** remote：电脑上的素材（id 是电脑那边的，手机这边存放的位置不适用） */
 fun MobileAsset.toAsset(remote: Boolean = false): Asset {
   val place = if (remote) null else MediaSaver.placeOf(id)
-  val location = when (place) {
+  val location = if (remote) "" else MediaSaver.customLabelOf(id) ?: when (place) {
     MediaSaver.Place.Movies -> Str.get(R.string.dir_movies)
     MediaSaver.Place.Pictures -> Str.get(R.string.dir_photos)
     MediaSaver.Place.Music -> Str.get(R.string.dir_music)
+    MediaSaver.Place.Downloads -> Str.get(R.string.dir_downloads)
     null -> ""
   }
   return Asset(
