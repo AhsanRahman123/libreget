@@ -92,7 +92,7 @@ fun UpdateSheet(
       LibreGetLogo(size = 56.dp)
       Text(
         str(R.string.update_version_banner, BuildConfig.VERSION_NAME, info.version),
-        style = LibreGetType.headline.weight(FontWeight.SemiBold),
+        style = LibreGetType.headline.copy(fontWeight = FontWeight.SemiBold),
         textAlign = TextAlign.Center,
         modifier = Modifier.padding(horizontal = 16.dp),
       )

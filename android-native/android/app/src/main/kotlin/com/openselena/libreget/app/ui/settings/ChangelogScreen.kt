@@ -40,7 +40,7 @@ private sealed interface MdBlock {
   data class Paragraph(val text: String) : MdBlock
 }
 
-internal fun parseChangelogBlocks(body: String): List<MdBlock> {
+private fun parseChangelogBlocks(body: String): List<MdBlock> {
   val blocks = mutableListOf<MdBlock>()
   for (raw in body.lineSequence()) {
     val line = raw.trim()
@@ -105,7 +105,7 @@ internal fun ChangelogBodyBlocks(body: String, modifier: Modifier = Modifier) {
           Spacer(Modifier.height(2.dp))
           Text(
             formatInlineMarkdown(block.text),
-            style = LibreGetType.subheadline.weight(FontWeight.SemiBold),
+            style = LibreGetType.subheadline.copy(fontWeight = FontWeight.SemiBold),
             color = Palette.ink,
           )
         }
@@ -177,9 +177,12 @@ fun ChangelogScreen(onBack: () -> Unit, demo: Boolean = false) {
         GroupedSection {
           Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(s.message, style = LibreGetType.footnote, color = Palette.err, textAlign = TextAlign.Center)
-            SecondaryButton(str(R.string.changelog_refresh), sf = Sym.arrowClockwise, compact = true) {
-              AppReleaseManager.loadChangelog(context, forceRefresh = true)
-            }
+            SecondaryButton(
+              title = str(R.string.changelog_refresh),
+              sf = Sym.arrowClockwise,
+              compact = true,
+              onClick = { AppReleaseManager.loadChangelog(context, forceRefresh = true) },
+            )
           }
         }
       }
