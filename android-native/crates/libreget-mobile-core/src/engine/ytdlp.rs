@@ -727,10 +727,7 @@ pub async fn probe_url(
         Inflight::Wait(mut rx) => {
             loop {
                 if let Some(res) = rx.borrow().clone() {
-                    if !matches!(&res, Err(f) if f.code == ErrorCode::Cancelled) {
-                        return res;
-                    }
-                    break;
+                    return res;
                 }
                 if rx.changed().await.is_err() {
                     break;
