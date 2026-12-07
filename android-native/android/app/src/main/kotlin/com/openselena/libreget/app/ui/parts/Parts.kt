@@ -102,12 +102,16 @@ fun siteRes(plat: String?): Int? {
   }
 }
 
+private fun isMonochromeSite(res: Int): Boolean =
+  res == R.drawable.site_tiktok || res == R.drawable.site_x
+
 /** 站点小标：认得的网站画它的图标，不认得的画一个地球（桌面端 SiteIcon） */
 @Composable
 fun SiteMark(plat: String?, size: Dp = 13.dp, modifier: Modifier = Modifier, tint: Color = Palette.ink3) {
   val res = siteRes(plat)
   if (res != null) {
-    Image(painterResource(res), contentDescription = null, modifier = modifier.size(size))
+    val filter = if (isMonochromeSite(res)) ColorFilter.tint(Palette.ink) else null
+    Image(painterResource(res), contentDescription = null, colorFilter = filter, modifier = modifier.size(size))
   } else {
     Icon(Sym.globe, size = size, tint = tint, modifier = modifier)
   }
@@ -142,7 +146,8 @@ fun Thumb(
       val site = siteRes(plat)
       Box(Modifier.align(Alignment.Center)) {
         if (site != null) {
-          Image(painterResource(site), contentDescription = null, colorFilter = Grayscale, alpha = 0.28f, modifier = Modifier.size(20.dp))
+          val filter = if (isMonochromeSite(site)) ColorFilter.tint(Palette.ink4) else Grayscale
+          Image(painterResource(site), contentDescription = null, colorFilter = filter, alpha = if (isMonochromeSite(site)) 0.7f else 0.28f, modifier = Modifier.size(20.dp))
         } else {
           Icon(Sym.play, size = 20.dp, tint = Palette.ink4)
         }

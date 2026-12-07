@@ -142,7 +142,7 @@ private fun RowScope.Idle(collapsed: Boolean, onPaste: () -> Unit) {
       .padding(horizontal = 14.dp, vertical = 6.dp),
     contentAlignment = Alignment.Center,
   ) {
-    Text(str(R.string.bar_paste), style = LibreGetType.footnote.weight(FontWeight.SemiBold), color = Color.White, maxLines = 1)
+    Text(str(R.string.bar_paste), style = LibreGetType.footnote.weight(FontWeight.SemiBold), color = Palette.onInk, maxLines = 1)
   }
 }
 
@@ -187,6 +187,6 @@ private fun NewButton(onClick: () -> Unit) {
       .semantics { contentDescription = label },
     contentAlignment = Alignment.Center,
   ) {
-    Icon(Sym.plus, size = 18.dp, weight = FontWeight.SemiBold, tint = Color.White)
+    Icon(Sym.plus, size = 18.dp, weight = FontWeight.SemiBold, tint = Palette.onInk)
   }
 }

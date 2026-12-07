@@ -94,7 +94,7 @@ object GlassStyle {
    */
   // LibreGet 改过：表面色同上换成中性白（medcxy 是 #FCFAF7）
   val PanelLight = RegularLight.copy(blur = 28.dp, lensHeight = 20.dp, lensAmount = 28.dp, surface = Color(0xFFFCFCFC).copy(alpha = 0.66f), surfaceBlurOnly = Color(0xFFFCFCFC).copy(alpha = 0.8f))
-  val PanelDark = RegularDark.copy(blur = 28.dp, lensHeight = 20.dp, lensAmount = 28.dp, surface = Color(0xFF6E6E70).copy(alpha = 0.18f), surfaceBlurOnly = Color(0xFF3A3A3C).copy(alpha = 0.72f))
+  val PanelDark = RegularDark.copy(blur = 28.dp, lensHeight = 20.dp, lensAmount = 28.dp, surface = Color(0xFF2C2C30).copy(alpha = 0.78f), surfaceBlurOnly = Color(0xFF2C2C30).copy(alpha = 0.9f), surfaceFlat = Color(0xFF28282C).copy(alpha = 0.97f))
 
   fun regular(dark: Boolean) = if (dark) RegularDark else RegularLight
   fun clear(dark: Boolean) = if (dark) ClearDark else ClearLight

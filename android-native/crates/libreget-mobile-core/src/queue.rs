@@ -1151,6 +1151,7 @@ impl Core {
             .map(|s| s.to_string_lossy().to_string());
         let mut hls_pick: Option<(String, Option<String>)> = None;
         let mut gallery_dl_post = false;
+        let mut gallery_dl_image_only = false;
         if job.meta.is_none()
             || (eng == Engine::Hls && job.phase == Phase::Pick)
             || (eng == Engine::Hls && job.vars.is_empty() && job.segs.is_empty())
@@ -1357,21 +1358,19 @@ impl Core {
                             });
                         }
                         Err(ref f)
-                            if d.plat == Some("instagram")
-                                && !req.audio_only
-                                && ctx.tools.has(crate::tools::Tool::GalleryDl)
-                                && matches!(
-                                    f.code,
-                                    crate::errors::ErrorCode::NoMedia
-                                        | crate::errors::ErrorCode::Unsupported
-                                ) =>
+                            if should_try_gallery_dl(
+                                &job.url,
+                                d.plat,
+                                req.audio_only,
+                                ctx.tools.has(crate::tools::Tool::GalleryDl),
+                                f,
+                            ) =>
                         {
                             gallery_dl_post = true;
+                            gallery_dl_image_only = is_image_post_like(&job.url, f);
                             kind_hint = "image";
                             h.update(|j| {
-                                j.log(
-                                    "No video stream found; using gallery-dl for Instagram media",
-                                );
+                                j.log("No video stream found; trying gallery-dl for media");
                             });
                         }
                         Err(e) => return Err(e.into()),
@@ -1590,8 +1589,15 @@ impl Core {
         self.persist_queue();
         let out = match eng {
             Engine::YtDlp if gallery_dl_post => {
-                self.download_instagram_gallery(&ctx, &h, &job.url, &out_dir)
-                    .await?
+                self.download_gallery_media(
+                    &ctx,
+                    d.plat,
+                    &h,
+                    &job.url,
+                    &out_dir,
+                    gallery_dl_image_only,
+                )
+                .await?
             }
             Engine::YtDlp => {
                 let mut ij = info_json
@@ -1680,18 +1686,21 @@ impl Core {
                         ytdlp::download(&ctx, &job.url, Some(&info_json), &out_dir, no_watermark)
                             .await?
                     }
-                    Err(e)
-                        if d.plat == Some("instagram")
-                            && !req.audio_only
-                            && ctx.tools.has(crate::tools::Tool::GalleryDl)
-                            && matches!(
-                                crate::errors::from_anyhow(&e, &job.url).code,
-                                crate::errors::ErrorCode::NoMedia
-                                    | crate::errors::ErrorCode::Unsupported
-                            ) =>
-                    {
-                        self.download_instagram_gallery(&ctx, &h, &job.url, &out_dir)
+                    Err(e) if !req.audio_only && ctx.tools.has(crate::tools::Tool::GalleryDl) => {
+                        let f = crate::errors::from_anyhow(&e, &job.url);
+                        if should_try_gallery_dl(&job.url, d.plat, req.audio_only, true, &f) {
+                            self.download_gallery_media(
+                                &ctx,
+                                d.plat,
+                                &h,
+                                &job.url,
+                                &out_dir,
+                                is_image_post_like(&job.url, &f),
+                            )
                             .await?
+                        } else {
+                            return Err(e);
+                        }
                     }
                     r => r?,
                 }
@@ -1777,13 +1786,15 @@ impl Core {
         Ok(())
     }
 
-    /// Download single/carousel Instagram photo posts via bundled `gallery-dl` when `yt-dlp` has no video stream.
-    async fn download_instagram_gallery(
+    /// Download photo/gallery posts via bundled `gallery-dl` when `yt-dlp` finds no video stream.
+    async fn download_gallery_media(
         &self,
         ctx: &Ctx,
+        plat: Option<&str>,
         h: &JobHandle,
         url: &str,
         out_dir: &Path,
+        image_only: bool,
     ) -> Result<crate::engine::Output> {
         let tmp_dir = out_dir.join(format!(".libreget-gdl-{}", now_ms()));
         tokio::fs::create_dir_all(&tmp_dir).await?;
@@ -1800,9 +1811,29 @@ impl Core {
             "--no-part".to_string(),
             "-o".to_string(),
             format!("user-agent={ua}"),
+            "-o".to_string(),
+            "cookies-update=false".to_string(),
+            "-o".to_string(),
+            "headers.sec-ch-ua=\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\""
+                .to_string(),
+            "-o".to_string(),
+            "headers.sec-ch-ua-mobile=?0".to_string(),
+            "-o".to_string(),
+            "headers.sec-ch-ua-platform=\"Windows\"".to_string(),
+            "--retries".to_string(),
+            "3".to_string(),
+            "--sleep-429".to_string(),
+            "10".to_string(),
             "--Print".to_string(),
             "after:FILE_OK:{_path}".to_string(),
         ];
+        if plat == Some("tiktok") && image_only {
+            // TikTok photo carousels bundle an audio track unless skipped.
+            args.push("-o".to_string());
+            args.push("videos=false".to_string());
+            args.push("-o".to_string());
+            args.push("audio=false".to_string());
+        }
         if let Some(cf) = &cookie_file {
             args.push("--cookies".to_string());
             args.push(cf.path().to_string_lossy().to_string());
@@ -1849,7 +1880,7 @@ impl Core {
             let fname = src
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("instagram_photo.jpg");
+                .unwrap_or("photo.jpg");
             let dest = crate::util::unique_path(out_dir.join(fname));
             if tokio::fs::rename(&src, &dest).await.is_err() {
                 tokio::fs::copy(&src, &dest).await?;
@@ -1874,9 +1905,17 @@ impl Core {
                     return Err(mapped.into());
                 }
             }
-            return Err(crate::errors::image_post(format!(
-                "gallery-dl extracted no media ({url}): {err_msg}"
-            ))
+            if image_only || plat == Some("instagram") || is_gallery_fallback_host(url) {
+                return Err(crate::errors::image_post(format!(
+                    "gallery-dl extracted no media ({url}): {err_msg}"
+                ))
+                .into());
+            }
+            return Err(crate::errors::Failure::new(
+                crate::errors::ErrorCode::NoMedia,
+                tr!("这个网页里没有找到视频或音频"),
+                format!("gallery-dl extracted no media ({url}): {err_msg}"),
+            )
             .into());
         };
 
@@ -2858,6 +2897,93 @@ fn not_media(raw: &str) -> crate::errors::Failure {
 }
 
 /// 下到的文件能用：视频、图片要有画面（宽、高都大于 0），声音要有音轨
+const GALLERY_FALLBACK_HOSTS: &[&str] = &[
+    "deviantart.com",
+    "pixiv.net",
+    "artstation.com",
+    "flickr.com",
+    "tumblr.com",
+    "danbooru.donmai.us",
+    "gelbooru.com",
+    "e621.net",
+    "rule34.xxx",
+    "konachan.com",
+    "yande.re",
+    "newgrounds.com",
+    "kemono.su",
+    "kemono.cr",
+    "coomer.su",
+    "fanbox.cc",
+    "weibo.com",
+    "boards.4chan.org",
+    "boards.4channel.org",
+    "imgur.com",
+    "imgchest.com",
+    "nhentai.net",
+    "hentai-foundry.com",
+    "baraag.net",
+    "wallhaven.cc",
+    "reddit.com",
+    "redd.it",
+    "pinterest.com",
+    "pin.it",
+    "xiaohongshu.com",
+    "rednote.com",
+    "xhslink.com",
+    "bsky.app",
+    "mastodon.social",
+    "500px.com",
+    "dribbble.com",
+    "pexels.com",
+    "lemon8-app.com",
+];
+
+fn is_gallery_fallback_host(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url.trim()) else {
+        return false;
+    };
+    let Some(host) = u
+        .host_str()
+        .map(|h| h.trim_start_matches("www.").to_ascii_lowercase())
+    else {
+        return false;
+    };
+    GALLERY_FALLBACK_HOSTS
+        .iter()
+        .any(|h| host == *h || host.ends_with(&format!(".{h}")))
+}
+
+fn is_image_post_like(url: &str, f: &crate::errors::Failure) -> bool {
+    f.reason.as_deref() == Some("image_post") || crate::errors::is_image_post(url)
+}
+
+fn should_try_gallery_dl(
+    url: &str,
+    plat: Option<&str>,
+    audio_only: bool,
+    has_gallery_dl: bool,
+    f: &crate::errors::Failure,
+) -> bool {
+    if audio_only || !has_gallery_dl {
+        return false;
+    }
+    let eligible_err = f.reason.as_deref() == Some("image_post")
+        || matches!(
+            f.code,
+            crate::errors::ErrorCode::NoMedia | crate::errors::ErrorCode::Unsupported
+        );
+    if !eligible_err {
+        return false;
+    }
+    is_image_post_like(url, f)
+        || matches!(plat, Some("instagram") | Some("tiktok") | Some("x"))
+        || matches!(
+            crate::errors::site_name(url),
+            Some("小红书" | "Instagram" | "TikTok" | "X")
+        )
+        || is_gallery_fallback_host(url)
+}
+
 fn usable(p: &crate::ffmpeg::Probe) -> bool {
     match p.kind.as_str() {
         "video" | "image" => p.width.unwrap_or(0) > 0 && p.height.unwrap_or(0) > 0,
@@ -4391,5 +4517,70 @@ mod tests {
             }
         }
         assert_eq!(notices, 2, "每个被中断的录制提示一次放在哪");
+    }
+
+    #[test]
+    fn gallery_dl_fallback_routes_photo_posts_and_skips_auth_or_audio() {
+        let img_post = crate::errors::image_post("tiktok photo");
+        let no_media = crate::errors::Failure::new(
+            crate::errors::ErrorCode::NoMedia,
+            "no media",
+            "No video could be found in this tweet",
+        );
+        let need_login = crate::errors::Failure::new(
+            crate::errors::ErrorCode::NeedLogin,
+            "sign in",
+            "login required",
+        );
+
+        assert!(should_try_gallery_dl(
+            "https://www.tiktok.com/@user/photo/768734002",
+            Some("tiktok"),
+            false,
+            true,
+            &img_post,
+        ));
+        assert!(should_try_gallery_dl(
+            "https://x.com/user/status/2065377296509469016",
+            Some("x"),
+            false,
+            true,
+            &no_media,
+        ));
+        assert!(should_try_gallery_dl(
+            "https://www.instagram.com/p/C9xYzAbCdEf/",
+            Some("instagram"),
+            false,
+            true,
+            &no_media,
+        ));
+        assert!(should_try_gallery_dl(
+            "https://www.pixiv.net/artworks/123456",
+            None,
+            false,
+            true,
+            &no_media,
+        ));
+        assert!(!should_try_gallery_dl(
+            "https://x.com/user/status/1",
+            Some("x"),
+            true,
+            true,
+            &no_media,
+        ));
+        assert!(!should_try_gallery_dl(
+            "https://www.facebook.com/watch/?v=1",
+            None,
+            false,
+            true,
+            &need_login,
+        ));
+        assert!(!should_try_gallery_dl(
+            "https://www.youtube.com/about",
+            Some("youtube"),
+            false,
+            true,
+            &no_media,
+        ));
     }
 }

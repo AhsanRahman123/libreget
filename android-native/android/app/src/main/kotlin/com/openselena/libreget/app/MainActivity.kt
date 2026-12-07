@@ -13,7 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
     setContent {
       val themeMode by UiPreferences.themeMode.collectAsState()
       val dark = UiPreferences.resolveDarkTheme(themeMode, isSystemInDarkTheme())
-      SideEffect {
+      LaunchedEffect(dark) {
         enableEdgeToEdge(
           statusBarStyle = if (dark) {
             SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -149,10 +149,8 @@ class MainActivity : ComponentActivity() {
   }
 
   /** 分享进来的文字里找第一条链接（很多 App 分享的是「标题 + 链接」） */
-  private fun sharedLink(intent: Intent): String? {
-    val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return null
-    return Regex("""https?://\S+""").find(text)?.value?.trimEnd('.', ',', '，', '。', ')', '）') ?: text.takeIf { looksLikeLink(it) }
-  }
+  private fun sharedLink(intent: Intent): String? =
+    extractClipboardLink(intent.getStringExtra(Intent.EXTRA_TEXT))
 
   private fun maybeAskNotify() {
     if (Build.VERSION.SDK_INT < 33) return

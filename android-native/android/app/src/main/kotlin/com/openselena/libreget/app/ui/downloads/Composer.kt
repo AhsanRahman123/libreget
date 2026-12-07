@@ -30,10 +30,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import com.openselena.libreget.app.R
 import com.openselena.libreget.app.demo.ComposerMode
 import com.openselena.libreget.app.demo.Sheet
+import com.openselena.libreget.app.extractClipboardLink
 import com.openselena.libreget.app.model.Computer
 import com.openselena.libreget.app.ui.parts.SiteMark
 import com.openselena.libreget.app.ui.parts.Str
@@ -165,6 +168,8 @@ fun ComposerSheet(
 ) {
   // 关的时候 sheet 已经是 null，退场动画里还要画上一次的内容
   var last by remember { mutableStateOf(sheet) }
+  var openSeq by remember { mutableIntStateOf(0) }
+  LaunchedEffect(sheet) { if (sheet != null) openSeq++ }
   if (sheet != null) last = sheet
   GlassSheet(isPresented = sheet != null, onDismiss = onDismiss, fitContent = true) {
     val s = last ?: return@GlassSheet
@@ -176,6 +181,7 @@ fun ComposerSheet(
       startedAt = s.startedAt,
       error = s.error,
       autoFocus = s.mode == ComposerMode.Edit,
+      focusSeq = openSeq,
       onConnect = onConnect,
       onSubmit = onSubmit,
       onStop = onStop,
@@ -201,6 +207,7 @@ fun ComposerCard(
   initialUrl: String = "",
   mode: ComposerMode = ComposerMode.Edit,
   autoFocus: Boolean = false,
+  focusSeq: Int = 0,
   startedAt: Long = 0,
   error: String? = null,
   onConnect: () -> Unit = {},
@@ -210,7 +217,7 @@ fun ComposerCard(
 ) {
   // 去向：哪台电脑（id），空 = 这台手机。默认最近用过的那台（macs 按最近用过排）
   val mac = macs.firstOrNull()
-  var value by remember(initialUrl) { mutableStateOf(TextFieldValue(initialUrl, TextRange(initialUrl.length))) }
+  var value by remember(initialUrl, focusSeq) { mutableStateOf(TextFieldValue(initialUrl, TextRange(initialUrl.length))) }
   var destId by remember(mac?.id) { mutableStateOf(mac?.id) }
   val destMac = macs.firstOrNull { it.id == destId }
   var fmt by remember { mutableStateOf(FmtChoice.Best) }
@@ -222,11 +229,11 @@ fun ComposerCard(
   val reading = mode == ComposerMode.Reading
   val plat = platOf(value.text)
   val windowInfo = LocalWindowInfo.current
-  LaunchedEffect(autoFocus) {
+  LaunchedEffect(autoFocus, focusSeq) {
     if (autoFocus) {
       // 等窗口拿到焦点（冷启动直接打开输入卡时窗口还没拿到，这时请求的焦点不弹键盘），再等 sheet 弹出来（不然键盘先顶上来，sheet 的进场被打断）
       snapshotFlow { windowInfo.isWindowFocused }.first { it }
-      delay(350)
+      delay(220)
       focus.requestFocus()
       keyboard?.show()
     }
@@ -308,6 +315,7 @@ fun ComposerCard(
           textStyle = (if (value.text.isEmpty()) LibreGetType.body else LibreGetType.subheadline.monospaced()).copy(color = Palette.ink),
           cursorBrush = SolidColor(Palette.accent),
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+          keyboardActions = KeyboardActions(onGo = { if (value.text.isNotBlank()) { keyboard?.hide(); onSubmit(value.text.trim(), destMac?.id, fmt) } }),
           modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = placeholder },
           decorationBox = { inner ->
             Box(contentAlignment = Alignment.CenterStart) {
@@ -325,7 +333,8 @@ fun ComposerCard(
         // 粘贴：只在点它时读剪贴板（PLAN 1：不主动读）。只放图标：Pixel 9 宽度上两个胶囊菜单已经很挤，读屏照样念「粘贴」
         IconButton(Sym.docOnClipboard, str(R.string.composer_paste)) {
           scope.launch {
-            val text = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+            val raw = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+            val text = extractClipboardLink(raw) ?: raw
             if (!text.isNullOrEmpty()) value = TextFieldValue(text, TextRange(text.length))
           }
         }
@@ -438,7 +447,7 @@ private fun ReadingContent(url: String, plat: String?, dest: String, startedAt: 
         .semantics { contentDescription = stop },
       contentAlignment = Alignment.Center,
     ) {
-      Box(Modifier.size(12.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
+      Box(Modifier.size(12.dp).clip(RoundedCornerShape(2.dp)).background(Palette.onInk))
     }
   }
 }

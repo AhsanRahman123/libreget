@@ -389,14 +389,14 @@ private fun Shell(s: AppState) {
             // 「+」：打开输入卡。只在点它时读剪贴板（PLAN 1：不主动读），是链接就直接填好，不是链接就空着
             scope.launch {
               val text = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-              s.sheet = Sheet.Composer(if (looksLikeLink(text)) text else "")
+              s.sheet = Sheet.Composer(extractClipboardLink(text).orEmpty())
             }
           },
           onPaste = {
             // 「粘贴」（没有任务时）：点了就把剪贴板里的字填进输入卡（是不是链接由输入卡认）
             scope.launch {
               val text = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-              s.sheet = Sheet.Composer(text)
+              s.sheet = Sheet.Composer(extractClipboardLink(text) ?: text)
             }
           },
         )
@@ -555,8 +555,15 @@ private fun Shell(s: AppState) {
 
 /** 剪贴板里的字像不像一条链接（http(s)://…，或者「域名/路径」这种没写协议的） */
 private val LINK = Regex("""^(https?://\S+|(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(/\S*)?)$""", RegexOption.IGNORE_CASE)
+private val HTTP_URL_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
 
 fun looksLikeLink(text: String): Boolean = text.length <= 4096 && LINK.matches(text)
+
+internal fun extractClipboardLink(raw: String?): String? {
+  val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+  return HTTP_URL_REGEX.find(text)?.value?.trimEnd('.', ',', '，', '。', ')', '）')
+    ?: text.takeIf { looksLikeLink(it) }
+}
 
 /** 各标签的根页 */
 @Composable

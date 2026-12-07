@@ -218,11 +218,19 @@ fun GlassSheet(
       val spec = spring<Float>(0.86f, 420f)
       // 第 20 条：甩下去关掉时带上松手的速度，不先减速再加速（按按钮关时是 0）
       var exitVelocity by remember { mutableFloatStateOf(0f) }
-      LaunchedEffect(presence.visible, fitPx) {
+      var entered by remember { mutableStateOf(false) }
+      LaunchedEffect(presence.visible, fitContent, fitPx) {
         if (presence.visible) {
           if (fitContent && fitPx == 0) return@LaunchedEffect
-          top.animateTo(topOf(initialDetent), openSpec)
+          if (!entered) {
+            entered = true
+            top.animateTo(topOf(initialDetent), openSpec)
+          } else if (fitContent) {
+            // Avoid restarting the open spring if URL wrapping changes fitPx while IME is visible.
+            top.snapTo(fitTop)
+          }
         } else {
+          entered = false
           top.animateTo(h, spring(1f, 500f), initialVelocity = exitVelocity)
           exitVelocity = 0f
           presence.exited()
@@ -293,8 +301,8 @@ fun GlassSheet(
       // 背景遮罩。LibreGet 改过：浅色用 LibreGet 的 --scrim（rgba(140,140,140,.5)，中灰洗白，把 #F7F7F7 压到约 #C1C1C1），
       // 不用 medcxy 的压黑（黑 20%，亮度差不多，但照片会被压脏、偏冷）；docs/design/README.md 第 2 节「不是压黑」。
       // 深色那一档照 medcxy 留着（iOS 实测：半高 ×0.51，全高 ×0.57）
-      val dimMedium = if (dark) 0.48f else 1f
-      val dimLarge = if (dark) 0.43f else 1f
+      val dimMedium = if (dark) 0.62f else 1f
+      val dimLarge = if (dark) 0.68f else 1f
       val scrim = if (dark) Color.Black else Palette.scrim
       Box(
         Modifier
