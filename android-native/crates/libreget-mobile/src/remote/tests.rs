@@ -285,7 +285,7 @@ fn pairing_keeps_token_in_secure_store() {
     // 连上
     p.hub.set_active(true);
     online(&p, &dev.id);
-    assert!(p.log.has("device Online"));
+    wait("device Online log", 5, || p.log.has("device Online"));
     let devs = p.hub.devices();
     assert_eq!(devs.len(), 2);
     assert_eq!(
