@@ -155,14 +155,16 @@ fun SearchScreen(
             item(key = "assets") { ResultCard(assetHits, mac?.name ?: "", phoneName) }
           }
           if (hasOnlineSection) {
-            val detail = when (val st = onlineState) {
-              is OnlineSearchState.Results -> str(R.string.search_count_jobs, st.hits.size)
-              OnlineSearchState.Loading -> "…"
-              OnlineSearchState.Empty -> "0"
-              is OnlineSearchState.Error -> "!"
-              OnlineSearchState.Idle -> ""
+            item(key = "h-online") {
+              val detail = when (val st = onlineState) {
+                is OnlineSearchState.Results -> str(R.string.search_count_jobs, st.hits.size)
+                OnlineSearchState.Loading -> "…"
+                OnlineSearchState.Empty -> "0"
+                is OnlineSearchState.Error -> "!"
+                OnlineSearchState.Idle -> ""
+              }
+              SectionLabel(str(R.string.search_online), detail)
             }
-            item(key = "h-online") { SectionLabel(str(R.string.search_online), detail) }
             item(key = "online") {
               when (val st = onlineState) {
                 OnlineSearchState.Loading -> OnlineStatusCard(str(R.string.search_online_loading))

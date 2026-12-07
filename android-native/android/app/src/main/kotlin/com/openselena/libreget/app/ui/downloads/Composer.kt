@@ -372,12 +372,13 @@ fun ComposerCard(
           },
         )
         if (!inSheet && value.text.isNotEmpty()) {
+          val clearLabel = str(R.string.search_clear)
           Box(
             Modifier
               .size(28.dp)
               .clip(CircleShape)
               .clickable(role = Role.Button) { value = TextFieldValue("") }
-              .semantics { contentDescription = str(R.string.search_clear) },
+              .semantics { contentDescription = clearLabel },
             contentAlignment = Alignment.Center,
           ) {
             Icon(Sym.xmarkCircle, size = 18.dp, tint = Palette.ink3)
