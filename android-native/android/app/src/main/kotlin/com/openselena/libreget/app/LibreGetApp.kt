@@ -410,6 +410,9 @@ private fun Shell(s: AppState) {
         null -> TabRoot(s, bar.allPaused)
         is Screen.AssetDetail -> {
           // 电脑上的素材：存到手机的进度从 RemoteHub 来
+          LaunchedEffect(s.mediaTick, top.asset.id) {
+            if (!s.demo && !top.remote && LibreGetRuntime.asset(top.asset.id) == null) s.pop()
+          }
           val saves by RemoteRuntime.saves.collectAsState()
           val sv = if (s.demo || !top.remote) null else (top.device ?: s.realMac?.id)?.let { saves[it to top.asset.id] }
           val saving = top.saving ?: sv?.takeIf { it.state == uniffi.libreget_mobile.SaveState.RUNNING || it.state == uniffi.libreget_mobile.SaveState.PAUSED }
@@ -607,9 +610,12 @@ private fun TabRoot(s: AppState, allPaused: Boolean) {
       navigation = navigation,
       trailing = trailing,
       onConnect = { s.sheet = Sheet.Computers },
+      demo = s.demo,
       onSubmit = { url, dest, fmt -> s.submit(url, dest, fmt, scope) },
       onTry = { url -> s.sheet = Sheet.Composer(url) },
       onPrefetch = { url -> if (!s.demo) LibreGetRuntime.prefetch(url) },
+      searchOnline = if (s.demo) null else ({ q, tok -> LibreGetRuntime.searchOnline(q, cancel = tok) }),
+      onPickOnline = { hit -> s.sheet = Sheet.Composer(hit.url) },
     )
     Tab.Downloads -> DownloadsScreen(
       items = s.items,
@@ -642,9 +648,12 @@ private fun TabRoot(s: AppState, allPaused: Boolean) {
       phone = s.phoneAssets,
       mac = s.mac,
       macAssets = s.macSections.flatMap { it.assets },
+      demo = s.demo,
       searchPhone = if (s.demo) null else ({ q -> LibreGetRuntime.library(null, q, 50, 0).items.map { it.toAsset() } }),
+      searchOnline = if (s.demo) null else ({ q, tok -> LibreGetRuntime.searchOnline(q, cancel = tok) }),
       onOpenJob = { s.sheet = Sheet.JobDetail(it) },
       onOpenAsset = { a, remote -> s.push(Screen.AssetDetail(a, remote, device = a.device)) },
+      onPickOnline = { hit -> s.sheet = Sheet.Composer(hit.url) },
     )
   }
 }

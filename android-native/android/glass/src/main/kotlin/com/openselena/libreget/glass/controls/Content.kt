@@ -441,6 +441,7 @@ fun GroupedRow(
   title: String,
   modifier: Modifier = Modifier,
   sf: String? = null,
+  leading: (@Composable () -> Unit)? = null,
   value: String? = null,
   subtitle: String? = null,
   chevron: Boolean = false,
@@ -458,7 +459,8 @@ fun GroupedRow(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    if (sf != null) Icon(sf, size = 22.dp, tint = if (danger) Palette.err else Palette.ink2)
+    if (leading != null) leading()
+    else if (sf != null) Icon(sf, size = 22.dp, tint = if (danger) Palette.err else Palette.ink2)
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
       Text(title, style = LibreGetType.body, color = if (danger) Palette.err else Palette.ink)
       if (subtitle != null) Text(subtitle, style = LibreGetType.footnote, color = Palette.ink3)

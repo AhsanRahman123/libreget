@@ -150,6 +150,7 @@
   <string name="detail_decide_later">读到以后再定</string>
 
   <!-- ───── 输入卡（BRIEF 2.4） ───── -->
+  <string name="home_placeholder">粘贴链接或搜索视频与音乐</string>
   <string name="composer_placeholder">粘贴视频、音乐或图片的链接</string>
   <string name="composer_paste">粘贴</string>
   <string name="composer_dest_a11y">下载去哪</string>
@@ -210,8 +211,8 @@
   <string name="asset_tags">标签</string>
 
   <!-- ───── 搜索（BRIEF 5.1 的 12） ───── -->
-  <string name="search_placeholder">搜标题、来源、标签</string>
-  <string name="search_hint">搜所有设备上的下载和素材：标题、来源、标签</string>
+  <string name="search_placeholder">搜素材库或在线视频与音乐</string>
+  <string name="search_hint">搜索已保存的下载内容，或输入名称搜索 YouTube 视频与音乐</string>
   <string name="search_state_pick">等你选清晰度</string>
   <string name="search_state_probe">正在读取</string>
   <string name="search_state_done">已完成</string>
@@ -222,6 +223,10 @@
   <string name="search_title">搜索</string>
   <string name="search_count_jobs">%1$d 个</string>
   <string name="search_count_assets">%1$d 项</string>
+  <string name="search_online">在线搜索</string>
+  <string name="search_online_loading">正在搜索 YouTube…</string>
+  <string name="search_online_empty">没有找到在线视频</string>
+  <string name="search_online_error">在线搜索失败</string>
   <string name="search_none">没有找到「%1$s」</string>
 
   <!-- ───── 管理电脑（原来的「电脑」标签，BRIEF 2.1） ───── -->

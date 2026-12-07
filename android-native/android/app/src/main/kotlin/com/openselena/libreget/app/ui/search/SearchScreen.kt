@@ -24,12 +24,15 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,10 +54,16 @@ import com.openselena.libreget.app.model.percent
 import com.openselena.libreget.app.ui.downloads.JobView
 import com.openselena.libreget.app.ui.downloads.siteLabel
 import com.openselena.libreget.app.ui.downloads.viewOf
+import com.openselena.libreget.app.ui.parts.OnlineHit
+import com.openselena.libreget.app.ui.parts.OnlineResultsCard
+import com.openselena.libreget.app.ui.parts.OnlineSearchState
+import com.openselena.libreget.app.ui.parts.OnlineStatusCard
 import com.openselena.libreget.app.ui.parts.Thumb
 import com.openselena.libreget.app.ui.parts.WaveformCover
 import com.openselena.libreget.app.ui.parts.dotJoin
+import com.openselena.libreget.app.ui.parts.rememberOnlineSearch
 import com.openselena.libreget.app.ui.parts.str
+import uniffi.libreget_mobile.CancelToken
 import com.openselena.libreget.glass.controls.Radius
 import com.openselena.libreget.glass.controls.cardShadow
 import com.openselena.libreget.glass.icons.Icon
@@ -82,12 +91,17 @@ fun SearchScreen(
   phone: List<Asset>,
   mac: Computer?,
   macAssets: List<Asset>,
+  demo: Boolean = false,
   /** 真数据：手机素材库按词查（核心搜标题、简介、标签、来源）；演示数据时为空，就在 phone 里筛 */
   searchPhone: (suspend (String) -> List<Asset>)? = null,
+  searchOnline: (suspend (String, CancelToken) -> List<OnlineHit>)? = null,
   onOpenJob: (DownloadItem) -> Unit,
   onOpenAsset: (Asset, remote: Boolean) -> Unit,
+  onPickOnline: (OnlineHit) -> Unit = {},
 ) {
   var query by rememberSaveable { mutableStateOf(initialQuery) }
+  var searchTrigger by remember { mutableIntStateOf(0) }
+  val keyboard = LocalSoftwareKeyboardController.current
   val q = query.trim()
   fun hit(vararg s: String) = s.any { it.contains(q, ignoreCase = true) }
   // 按词查手机素材库：打字停 200 毫秒再查（跟着打字变的东西不动画，MOTION 1.4）
@@ -97,6 +111,13 @@ fun SearchScreen(
     delay(200)
     found = searchPhone(q)
   }
+  val onlineState = rememberOnlineSearch(
+    query = q,
+    enabled = searchOnline != null || demo,
+    demo = demo,
+    searchFn = searchOnline,
+    triggerSeq = searchTrigger,
+  )
   val phoneName = str(R.string.device_phone)
   val jobHits = if (q.isEmpty()) emptyList() else items.filter { hit(it.job.title, siteLabel(it.job), it.job.src) }.map { item ->
     Hit(item.job.thumb, item.job.audio, item.job.title, item.where == Where.Computer, jobState(item)) { onOpenJob(item) }
@@ -104,6 +125,8 @@ fun SearchScreen(
   val assetHits = if (q.isEmpty()) emptyList() else
     (if (searchPhone != null) found else phone.filter { hit(it.title, it.src) }).map { a -> Hit(a.thumb, a.kind == "audio", a.title, false, dotJoin(a.fmt, a.dur)) { onOpenAsset(a, false) } } +
       (if (mac == null) emptyList() else macAssets.filter { hit(it.title, it.src) }.map { a -> Hit(a.thumb, a.kind == "audio", a.title, true, dotJoin(a.fmt, a.dur)) { onOpenAsset(a, true) } })
+  val hasOnlineSection = onlineState !is OnlineSearchState.Idle &&
+    !(onlineState is OnlineSearchState.Empty && jobHits.isEmpty() && assetHits.isEmpty())
   val state = rememberLazyListState()
   GlassScaffold(title = str(R.string.search_title), titleMode = TitleMode.Inline) { padding ->
     LazyColumn(
@@ -111,12 +134,12 @@ fun SearchScreen(
       state = state,
       contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 6.dp, bottom = padding.calculateBottomPadding() + 20.dp),
     ) {
-      item(key = "field") { SearchField(query, { query = it }) }
+      item(key = "field") { SearchField(query, { query = it }, onSearch = { keyboard?.hide(); searchTrigger++ }) }
       when {
         q.isEmpty() -> item(key = "hint") {
           Text(str(R.string.search_hint), style = LibreGetType.subheadline, color = Palette.ink3, modifier = Modifier.padding(start = 4.dp, top = 14.dp))
         }
-        jobHits.isEmpty() && assetHits.isEmpty() -> item(key = "none") {
+        jobHits.isEmpty() && assetHits.isEmpty() && !hasOnlineSection -> item(key = "none") {
           Column(Modifier.fillMaxWidth().padding(top = 80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(Sym.magnifyingglass, size = 36.dp, tint = Palette.ink4)
             Text(str(R.string.search_none, q), style = LibreGetType.headline, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
@@ -130,6 +153,25 @@ fun SearchScreen(
           if (assetHits.isNotEmpty()) {
             item(key = "h-assets") { SectionLabel(str(R.string.search_library), str(R.string.search_count_assets, assetHits.size)) }
             item(key = "assets") { ResultCard(assetHits, mac?.name ?: "", phoneName) }
+          }
+          if (hasOnlineSection) {
+            val detail = when (val st = onlineState) {
+              is OnlineSearchState.Results -> str(R.string.search_count_jobs, st.hits.size)
+              OnlineSearchState.Loading -> "…"
+              OnlineSearchState.Empty -> "0"
+              is OnlineSearchState.Error -> "!"
+              OnlineSearchState.Idle -> ""
+            }
+            item(key = "h-online") { SectionLabel(str(R.string.search_online), detail) }
+            item(key = "online") {
+              when (val st = onlineState) {
+                OnlineSearchState.Loading -> OnlineStatusCard(str(R.string.search_online_loading))
+                is OnlineSearchState.Results -> OnlineResultsCard(st.hits, onPick = onPickOnline)
+                OnlineSearchState.Empty -> OnlineStatusCard(str(R.string.search_online_empty))
+                is OnlineSearchState.Error -> OnlineStatusCard(st.message, isError = true)
+                OnlineSearchState.Idle -> {}
+              }
+            }
           }
         }
       }
@@ -152,7 +194,7 @@ private fun jobState(item: DownloadItem): String = when (viewOf(item.job)) {
 
 /** 搜索框：浅灰圆角框（内容里的，不是玻璃），左边放大镜，有字时右边清除 */
 @Composable
-private fun SearchField(value: String, onChange: (String) -> Unit) {
+private fun SearchField(value: String, onChange: (String) -> Unit, onSearch: () -> Unit = {}) {
   val placeholder = str(R.string.search_placeholder)
   val clear = str(R.string.search_clear)
   Row(
@@ -173,6 +215,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
       textStyle = LibreGetType.body.copy(color = Palette.ink),
       cursorBrush = SolidColor(Palette.accent),
       keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+      keyboardActions = KeyboardActions(onSearch = { onSearch() }),
       modifier = Modifier.weight(1f).padding(vertical = 10.dp).semantics { contentDescription = placeholder },
       decorationBox = { inner ->
         Box(contentAlignment = Alignment.CenterStart) {

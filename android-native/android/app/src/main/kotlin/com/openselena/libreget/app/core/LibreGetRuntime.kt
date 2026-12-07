@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.openselena.libreget.app.BuildConfig
+import com.openselena.libreget.app.ui.parts.OnlineHit
 import com.openselena.libreget.core.LibreGetTls
 import com.openselena.libreget.engine.LibreGetEngine
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -203,8 +204,12 @@ object LibreGetRuntime {
       // 素材库这时才查得到：让界面重查一次
       _libraryVersion.update { it + 1 }
       refreshEngineStatus()
-      // 上次没存进 MediaStore 的（存的过程中 App 被结束了）补存
-      scope.launch { MediaSaver.catchUp(c) }
+      // 上次没存进 MediaStore 的（存的过程中 App 被结束了）补存，并清理系统相册已删除的失效记录
+      scope.launch {
+        val exported = MediaSaver.catchUp(c)
+        val pruned = MediaSaver.verifyAll(c)
+        if (exported > 0 || pruned > 0) _libraryVersion.update { it + 1 }
+      }
       watchService()
     } catch (e: Throwable) {
       initError = e.message ?: e.toString()
@@ -378,6 +383,21 @@ object LibreGetRuntime {
     return c.probe(url, token)
   }
 
+  suspend fun searchOnline(query: String, platform: String = "youtube", maxResults: Int = 6, cancel: CancelToken): List<OnlineHit> = withContext(Dispatchers.IO) {
+    val c = core ?: throw notReady()
+    c.searchVideos(query, platform, maxResults.toUInt(), cancel).map { h ->
+      OnlineHit(
+        id = h.id,
+        title = h.title,
+        url = h.url,
+        channel = h.uploader,
+        duration = clock(h.duration),
+        thumb = h.thumbnailUrl,
+        platform = h.platform,
+      )
+    }
+  }
+
   private val prefetchLock = Any()
   private var prefetchUrl: String? = null
   private var prefetchToken: CancelToken? = null
@@ -424,7 +444,36 @@ object LibreGetRuntime {
 
   suspend fun library(kind: String?, search: String?, limit: Int, offset: Int): LibraryPage = withContext(Dispatchers.IO) {
     val c = core ?: return@withContext LibraryPage(emptyList(), 0u)
-    c.library(LibraryQuery(kind = kind, search = search, limit = limit.toUInt(), offset = offset.toUInt()))
+    val q = LibraryQuery(kind = kind, search = search, limit = limit.toUInt(), offset = offset.toUInt())
+    var page = c.library(q)
+    if (MediaSaver.verifyPage(c, page.items) > 0) {
+      page = c.library(q)
+    }
+    page
+  }
+
+  private val libraryVerifyBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+  fun verifyLibraryOnResume() {
+    val c = core ?: return
+    if (!libraryVerifyBusy.compareAndSet(false, true)) return
+    scope.launch(Dispatchers.IO) {
+      try {
+        if (MediaSaver.verifyAll(c) > 0) {
+          _libraryVersion.update { it + 1 }
+        }
+      } finally {
+        libraryVerifyBusy.set(false)
+      }
+    }
+  }
+
+  suspend fun pruneIfMissingAsset(id: Long): Boolean = withContext(Dispatchers.IO) {
+    val c = core ?: return@withContext false
+    val asset = runCatching { c.asset(id) }.getOrNull() ?: return@withContext false
+    val pruned = MediaSaver.pruneIfMissing(c, asset)
+    if (pruned) _libraryVersion.update { it + 1 }
+    pruned
   }
 
   suspend fun asset(id: Long): MobileAsset? = withContext(Dispatchers.IO) { runCatching { core?.asset(id) }.getOrNull() }

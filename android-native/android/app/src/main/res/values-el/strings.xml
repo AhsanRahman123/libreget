@@ -111,6 +111,7 @@
   <string name="detail_save_as">Αποθήκευση ως</string>
   <string name="detail_pick">Επιλογή ποιότητας</string>
   <string name="detail_decide_later">Επιλογή μετά την ανάλυση</string>
+  <string name="home_placeholder">Επικολλήστε σύνδεσμο ή αναζητήστε βίντεο &amp; μουσική</string>
   <string name="composer_placeholder">Επικολλήστε σύνδεσμο βίντεο, μουσικής ή εικόνας</string>
   <string name="composer_paste">Επικόλληση</string>
   <string name="composer_dest_a11y">Προορισμός</string>
@@ -163,8 +164,8 @@
   <string name="asset_when">Ημερομηνία</string>
   <string name="asset_where">Θέση</string>
   <string name="asset_tags">Ετικέτες</string>
-  <string name="search_placeholder">Αναζήτηση τίτλων, πηγών, ετικετών</string>
-  <string name="search_hint">Αναζήτηση σε λήψεις και βιβλιοθήκη</string>
+  <string name="search_placeholder">Αναζήτηση στη βιβλιοθήκη ή στο YouTube</string>
+  <string name="search_hint">Αναζητήστε αποθηκευμένα αρχεία ή πληκτρολογήστε τίτλο για YouTube</string>
   <string name="search_state_pick">Αναμονή επιλογής ποιότητας</string>
   <string name="search_state_probe">Λήψη στοιχείων</string>
   <string name="search_state_done">Ολοκληρώθηκε</string>
@@ -175,6 +176,10 @@
   <string name="search_title">Αναζήτηση</string>
   <string name="search_count_jobs">%1$d</string>
   <string name="search_count_assets">%1$d στοιχεία</string>
+  <string name="search_online">Διαδίκτυο</string>
+  <string name="search_online_loading">Αναζήτηση στο YouTube…</string>
+  <string name="search_online_empty">Δεν βρέθηκαν διαδικτυακά βίντεο</string>
+  <string name="search_online_error">Αποτυχία διαδικτυακής αναζήτησης</string>
   <string name="search_none">Κανένα αποτέλεσμα για «%1$s»</string>
   <string name="computers_title">Διαχείριση υπολογιστών</string>
   <string name="computers_illus_a11y">Ρυθμίσεις LibreGet</string>

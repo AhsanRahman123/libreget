@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.openselena.libreget.app.R
 import com.openselena.libreget.app.core.LibreGetRuntime
+import com.openselena.libreget.app.ui.parts.SiteMark
 import com.openselena.libreget.app.ui.parts.Str
 import com.openselena.libreget.app.ui.parts.dotJoin
 import com.openselena.libreget.app.ui.parts.str
@@ -85,7 +86,7 @@ fun AccountsScreen(onBack: () -> Unit, demo: Boolean = false) {
           GroupedRow(
             title = acc.name,
             subtitle = dotJoin(howLabel, countLabel),
-            sf = Sym.lock,
+            leading = { SiteMark(acc.siteKey, size = 22.dp, tint = Palette.ink2) },
             chevron = true,
             onClick = { selectedAccount = acc },
           )
@@ -101,7 +102,7 @@ fun AccountsScreen(onBack: () -> Unit, demo: Boolean = false) {
           title = s.name,
           subtitle = s.gain,
           value = if (signedIn) str(R.string.accounts_signed_in_badge) else null,
-          sf = Sym.globe,
+          leading = { SiteMark(s.id, size = 22.dp, tint = Palette.ink2) },
           chevron = true,
           onClick = { LibreGetRuntime.requestLogin(s.id, verify = false, incognito = incognito) },
         )

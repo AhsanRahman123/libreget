@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -68,8 +69,14 @@ import com.openselena.libreget.app.demo.ComposerMode
 import com.openselena.libreget.app.demo.Sheet
 import com.openselena.libreget.app.extractClipboardLink
 import com.openselena.libreget.app.model.Computer
+import com.openselena.libreget.app.ui.parts.OnlineHit
+import com.openselena.libreget.app.ui.parts.OnlineResultsCard
+import com.openselena.libreget.app.ui.parts.OnlineSearchState
+import com.openselena.libreget.app.ui.parts.OnlineStatusCard
 import com.openselena.libreget.app.ui.parts.SiteMark
 import com.openselena.libreget.app.ui.parts.Str
+import com.openselena.libreget.app.ui.parts.isOnlineSearchQuery
+import com.openselena.libreget.app.ui.parts.rememberOnlineSearch
 import com.openselena.libreget.app.ui.parts.str
 import com.openselena.libreget.app.ui.parts.Ease
 import com.openselena.libreget.app.ui.parts.LiveProgressBar
@@ -108,6 +115,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import uniffi.libreget_mobile.CancelToken
 
 /** 保存格式（桌面端 pages/downloads/model.ts 的 FMT，同一套说法） */
 enum class FmtChoice(@StringRes val label: Int) {
@@ -137,8 +145,14 @@ fun platOf(url: String): String? {
     "youtube.com" in u || "youtu.be" in u -> "youtube"
     "bilibili.com" in u || "b23.tv" in u -> "bilibili"
     "x.com/" in u || "twitter.com" in u -> "x"
-    "tiktok.com" in u || "douyin.com" in u -> "tiktok"
+    "douyin.com" in u || "iesdouyin.com" in u -> "douyin"
+    "tiktok.com" in u -> "tiktok"
     "instagram.com" in u -> "instagram"
+    "facebook.com" in u || "fb.watch" in u -> "facebook"
+    "twitch.tv" in u -> "twitch"
+    "reddit.com" in u || "redd.it" in u -> "reddit"
+    "nicovideo.jp" in u -> "niconico"
+    "xiaohongshu.com" in u || "xhslink.com" in u || "rednote.com" in u -> "xiaohongshu"
     else -> null
   }
 }
@@ -148,6 +162,11 @@ fun platOf(url: String): String? {
 private fun glowOf(plat: String?): Color = when (plat) {
   "youtube" -> Color(0xFFFF0033)
   "bilibili" -> Color(0xFFFB7299)
+  "douyin" -> Color(0xFFFE2C55)
+  "facebook" -> Color(0xFF0866FF)
+  "twitch" -> Color(0xFF9146FF)
+  "reddit" -> Color(0xFFFF4500)
+  "xiaohongshu" -> Color(0xFFFF2442)
   "x" -> Color(0xFF8B8B8B)
   else -> Palette.accent
 }
@@ -210,10 +229,13 @@ fun ComposerCard(
   focusSeq: Int = 0,
   startedAt: Long = 0,
   error: String? = null,
+  demo: Boolean = false,
   onConnect: () -> Unit = {},
   onSubmit: (url: String, macId: String?, FmtChoice) -> Unit = { _, _, _ -> },
   onStop: () -> Unit = {},
   onPrefetch: (String) -> Unit = {},
+  searchOnline: (suspend (String, CancelToken) -> List<OnlineHit>)? = null,
+  onPickOnline: (OnlineHit) -> Unit = {},
 ) {
   // 去向：哪台电脑（id），空 = 这台手机。默认最近用过的那台（macs 按最近用过排）
   val mac = macs.firstOrNull()
@@ -228,6 +250,27 @@ fun ComposerCard(
   val keyboard = LocalSoftwareKeyboardController.current
   val reading = mode == ComposerMode.Reading
   val plat = platOf(value.text)
+  var searchTrigger by remember { mutableIntStateOf(0) }
+  val searchEnabled = !inSheet && !reading && (searchOnline != null || demo)
+  val onlineState = rememberOnlineSearch(
+    query = value.text,
+    enabled = searchEnabled,
+    demo = demo,
+    searchFn = searchOnline,
+    triggerSeq = searchTrigger,
+  )
+  val isKeywordSearch = searchEnabled && isOnlineSearchQuery(value.text)
+  val submitOrSearch: () -> Unit = {
+    val raw = value.text.trim()
+    if (raw.isNotBlank()) {
+      keyboard?.hide()
+      if (searchEnabled && isOnlineSearchQuery(raw)) {
+        searchTrigger++
+      } else {
+        onSubmit(raw, destMac?.id, fmt)
+      }
+    }
+  }
   val windowInfo = LocalWindowInfo.current
   LaunchedEffect(autoFocus, focusSeq) {
     if (autoFocus) {
@@ -264,8 +307,9 @@ fun ComposerCard(
   val drift2 = spin?.animateFloat(0f, 1f, infiniteRepeatable(tween(2900, easing = LinearEasing)), label = "glowDrift2")
   val glowIn = remember { Animatable(0f) }
   LaunchedEffect(reading) { if (reading) glowIn.animateTo(1f, tween(300, easing = Ease.OutQuint)) else glowIn.snapTo(0f) }
+  Column(modifier.fillMaxWidth()) {
   Column(
-    modifier
+    Modifier
       .fillMaxWidth()
       .then(surface)
       .then(if (reading) Modifier.drawBehind {
@@ -306,7 +350,7 @@ fun ComposerCard(
         if (plat != null) {
           SiteMark(plat, size = 18.dp, modifier = Modifier.padding(top = 2.dp))
         }
-        val placeholder = str(R.string.composer_placeholder)
+        val placeholder = str(if (!inSheet && (searchOnline != null || demo)) R.string.home_placeholder else R.string.composer_placeholder)
         BasicTextField(
           value = value,
           onValueChange = { value = it },
@@ -314,8 +358,11 @@ fun ComposerCard(
           maxLines = 2,
           textStyle = (if (value.text.isEmpty()) LibreGetType.body else LibreGetType.subheadline.monospaced()).copy(color = Palette.ink),
           cursorBrush = SolidColor(Palette.accent),
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-          keyboardActions = KeyboardActions(onGo = { if (value.text.isNotBlank()) { keyboard?.hide(); onSubmit(value.text.trim(), destMac?.id, fmt) } }),
+          keyboardOptions = KeyboardOptions(
+            keyboardType = if (inSheet) KeyboardType.Uri else KeyboardType.Text,
+            imeAction = if (isKeywordSearch) ImeAction.Search else ImeAction.Go,
+          ),
+          keyboardActions = KeyboardActions(onGo = { submitOrSearch() }, onSearch = { submitOrSearch() }),
           modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = placeholder },
           decorationBox = { inner ->
             Box(contentAlignment = Alignment.CenterStart) {
@@ -324,6 +371,18 @@ fun ComposerCard(
             }
           },
         )
+        if (!inSheet && value.text.isNotEmpty()) {
+          Box(
+            Modifier
+              .size(28.dp)
+              .clip(CircleShape)
+              .clickable(role = Role.Button) { value = TextFieldValue("") }
+              .semantics { contentDescription = str(R.string.search_clear) },
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(Sym.xmarkCircle, size = 18.dp, tint = Palette.ink3)
+          }
+        }
       }
       // 第二行：粘贴、去向、格式、发送
       Row(
@@ -366,7 +425,12 @@ fun ComposerCard(
             Chip(fmtLabel)
           }
         }
-        SendButton(enabled = value.text.isNotBlank(), label = str(R.string.composer_send), onClick = { keyboard?.hide(); onSubmit(value.text.trim(), destMac?.id, fmt) })
+        SendButton(
+          enabled = value.text.isNotBlank(),
+          sf = if (isKeywordSearch) Sym.magnifyingglass else Sym.arrowUp,
+          label = str(if (isKeywordSearch) R.string.tab_search else R.string.composer_send),
+          onClick = submitOrSearch,
+        )
       }
       if (error != null) {
         // 加任务失败（链接不完整这类）：链接留着，下面一行说原因（橙色小字，和电脑连不上的提示同一个位置）
@@ -388,6 +452,17 @@ fun ComposerCard(
     }
     }
     }
+  }
+  if (searchEnabled && onlineState !is OnlineSearchState.Idle) {
+    Spacer(Modifier.height(12.dp))
+    when (val st = onlineState) {
+      OnlineSearchState.Idle -> {}
+      OnlineSearchState.Loading -> OnlineStatusCard(str(R.string.search_online_loading))
+      is OnlineSearchState.Results -> OnlineResultsCard(st.hits, onPick = onPickOnline)
+      OnlineSearchState.Empty -> OnlineStatusCard(str(R.string.search_online_empty))
+      is OnlineSearchState.Error -> OnlineStatusCard(st.message, isError = true)
+    }
+  }
   }
 }
 
@@ -486,7 +561,7 @@ private fun IconButton(sf: String, label: String, onClick: () -> Unit) {
 
 /** 圆形发送钮：近黑、白色向上箭头；没输入时灰（桌面端输入框右下角） */
 @Composable
-private fun SendButton(enabled: Boolean, label: String, onClick: () -> Unit) {
+private fun SendButton(enabled: Boolean, label: String, sf: String = Sym.arrowUp, onClick: () -> Unit) {
   Box(
     Modifier
       .padding(start = 6.dp)
@@ -497,6 +572,6 @@ private fun SendButton(enabled: Boolean, label: String, onClick: () -> Unit) {
       .semantics { contentDescription = label },
     contentAlignment = Alignment.Center,
   ) {
-    Icon(Sym.arrowUp, size = 18.dp, weight = FontWeight.SemiBold, tint = if (enabled) Palette.onInk else Palette.ink4)
+    Icon(sf, size = 18.dp, weight = FontWeight.SemiBold, tint = if (enabled) Palette.onInk else Palette.ink4)
   }
 }

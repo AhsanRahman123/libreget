@@ -177,7 +177,10 @@ fun addOptions(url: String, fmt: FmtChoice, isPage: Boolean?, pageTitle: String?
 object AssetOps {
   private suspend fun intentFor(context: Context, id: Long, action: String): Intent? {
     val a = LibreGetRuntime.asset(id) ?: return null
-    val uri = MediaSaver.uriFor(a) ?: return null
+    val uri = MediaSaver.uriFor(a) ?: run {
+      LibreGetRuntime.pruneIfMissingAsset(id)
+      return null
+    }
     val mime = MediaSaver.mimeOf(a.path, a.kind)
     return Intent(action).apply {
       if (action == Intent.ACTION_SEND) { type = mime; putExtra(Intent.EXTRA_STREAM, uri); putExtra(Intent.EXTRA_TITLE, a.title) }

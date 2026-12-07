@@ -29,4 +29,92 @@ class MediaSaverTest {
     assertEquals("Custom folder", MediaSaver.treeFolderLabel("primary:"))
     assertEquals("Custom folder", MediaSaver.treeFolderLabel(""))
   }
+
+  @Test
+  fun classifyAssetVerification_distinguishesMissingUnreadableAndActive() {
+    assertEquals(
+      MediaSaver.VerifyOutcome.Present,
+      MediaSaver.classifyAssetVerification(
+        hasUri = true,
+        uriCheck = MediaSaver.VerifyOutcome.Present,
+        hasFile = false,
+        fileExists = false,
+        fileStorageMounted = true,
+        legacyPathExists = false,
+        ageMs = 60_000L,
+      ),
+    )
+    assertEquals(
+      MediaSaver.VerifyOutcome.Missing,
+      MediaSaver.classifyAssetVerification(
+        hasUri = true,
+        uriCheck = MediaSaver.VerifyOutcome.Missing,
+        hasFile = false,
+        fileExists = false,
+        fileStorageMounted = true,
+        legacyPathExists = false,
+        ageMs = 60_000L,
+      ),
+    )
+    assertEquals(
+      MediaSaver.VerifyOutcome.Unreadable,
+      MediaSaver.classifyAssetVerification(
+        hasUri = true,
+        uriCheck = MediaSaver.VerifyOutcome.Unreadable,
+        hasFile = false,
+        fileExists = false,
+        fileStorageMounted = true,
+        legacyPathExists = false,
+        ageMs = 60_000L,
+      ),
+    )
+    assertEquals(
+      MediaSaver.VerifyOutcome.Missing,
+      MediaSaver.classifyAssetVerification(
+        hasUri = false,
+        uriCheck = null,
+        hasFile = true,
+        fileExists = false,
+        fileStorageMounted = true,
+        legacyPathExists = false,
+        ageMs = 60_000L,
+      ),
+    )
+    assertEquals(
+      MediaSaver.VerifyOutcome.Unreadable,
+      MediaSaver.classifyAssetVerification(
+        hasUri = false,
+        uriCheck = null,
+        hasFile = true,
+        fileExists = false,
+        fileStorageMounted = false,
+        legacyPathExists = false,
+        ageMs = 60_000L,
+      ),
+    )
+    assertEquals(
+      MediaSaver.VerifyOutcome.Unreadable,
+      MediaSaver.classifyAssetVerification(
+        hasUri = false,
+        uriCheck = null,
+        hasFile = false,
+        fileExists = false,
+        fileStorageMounted = true,
+        legacyPathExists = false,
+        ageMs = 2_000L,
+      ),
+    )
+    assertEquals(
+      MediaSaver.VerifyOutcome.Missing,
+      MediaSaver.classifyAssetVerification(
+        hasUri = false,
+        uriCheck = null,
+        hasFile = false,
+        fileExists = false,
+        fileStorageMounted = true,
+        legacyPathExists = false,
+        ageMs = 20_000L,
+      ),
+    )
+  }
 }

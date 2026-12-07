@@ -111,6 +111,7 @@
   <string name="detail_save_as">Будет сохранено как</string>
   <string name="detail_pick">Выбор качества</string>
   <string name="detail_decide_later">Определится после анализа</string>
+  <string name="home_placeholder">Вставьте ссылку или найдите видео и музыку</string>
   <string name="composer_placeholder">Вставьте ссылку на видео, музыку или фото</string>
   <string name="composer_paste">Вставить</string>
   <string name="composer_dest_a11y">Куда скачать</string>
@@ -163,8 +164,8 @@
   <string name="asset_when">Скачано</string>
   <string name="asset_where">Расположение</string>
   <string name="asset_tags">Теги</string>
-  <string name="search_placeholder">Поиск по названию, источнику, тегам</string>
-  <string name="search_hint">Поиск загрузок и медиатеки на всех устройствах</string>
+  <string name="search_placeholder">Поиск в медиатеке и онлайн-видео и музыке</string>
+  <string name="search_hint">Ищите среди загрузок или введите название для поиска на YouTube</string>
   <string name="search_state_pick">Ожидает выбора качества</string>
   <string name="search_state_probe">Получение данных</string>
   <string name="search_state_done">Готово</string>
@@ -175,6 +176,10 @@
   <string name="search_title">Поиск</string>
   <string name="search_count_jobs">%1$d</string>
   <string name="search_count_assets">%1$d шт.</string>
+  <string name="search_online">Онлайн</string>
+  <string name="search_online_loading">Поиск на YouTube…</string>
+  <string name="search_online_empty">Онлайн-видео не найдены</string>
+  <string name="search_online_error">Не удалось выполнить онлайн-поиск</string>
   <string name="search_none">Ничего не найдено по «%1$s»</string>
   <string name="computers_title">Компьютеры</string>
   <string name="computers_illus_a11y">Настройки LibreGet на компьютере</string>

@@ -111,6 +111,7 @@
   <string name="detail_save_as">將儲存為</string>
   <string name="detail_pick">選擇畫質</string>
   <string name="detail_decide_later">讀取後決定</string>
+  <string name="home_placeholder">貼上連結或搜尋影片與音樂</string>
   <string name="composer_placeholder">貼上影片、音樂或圖片連結</string>
   <string name="composer_paste">貼上</string>
   <string name="composer_dest_a11y">下載位置</string>
@@ -163,8 +164,8 @@
   <string name="asset_when">下載時間</string>
   <string name="asset_where">位置</string>
   <string name="asset_tags">標籤</string>
-  <string name="search_placeholder">搜尋標題、來源、標籤</string>
-  <string name="search_hint">跨所有裝置搜尋下載與素材庫：標題、來源、標籤</string>
+  <string name="search_placeholder">搜尋素材庫或線上影片與音樂</string>
+  <string name="search_hint">搜尋已儲存的下載內容，或輸入名稱搜尋 YouTube 影片與音樂</string>
   <string name="search_state_pick">等待你選擇畫質</string>
   <string name="search_state_probe">正在取得資訊</string>
   <string name="search_state_done">完成</string>
@@ -175,6 +176,10 @@
   <string name="search_title">搜尋</string>
   <string name="search_count_jobs">%1$d</string>
   <string name="search_count_assets">%1$d 項</string>
+  <string name="search_online">線上搜尋</string>
+  <string name="search_online_loading">正在搜尋 YouTube…</string>
+  <string name="search_online_empty">找不到線上影片</string>
+  <string name="search_online_error">線上搜尋失敗</string>
   <string name="search_none">找不到「%1$s」的相關結果</string>
   <string name="computers_title">管理電腦</string>
   <string name="computers_illus_a11y">電腦端 LibreGet 設定</string>

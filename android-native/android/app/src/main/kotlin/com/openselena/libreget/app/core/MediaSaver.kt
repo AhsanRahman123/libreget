@@ -29,6 +29,7 @@ import uniffi.libreget_mobile.LibraryQuery
 import uniffi.libreget_mobile.MobileAsset
 import uniffi.libreget_mobile.MobileCore
 import java.io.File
+import java.io.FileNotFoundException
 import kotlin.math.max
 
 /**
@@ -44,6 +45,10 @@ object MediaSaver {
   private val lock = Mutex()
 
   enum class Place { Movies, Pictures, Music, Downloads }
+
+  internal enum class VerifyOutcome { Present, Missing, Unreadable }
+
+  private const val ORPHAN_GRACE_MS = 15_000L
 
   fun init(context: Context) {
     app = context.applicationContext
@@ -105,10 +110,14 @@ object MediaSaver {
 
   /** Content or FileProvider URI for opening/sharing the asset. */
   fun uriFor(a: MobileAsset): Uri? {
-    prefs.getString("uri:${a.id}", null)?.let { return Uri.parse(it) }
+    prefs.getString("uri:${a.id}", null)?.let { raw ->
+      val u = Uri.parse(raw)
+      return if (verifyUri(u) == VerifyOutcome.Missing) null else u
+    }
     val f = prefs.getString("file:${a.id}", null)?.let(::File)
       ?: File(a.path).takeIf { it.isFile }
       ?: return null
+    if (!f.isFile) return null
     return runCatching { FileProvider.getUriForFile(app, "${app.packageName}.files", f) }.getOrNull()
   }
 
@@ -198,17 +207,152 @@ object MediaSaver {
       }.onFailure { Log.w(TAG, "Failed deleting exported document", it) }
     }
     prefs.getString("file:$id", null)?.let { File(it).delete() }
+    clearLocalMeta(id)
+  }
+
+  private fun clearLocalMeta(id: Long) {
     File(thumbs, "$id.jpg").delete()
     prefs.edit { remove("uri:$id"); remove("file:$id"); remove("place:$id"); remove("custom_label:$id") }
   }
 
-  suspend fun catchUp(core: MobileCore) = withContext(Dispatchers.IO) {
-    val page = runCatching { core.library(LibraryQuery(kind = null, search = null, limit = 1000u, offset = 0u)) }.getOrNull() ?: return@withContext
+  suspend fun catchUp(core: MobileCore): Int = withContext(Dispatchers.IO) {
+    var exported = 0
+    val page = runCatching { core.library(LibraryQuery(kind = null, search = null, limit = 1000u, offset = 0u)) }.getOrNull() ?: return@withContext 0
     for (a in page.items) {
       val f = File(a.path)
       if (!f.isFile) continue
-      if (saved(a.id)) f.delete() else save(core, a.id, null)
+      if (saved(a.id)) f.delete()
+      else {
+        save(core, a.id, null)
+        if (saved(a.id)) exported++
+      }
     }
+    exported
+  }
+
+  internal fun classifyAssetVerification(
+    hasUri: Boolean,
+    uriCheck: VerifyOutcome?,
+    hasFile: Boolean,
+    fileExists: Boolean,
+    fileStorageMounted: Boolean,
+    legacyPathExists: Boolean,
+    ageMs: Long,
+  ): VerifyOutcome {
+    if (hasUri) return uriCheck ?: VerifyOutcome.Unreadable
+    if (hasFile) {
+      if (fileExists) return VerifyOutcome.Present
+      return if (fileStorageMounted) VerifyOutcome.Missing else VerifyOutcome.Unreadable
+    }
+    if (legacyPathExists) return VerifyOutcome.Present
+    return if (ageMs >= ORPHAN_GRACE_MS) VerifyOutcome.Missing else VerifyOutcome.Unreadable
+  }
+
+  private fun verifyUri(uri: Uri): VerifyOutcome {
+    val resolver = app.contentResolver
+    if ("content".equals(uri.scheme, ignoreCase = true) && MediaStore.AUTHORITY == uri.authority) {
+      val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.IS_TRASHED)
+      } else {
+        arrayOf(MediaStore.MediaColumns._ID)
+      }
+      val rowOutcome: VerifyOutcome? = try {
+        resolver.query(uri, projection, null, null, null)?.use { c ->
+          if (!c.moveToFirst()) return VerifyOutcome.Missing
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val trashIdx = c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+            if (trashIdx >= 0 && c.getInt(trashIdx) == 1) return VerifyOutcome.Missing
+          }
+          null
+        } ?: return VerifyOutcome.Missing
+      } catch (_: SecurityException) {
+        return VerifyOutcome.Unreadable
+      } catch (_: Exception) {
+        null
+      }
+      if (rowOutcome != null) return rowOutcome
+    }
+    return try {
+      resolver.openAssetFileDescriptor(uri, "r")?.use { }
+        ?.let { VerifyOutcome.Present } ?: VerifyOutcome.Missing
+    } catch (_: FileNotFoundException) {
+      VerifyOutcome.Missing
+    } catch (_: SecurityException) {
+      VerifyOutcome.Unreadable
+    } catch (e: Exception) {
+      Log.w(TAG, "Unable to verify asset URI $uri", e)
+      VerifyOutcome.Unreadable
+    }
+  }
+
+  private fun isPathVolumeMounted(f: File): Boolean = try {
+    if (f.path.startsWith(app.filesDir.path)) true
+    else {
+      val state = Environment.getExternalStorageState(f)
+      state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY
+    }
+  } catch (_: IllegalArgumentException) {
+    true
+  }
+
+  private fun checkAssetOutcome(a: MobileAsset, nowMs: Long = System.currentTimeMillis()): VerifyOutcome {
+    val rawUri = prefs.getString("uri:${a.id}", null)
+    val rawFile = prefs.getString("file:${a.id}", null)
+    val legacyExists = a.path.isNotBlank() && File(a.path).isFile
+    if (legacyExists) return VerifyOutcome.Present
+    val uriOutcome = rawUri?.let { verifyUri(Uri.parse(it)) }
+    val fileObj = rawFile?.let(::File)
+    return classifyAssetVerification(
+      hasUri = rawUri != null,
+      uriCheck = uriOutcome,
+      hasFile = fileObj != null,
+      fileExists = fileObj?.isFile == true,
+      fileStorageMounted = fileObj?.let(::isPathVolumeMounted) ?: true,
+      legacyPathExists = false,
+      ageMs = (nowMs - a.createdAt).coerceAtLeast(0L),
+    )
+  }
+
+  suspend fun pruneIfMissing(core: MobileCore, asset: MobileAsset): Boolean = withContext(Dispatchers.IO) {
+    if (!::app.isInitialized || !::prefs.isInitialized) return@withContext false
+    if (checkAssetOutcome(asset) != VerifyOutcome.Missing) return@withContext false
+    lock.withLock {
+      if (checkAssetOutcome(asset) != VerifyOutcome.Missing) return@withContext false
+      clearLocalMeta(asset.id)
+      runCatching { core.deleteAsset(asset.id, false) }
+        .onFailure { Log.w(TAG, "Failed pruning missing asset ${asset.id}", it) }
+        .isSuccess
+    }
+  }
+
+  suspend fun verifyPage(core: MobileCore, items: List<MobileAsset>): Int = withContext(Dispatchers.IO) {
+    if (!::app.isInitialized || !::prefs.isInitialized || items.isEmpty()) return@withContext 0
+    var pruned = 0
+    for (asset in items) {
+      if (pruneIfMissing(core, asset)) pruned++
+    }
+    pruned
+  }
+
+  suspend fun verifyAll(core: MobileCore): Int = withContext(Dispatchers.IO) {
+    if (!::app.isInitialized || !::prefs.isInitialized) return@withContext 0
+    var prunedTotal = 0
+    var offset = 0
+    val batchSize = 200
+    while (true) {
+      val page = runCatching {
+        core.library(LibraryQuery(kind = null, search = null, limit = batchSize.toUInt(), offset = offset.toUInt()))
+      }.getOrNull() ?: break
+      if (page.items.isEmpty()) break
+      var prunedInBatch = 0
+      for (asset in page.items) {
+        if (pruneIfMissing(core, asset)) prunedInBatch++
+      }
+      prunedTotal += prunedInBatch
+      if (page.items.size < batchSize) break
+      offset += page.items.size - prunedInBatch
+    }
+    prunedTotal
   }
 
   private data class ExportOutcome(val uri: Uri?, val filePath: String?, val customLabel: String?)

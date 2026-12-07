@@ -113,6 +113,7 @@
   <string name="detail_save_as">Will be saved as</string>
   <string name="detail_pick">Choose quality</string>
   <string name="detail_decide_later">Decided after reading</string>
+  <string name="home_placeholder">Paste a link or search videos &amp; music</string>
   <string name="composer_placeholder">Paste a video, music or image link</string>
   <string name="composer_paste">Paste</string>
   <string name="composer_dest_a11y">Where to download</string>
@@ -165,8 +166,8 @@
   <string name="asset_when">Downloaded</string>
   <string name="asset_where">Location</string>
   <string name="asset_tags">Tags</string>
-  <string name="search_placeholder">Search titles, sources, tags</string>
-  <string name="search_hint">Search downloads and library on all devices: titles, sources, tags</string>
+  <string name="search_placeholder">Search library or online videos &amp; music</string>
+  <string name="search_hint">Search saved downloads or type any title to search YouTube</string>
   <string name="search_state_pick">Waiting for you to pick a quality</string>
   <string name="search_state_probe">Getting info</string>
   <string name="search_state_done">Done</string>
@@ -177,6 +178,10 @@
   <string name="search_title">Search</string>
   <string name="search_count_jobs">%1$d</string>
   <string name="search_count_assets">%1$d items</string>
+  <string name="search_online">Online</string>
+  <string name="search_online_loading">Searching YouTube…</string>
+  <string name="search_online_empty">No online videos found</string>
+  <string name="search_online_error">Couldn’t search online</string>
   <string name="search_none">No results for “%1$s”</string>
   <string name="computers_title">Manage Computers</string>
   <string name="computers_illus_a11y">LibreGet settings on the computer</string>

@@ -111,6 +111,7 @@
   <string name="detail_save_as">ຈະບັນທຶກເປັນ</string>
   <string name="detail_pick">ເລືອກຄຸນນະພາບ</string>
   <string name="detail_decide_later">ເລືອກຫຼັງຈາກອ່ານ</string>
+  <string name="home_placeholder">ວາງລິ້ງ ຫຼື ຄົ້ນຫາວິດີໂອ ແລະ ເພງ</string>
   <string name="composer_placeholder">ວາງລິ້ງວິດີໂອ, ເພງ ຫຼື ຮູບ</string>
   <string name="composer_paste">ວາງ</string>
   <string name="composer_dest_a11y">ບ່ອນບັນທຶກ</string>
@@ -163,8 +164,8 @@
   <string name="asset_when">ເວລາ</string>
   <string name="asset_where">ສະຖານທີ່</string>
   <string name="asset_tags">ແທັກ</string>
-  <string name="search_placeholder">ຄົ້ນຫາຊື່, ແຫຼ່ງ, ແທັກ</string>
-  <string name="search_hint">ຄົ້ນຫາທຸກອຸປະກອນ</string>
+  <string name="search_placeholder">ຄົ້ນຫາໃນຫໍສະໝຸດ ຫຼື ວິດີໂອອອນລາຍ</string>
+  <string name="search_hint">ຄົ້ນຫາລາຍການທີ່ບັນທຶກໄວ້ ຫຼື ພິມຊື່ເພື່ອຄົ້ນຫາໃນ YouTube</string>
   <string name="search_state_pick">ລໍຖ້າເລືອກຄຸນນະພາບ</string>
   <string name="search_state_probe">ກຳລັງອ່ານຂໍ້ມູນ</string>
   <string name="search_state_done">ສຳເລັດ</string>
@@ -175,6 +176,10 @@
   <string name="search_title">ຄົ້ນຫາ</string>
   <string name="search_count_jobs">%1$d</string>
   <string name="search_count_assets">%1$d ລາຍການ</string>
+  <string name="search_online">ອອນລາຍ</string>
+  <string name="search_online_loading">ກຳລັງຄົ້ນຫາໃນ YouTube…</string>
+  <string name="search_online_empty">ບໍ່ພົບວິດີໂອອອນລາຍ</string>
+  <string name="search_online_error">ບໍ່ສາມາດຄົ້ນຫາອອນລາຍໄດ້</string>
   <string name="search_none">ບໍ່ພົບຜົນລັບ “%1$s”</string>
   <string name="computers_title">ຈັດການຄອມພິວເຕີ</string>
   <string name="computers_illus_a11y">ການຕັ້ງຄ່າ LibreGet ໃນຄອມພິວເຕີ</string>

@@ -50,8 +50,10 @@ import com.openselena.libreget.app.model.Computer
 import com.openselena.libreget.app.model.DownloadItem
 import com.openselena.libreget.app.model.Where
 import com.openselena.libreget.app.ui.parts.LibreGetLogo
+import com.openselena.libreget.app.ui.parts.OnlineHit
 import com.openselena.libreget.app.ui.parts.SiteMark
 import com.openselena.libreget.app.ui.parts.str
+import uniffi.libreget_mobile.CancelToken
 import com.openselena.libreget.app.ui.parts.Ease
 import com.openselena.libreget.app.ui.parts.LocalReducedMotion
 import com.openselena.libreget.app.ui.parts.springOf
@@ -83,12 +85,15 @@ fun HomeScreen(
   navigation: (@Composable () -> Unit)?,
   trailing: @Composable RowScope.() -> Unit,
   onConnect: () -> Unit,
+  demo: Boolean = false,
   onSubmit: (url: String, macId: String?, FmtChoice) -> Unit = { _, _, _ -> },
   onTry: (url: String) -> Unit = {},
   onPrefetch: (String) -> Unit = {},
+  searchOnline: (suspend (String, CancelToken) -> List<OnlineHit>)? = null,
+  onPickOnline: (OnlineHit) -> Unit = { onTry(it.url) },
 ) {
   GlassScaffold(navigation = navigation, trailing = trailing, topEdgeEffect = false) { padding ->
-    EmptyDownloads(macs, padding, onConnect, onSubmit, onTry, onPrefetch)
+    EmptyDownloads(macs, padding, onConnect, demo, onSubmit, onTry, onPrefetch, searchOnline, onPickOnline)
   }
 }
 
@@ -231,7 +236,17 @@ private fun EmptyDownloadsQueue(padding: PaddingValues, onGoHome: () -> Unit) {
 }
 
 @Composable
-private fun EmptyDownloads(macs: List<Computer>, padding: PaddingValues, onConnect: () -> Unit, onSubmit: (String, String?, FmtChoice) -> Unit, onTry: (String) -> Unit, onPrefetch: (String) -> Unit = {}) {
+private fun EmptyDownloads(
+  macs: List<Computer>,
+  padding: PaddingValues,
+  onConnect: () -> Unit,
+  demo: Boolean,
+  onSubmit: (String, String?, FmtChoice) -> Unit,
+  onTry: (String) -> Unit,
+  onPrefetch: (String) -> Unit = {},
+  searchOnline: (suspend (String, CancelToken) -> List<OnlineHit>)? = null,
+  onPickOnline: (OnlineHit) -> Unit = {},
+) {
   Box(
     Modifier
       .fillMaxSize()
@@ -247,7 +262,16 @@ private fun EmptyDownloads(macs: List<Computer>, padding: PaddingValues, onConne
       Spacer(Modifier.height(20.dp))
       Text(str(R.string.empty_title), style = LibreGetType.title2, textAlign = TextAlign.Center)
       Spacer(Modifier.height(24.dp))
-      ComposerCard(macs = macs, inSheet = false, onConnect = onConnect, onSubmit = onSubmit, onPrefetch = onPrefetch)
+      ComposerCard(
+        macs = macs,
+        inSheet = false,
+        demo = demo,
+        onConnect = onConnect,
+        onSubmit = onSubmit,
+        onPrefetch = onPrefetch,
+        searchOnline = searchOnline,
+        onPickOnline = onPickOnline,
+      )
       Spacer(Modifier.height(16.dp))
       Text(str(R.string.empty_tries), style = LibreGetType.footnote, color = Palette.ink3)
       Spacer(Modifier.height(8.dp))

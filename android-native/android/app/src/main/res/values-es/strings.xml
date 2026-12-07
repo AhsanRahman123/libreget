@@ -111,6 +111,7 @@
   <string name="detail_save_as">Se guardará como</string>
   <string name="detail_pick">Elegir calidad</string>
   <string name="detail_decide_later">Decidido tras analizar</string>
+  <string name="home_placeholder">Pega un enlace o busca videos y música</string>
   <string name="composer_placeholder">Pega un enlace de video, música o imagen</string>
   <string name="composer_paste">Pegar</string>
   <string name="composer_dest_a11y">Dónde descargar</string>
@@ -163,8 +164,8 @@
   <string name="asset_when">Descargado</string>
   <string name="asset_where">Ubicación</string>
   <string name="asset_tags">Etiquetas</string>
-  <string name="search_placeholder">Buscar títulos, orígenes, etiquetas</string>
-  <string name="search_hint">Busca descargas y biblioteca en todos los dispositivos</string>
+  <string name="search_placeholder">Buscar en biblioteca o videos y música en línea</string>
+  <string name="search_hint">Busca en descargas guardadas o escribe un título para buscar en YouTube</string>
   <string name="search_state_pick">Esperando que elijas calidad</string>
   <string name="search_state_probe">Obteniendo información</string>
   <string name="search_state_done">Listo</string>
@@ -175,6 +176,10 @@
   <string name="search_title">Buscar</string>
   <string name="search_count_jobs">%1$d</string>
   <string name="search_count_assets">%1$d elementos</string>
+  <string name="search_online">En línea</string>
+  <string name="search_online_loading">Buscando en YouTube…</string>
+  <string name="search_online_empty">No se encontraron videos en línea</string>
+  <string name="search_online_error">No se pudo buscar en línea</string>
   <string name="search_none">Sin resultados para “%1$s”</string>
   <string name="computers_title">Administrar computadoras</string>
   <string name="computers_illus_a11y">Ajustes de LibreGet en la computadora</string>

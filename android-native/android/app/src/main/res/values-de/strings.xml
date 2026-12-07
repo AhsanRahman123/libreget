@@ -111,6 +111,7 @@
   <string name="detail_save_as">Speichern unter</string>
   <string name="detail_pick">Qualität wählen</string>
   <string name="detail_decide_later">Wird nach Analyse gewählt</string>
+  <string name="home_placeholder">Link einfügen oder Videos &amp; Musik suchen</string>
   <string name="composer_placeholder">Video-, Musik- oder Bildlink einfügen</string>
   <string name="composer_paste">Einfügen</string>
   <string name="composer_dest_a11y">Zielort</string>
@@ -163,8 +164,8 @@
   <string name="asset_when">Heruntergeladen</string>
   <string name="asset_where">Speicherort</string>
   <string name="asset_tags">Tags</string>
-  <string name="search_placeholder">Titel, Quellen, Tags suchen</string>
-  <string name="search_hint">Downloads und Mediathek auf allen Geräten durchsuchen</string>
+  <string name="search_placeholder">Mediathek oder Online-Videos &amp; Musik suchen</string>
+  <string name="search_hint">Gespeicherte Downloads durchsuchen oder Titel auf YouTube suchen</string>
   <string name="search_state_pick">Wartet auf Qualitätswahl</string>
   <string name="search_state_probe">Infos werden abgerufen</string>
   <string name="search_state_done">Fertig</string>
@@ -175,6 +176,10 @@
   <string name="search_title">Suche</string>
   <string name="search_count_jobs">%1$d</string>
   <string name="search_count_assets">%1$d Elemente</string>
+  <string name="search_online">Online</string>
+  <string name="search_online_loading">YouTube wird durchsucht…</string>
+  <string name="search_online_empty">Keine Online-Videos gefunden</string>
+  <string name="search_online_error">Online-Suche fehlgeschlagen</string>
   <string name="search_none">Keine Ergebnisse für „%1$s“</string>
   <string name="computers_title">Computer verwalten</string>
   <string name="computers_illus_a11y">LibreGet-Einstellungen auf dem Computer</string>

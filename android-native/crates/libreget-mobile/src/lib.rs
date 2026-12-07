@@ -444,6 +444,40 @@ impl MobileCore {
         }
     }
 
+    pub async fn search_videos(
+        &self,
+        query: String,
+        platform: String,
+        max_results: u32,
+        cancel: Option<Arc<CancelToken>>,
+    ) -> Result<Vec<MobileSearchHit>, MobileError> {
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            return Ok(vec![]);
+        }
+        let token = cancel.map(|c| c.token.clone()).unwrap_or_default();
+        let tools = self.core.toolbox();
+        let opts = libreget_mobile_core::yt_search::SearchOptions {
+            query: trimmed,
+            platform,
+            max_results: max_results.max(1),
+        };
+        let mut task = AbortOnDrop(self.rt.spawn(async move {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => Err(cancelled()),
+                r = libreget_mobile_core::yt_search::search(&tools, &opts) => {
+                    r.map(|hits| hits.into_iter().map(MobileSearchHit::from).collect())
+                        .map_err(|e| fail(e, &opts.query))
+                }
+            }
+        }));
+        match (&mut task.0).await {
+            Ok(r) => r,
+            Err(e) => Err(fail(anyhow::anyhow!("search task: {e}"), "")),
+        }
+    }
+
     // ------------------------------------------------------------------ 事件
 
     /// 设置回调（再设一次会换掉上一个）

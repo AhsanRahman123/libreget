@@ -493,3 +493,30 @@ fn mobile_add_preserves_page_options_and_strips_direct_format() {
     let _ = m.action(file.id, MobileAction::Pause);
     assert_eq!(m.clear_done(), 0);
 }
+
+#[test]
+fn search_hit_mapping_preserves_metadata_and_empty_query_short_circuits() {
+    let hit = libreget_mobile_core::yt_search::SearchHit {
+        id: "bNKdlnoAqIs".into(),
+        title: "JENNIE - Mantra".into(),
+        url: "https://www.youtube.com/watch?v=bNKdlnoAqIs".into(),
+        uploader: "JENNIE".into(),
+        duration: Some(148.0),
+        thumbnail_url: Some("https://i.ytimg.com/vi/bNKdlnoAqIs/hqdefault.jpg".into()),
+        platform: "youtube".into(),
+        query: "Mantra".into(),
+    };
+    let mapped = MobileSearchHit::from(hit);
+    assert_eq!(mapped.id, "bNKdlnoAqIs");
+    assert_eq!(mapped.title, "JENNIE - Mantra");
+    assert_eq!(mapped.uploader, "JENNIE");
+    assert_eq!(mapped.duration, Some(148.0));
+
+    let d = tempfile::tempdir().unwrap();
+    let m = open_unlocked(d.path(), Platform::Android, "en");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let res = rt
+        .block_on(m.search_videos("   ".into(), "youtube".into(), 6, None))
+        .unwrap();
+    assert!(res.is_empty());
+}

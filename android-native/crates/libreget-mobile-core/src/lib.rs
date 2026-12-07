@@ -48,6 +48,7 @@ pub mod util;
 pub mod web;
 pub mod webpage;
 pub mod whisper_setup;
+pub mod yt_search;
 
 pub use config::{Paths, Settings};
 pub use model::*;

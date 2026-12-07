@@ -703,6 +703,31 @@ impl From<libreget_mobile_core::nami::DownloadProgress> for NamiProgress {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct MobileSearchHit {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub uploader: String,
+    pub duration: Option<f64>,
+    pub thumbnail_url: Option<String>,
+    pub platform: String,
+}
+
+impl From<libreget_mobile_core::yt_search::SearchHit> for MobileSearchHit {
+    fn from(h: libreget_mobile_core::yt_search::SearchHit) -> Self {
+        Self {
+            id: h.id,
+            title: h.title,
+            url: h.url,
+            uploader: h.uploader,
+            duration: h.duration,
+            thumbnail_url: h.thumbnail_url,
+            platform: h.platform,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct NamiDownloadResult {
     pub success: bool,
     pub message: String,

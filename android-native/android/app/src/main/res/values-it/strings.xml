@@ -111,6 +111,7 @@
   <string name="detail_save_as">Verrà salvato come</string>
   <string name="detail_pick">Scegli qualità</string>
   <string name="detail_decide_later">Deciso dopo la lettura</string>
+  <string name="home_placeholder">Incolla un link o cerca video e musica</string>
   <string name="composer_placeholder">Incolla un link video, musica o immagine</string>
   <string name="composer_paste">Incolla</string>
   <string name="composer_dest_a11y">Destinazione</string>
@@ -163,8 +164,8 @@
   <string name="asset_when">Scaricato</string>
   <string name="asset_where">Posizione</string>
   <string name="asset_tags">Tag</string>
-  <string name="search_placeholder">Cerca titoli, origini, tag</string>
-  <string name="search_hint">Cerca tra download e libreria su tutti i dispositivi</string>
+  <string name="search_placeholder">Cerca in libreria o video e musica online</string>
+  <string name="search_hint">Cerca nei download salvati o scrivi un titolo per cercare su YouTube</string>
   <string name="search_state_pick">In attesa di scelta qualità</string>
   <string name="search_state_probe">Lettura informazioni</string>
   <string name="search_state_done">Completato</string>
@@ -175,6 +176,10 @@
   <string name="search_title">Cerca</string>
   <string name="search_count_jobs">%1$d</string>
   <string name="search_count_assets">%1$d elementi</string>
+  <string name="search_online">Online</string>
+  <string name="search_online_loading">Ricerca su YouTube…</string>
+  <string name="search_online_empty">Nessun video online trovato</string>
+  <string name="search_online_error">Impossibile cercare online</string>
   <string name="search_none">Nessun risultato per “%1$s”</string>
   <string name="computers_title">Gestisci computer</string>
   <string name="computers_illus_a11y">Impostazioni di LibreGet su computer</string>
