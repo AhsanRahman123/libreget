@@ -83,7 +83,7 @@ object MediaSaver {
       )
     }
     val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull().orEmpty()
-    val label = docId.substringAfter(':', docId).trim('/').ifEmpty { "Custom folder" }
+    val label = treeFolderLabel(docId)
     prefs.edit {
       putString(KEY_CUSTOM_TREE, uri.toString())
       putString(KEY_CUSTOM_LABEL, label)
@@ -114,12 +114,17 @@ object MediaSaver {
 
   fun mimeOf(name: String, kind: String): String =
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
-      ?: when (kind) {
-        "audio" -> "audio/*"
-        "image" -> "image/*"
-        "video" -> "video/*"
-        else -> "application/octet-stream"
-      }
+      ?: fallbackMimeForKind(kind)
+
+  internal fun treeFolderLabel(docId: String): String =
+    docId.substringAfter(':', docId).trim('/').ifEmpty { "Custom folder" }
+
+  internal fun fallbackMimeForKind(kind: String): String = when (kind) {
+    "audio" -> "audio/*"
+    "image" -> "image/*"
+    "video" -> "video/*"
+    else -> "application/octet-stream"
+  }
 
   fun saved(id: Long): Boolean = prefs.contains("uri:$id") || prefs.contains("file:$id")
 
@@ -289,7 +294,7 @@ object MediaSaver {
     return dst
   }
 
-  private fun placeFor(kind: String): Place = when (kind) {
+  internal fun placeFor(kind: String): Place = when (kind) {
     "audio" -> Place.Music
     "image" -> Place.Pictures
     "video" -> Place.Movies

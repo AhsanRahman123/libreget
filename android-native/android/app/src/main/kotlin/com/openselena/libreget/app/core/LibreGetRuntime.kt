@@ -23,6 +23,8 @@ import kotlinx.coroutines.withContext
 import uniffi.libreget_mobile.AddOptions
 import uniffi.libreget_mobile.CancelToken
 import uniffi.libreget_mobile.CoreListener
+import uniffi.libreget_mobile.EngineStatus
+import uniffi.libreget_mobile.EngineUpdate
 import uniffi.libreget_mobile.InitOptions
 import uniffi.libreget_mobile.LibraryPage
 import uniffi.libreget_mobile.LibraryQuery
@@ -102,6 +104,15 @@ object LibreGetRuntime {
 
   private val _accounts = MutableStateFlow<List<LoginAccountInfo>>(emptyList())
   val accounts: StateFlow<List<LoginAccountInfo>> = _accounts.asStateFlow()
+
+  private val _engineStatus = MutableStateFlow<EngineStatus?>(null)
+  val engineStatus: StateFlow<EngineStatus?> = _engineStatus.asStateFlow()
+
+  private val _engineUpdating = MutableStateFlow(false)
+  val engineUpdating: StateFlow<Boolean> = _engineUpdating.asStateFlow()
+
+  private val _engineUpdate = MutableStateFlow<EngineUpdate?>(null)
+  val engineUpdate: StateFlow<EngineUpdate?> = _engineUpdate.asStateFlow()
 
   data class TelegramTransferState(
     val activeId: Long? = null,
@@ -191,6 +202,7 @@ object LibreGetRuntime {
       _ready.value = true
       // 素材库这时才查得到：让界面重查一次
       _libraryVersion.update { it + 1 }
+      refreshEngineStatus()
       // 上次没存进 MediaStore 的（存的过程中 App 被结束了）补存
       scope.launch { MediaSaver.catchUp(c) }
       watchService()
@@ -442,6 +454,40 @@ object LibreGetRuntime {
       _settings.value = c.setSettings(s)
     } catch (e: MobileException) {
       Log.w(TAG, "存设置失败", e)
+    }
+  }
+
+  fun refreshEngineStatus() {
+    val c = core ?: return
+    scope.launch(Dispatchers.IO) {
+      runCatching { c.engineStatus() }
+        .onSuccess { _engineStatus.value = it }
+        .onFailure { Log.w(TAG, "Failed reading engine status", it) }
+    }
+  }
+
+  fun checkEngineUpdate(force: Boolean = false) {
+    val c = core ?: return
+    if (_engineUpdating.value) return
+    _engineUpdating.value = true
+    scope.launch(Dispatchers.IO) {
+      try {
+        val result = c.checkEngineUpdate(force)
+        _engineUpdate.value = result
+        runCatching { c.engineStatus() }.onSuccess { _engineStatus.value = it }
+      } catch (e: Exception) {
+        Log.w(TAG, "Failed updating yt-dlp", e)
+        _engineUpdate.value = EngineUpdate(
+          result = "failed",
+          message = e.message ?: "Update failed",
+          current = _engineStatus.value?.version ?: engine?.ytdlp,
+          latest = null,
+          active = _engineStatus.value?.active,
+          steps = emptyList(),
+        )
+      } finally {
+        _engineUpdating.value = false
+      }
     }
   }
 

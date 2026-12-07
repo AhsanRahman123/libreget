@@ -20,6 +20,8 @@ import com.openselena.libreget.app.core.AppReleaseManager
 import com.openselena.libreget.app.core.LibreGetRuntime
 import com.openselena.libreget.app.core.MediaSaver
 import com.openselena.libreget.app.core.UpdateState
+import com.openselena.libreget.app.ui.copy
+import kotlinx.coroutines.delay
 import com.openselena.libreget.glass.overlay.MenuAction
 import com.openselena.libreget.glass.overlay.MenuSection
 import androidx.compose.runtime.DisposableEffect
@@ -129,6 +131,8 @@ fun SettingsScreen(
   onProxy: () -> Unit,
   onAbout: () -> Unit,
   onChangelog: () -> Unit = {},
+  onEngine: () -> Unit = {},
+  onTerms: () -> Unit = {},
   onComputers: () -> Unit,
   proxyManual: Boolean,
   demo: Boolean = true,
@@ -138,6 +142,8 @@ fun SettingsScreen(
   val live by LibreGetRuntime.settings.collectAsState()
   val accounts by LibreGetRuntime.accounts.collectAsState()
   val updateState by AppReleaseManager.update.collectAsState()
+  val engineStatus by LibreGetRuntime.engineStatus.collectAsState()
+  val engineUpdating by LibreGetRuntime.engineUpdating.collectAsState()
   var resumeTick by remember { mutableIntStateOf(0) }
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner) {
@@ -278,8 +284,15 @@ fun SettingsScreen(
     GroupedSection(header = str(R.string.set_about), footer = if (!demo && !LibreGetRuntime.engineInstalled()) str(R.string.set_engine_missing_footer) else null) {
       GroupedRow(str(R.string.set_version), value = BuildConfig.VERSION_NAME)
       GroupedDivider()
-      // 安卓是完整版：手机上也有下载引擎（PLAN 1「完整版加上 yt-dlp 版本」）。引擎打包（:engine）接上以前写「还没装上」
-      GroupedRow(str(R.string.set_engine), value = if (demo) "yt-dlp 2026.11.18" else LibreGetRuntime.engine?.let { "yt-dlp ${it.ytdlp}" } ?: if (LibreGetRuntime.engineInstalled()) "yt-dlp" else str(R.string.set_engine_missing))
+      val engineVersionValue = when {
+        demo -> "yt-dlp 2026.11.18"
+        engineUpdating -> str(R.string.engine_updating)
+        engineStatus?.version != null -> "yt-dlp ${engineStatus?.version}"
+        LibreGetRuntime.engine != null -> "yt-dlp ${LibreGetRuntime.engine?.ytdlp}"
+        LibreGetRuntime.engineInstalled() -> "yt-dlp"
+        else -> str(R.string.set_engine_missing)
+      }
+      GroupedRow(str(R.string.set_engine), value = engineVersionValue, chevron = true, onClick = onEngine)
       GroupedDivider()
       GroupedRow(str(R.string.set_changelog), chevron = true, onClick = onChangelog)
       GroupedDivider()
@@ -306,10 +319,12 @@ fun SettingsScreen(
         },
       )
       GroupedDivider()
-      GroupedRow(str(R.string.set_licenses), chevron = true, onClick = onAbout)
+      GroupedRow(str(R.string.set_terms), chevron = true, onClick = onTerms)
+      GroupedDivider()
+      GroupedRow(str(R.string.set_about), chevron = true, onClick = onAbout)
       GroupedDivider()
       GroupedRow(str(R.string.set_source), value = "GitHub", chevron = true, onClick = {
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/OpenSelena/libreget"))) }
+        openExternalUrl(context, "https://github.com/OpenSelena/libreget")
       })
     }
   }
@@ -377,28 +392,46 @@ private fun ChoiceRow(title: String, selected: Boolean, onClick: () -> Unit) {
   }
 }
 
-/** 一个开源组件：名字、许可证、用在哪 */
-private data class License(val name: String, val license: String, @StringRes val use: Int)
-
-private val LICENSES = listOf(
-  License("LibreGet", "GPL-3.0", R.string.lic_use_app),
-  License("yt-dlp", "Unlicense", R.string.lic_use_ytdlp),
-  License("gallery-dl", "GPL-2.0", R.string.lic_use_gallerydl),
-  License("FFmpeg", "LGPL 2.1", R.string.lic_use_ffmpeg),
-  License("Python", "PSF", R.string.lic_use_python),
-  License("QuickJS", "MIT", R.string.lic_use_quickjs),
-  License("backdrop, shapes", "Apache 2.0", R.string.lic_use_backdrop),
-  License("AndroidLiquidGlass", "Apache 2.0", R.string.lic_use_liquidglass),
-  License("Jetpack Compose", "Apache 2.0", R.string.lic_use_compose),
-  License("Geist, Geist Mono", "OFL 1.1", R.string.lic_use_fonts),
-  License("Hugeicons Free", "MIT", R.string.lic_use_icons),
-  License("Simple Icons", "CC0", R.string.lic_use_sites),
+private data class License(
+  val name: String,
+  val license: String,
+  @StringRes val use: Int,
+  val url: String,
 )
 
-/** 07-about：logo、版本、许可证列表 */
+private val LICENSES = listOf(
+  License("LibreGet", "GPL-3.0", R.string.lic_use_app, "https://github.com/OpenSelena/libreget"),
+  License("yt-dlp", "Unlicense", R.string.lic_use_ytdlp, "https://github.com/yt-dlp/yt-dlp"),
+  License("gallery-dl", "GPL-2.0", R.string.lic_use_gallerydl, "https://github.com/mikf/gallery-dl"),
+  License("FFmpeg", "LGPL 2.1", R.string.lic_use_ffmpeg, "https://ffmpeg.org"),
+  License("Python", "PSF", R.string.lic_use_python, "https://www.python.org"),
+  License("QuickJS", "MIT", R.string.lic_use_quickjs, "https://bellard.org/quickjs/"),
+  License("backdrop, shapes", "Apache 2.0", R.string.lic_use_backdrop, "https://github.com/Kyant0/AndroidLiquidGlass"),
+  License("AndroidLiquidGlass", "Apache 2.0", R.string.lic_use_liquidglass, "https://github.com/Kyant0/AndroidLiquidGlass"),
+  License("Jetpack Compose", "Apache 2.0", R.string.lic_use_compose, "https://developer.android.com/compose"),
+  License("Geist, Geist Mono", "OFL 1.1", R.string.lic_use_fonts, "https://vercel.com/font"),
+  License("Hugeicons Free", "MIT", R.string.lic_use_icons, "https://hugeicons.com"),
+  License("Simple Icons", "CC0", R.string.lic_use_sites, "https://simpleicons.org"),
+)
+
+private fun openExternalUrl(context: android.content.Context, url: String) {
+  runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+}
+
 @Composable
-fun AboutScreen(onBack: () -> Unit, onChangelog: (() -> Unit)? = null) {
+fun AboutScreen(
+  onBack: () -> Unit,
+  onChangelog: (() -> Unit)? = null,
+  onTerms: (() -> Unit)? = null,
+) {
   val context = LocalContext.current
+  var copiedDebug by remember { mutableStateOf(false) }
+  androidx.compose.runtime.LaunchedEffect(copiedDebug) {
+    if (copiedDebug) {
+      delay(2000)
+      copiedDebug = false
+    }
+  }
   SettingsPage(str(R.string.set_about), onBack) {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
       LibreGetLogo(size = 72.dp)
@@ -411,17 +444,41 @@ fun AboutScreen(onBack: () -> Unit, onChangelog: (() -> Unit)? = null) {
     }
     GroupedSection {
       GroupedRow(str(R.string.set_source), sf = Sym.chevronLeftForwardslashChevronRight, value = "GitHub", chevron = true, onClick = {
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/OpenSelena/libreget"))) }
+        openExternalUrl(context, "https://github.com/OpenSelena/libreget")
+      })
+      GroupedDivider()
+      GroupedRow(str(R.string.about_telegram), sf = Sym.paperplane, value = "@OpenSelena", chevron = true, onClick = {
+        openExternalUrl(context, "https://t.me/OpenSelena")
+      })
+      GroupedDivider()
+      GroupedRow(str(R.string.about_report_issue), sf = Sym.exclamationmarkCircle, value = "GitHub", chevron = true, onClick = {
+        openExternalUrl(context, "https://github.com/OpenSelena/libreget/issues/new/choose")
       })
       if (onChangelog != null) {
         GroupedDivider()
         GroupedRow(str(R.string.set_changelog), sf = Sym.docText, chevron = true, onClick = onChangelog)
       }
+      if (onTerms != null) {
+        GroupedDivider()
+        GroupedRow(str(R.string.set_terms), sf = Sym.lock, chevron = true, onClick = onTerms)
+      }
+      GroupedDivider()
+      GroupedRow(
+        str(R.string.about_copy_debug),
+        sf = if (copiedDebug) Sym.checkmark else Sym.docOnDoc,
+        value = if (copiedDebug) str(R.string.about_debug_copied) else null,
+        onClick = {
+          copy(context, AppReleaseManager.collectDebugInfo(context))
+          copiedDebug = true
+        },
+      )
     }
     GroupedSection(header = str(R.string.set_licenses), footer = str(R.string.about_stills_footer)) {
       LICENSES.forEachIndexed { i, l ->
         if (i > 0) GroupedDivider()
-        GroupedRow(l.name, subtitle = str(l.use), value = l.license, chevron = true, onClick = {})
+        GroupedRow(l.name, subtitle = str(l.use), value = l.license, chevron = true, onClick = {
+          openExternalUrl(context, l.url)
+        })
       }
     }
   }

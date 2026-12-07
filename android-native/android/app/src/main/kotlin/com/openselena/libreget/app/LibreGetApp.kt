@@ -72,8 +72,10 @@ import com.openselena.libreget.app.ui.settings.AboutScreen
 import com.openselena.libreget.app.ui.settings.AccountsScreen
 import com.openselena.libreget.app.ui.settings.AnnouncementSheet
 import com.openselena.libreget.app.ui.settings.ChangelogScreen
+import com.openselena.libreget.app.ui.settings.EngineScreen
 import com.openselena.libreget.app.ui.settings.ProxyScreen
 import com.openselena.libreget.app.ui.settings.SettingsScreen
+import com.openselena.libreget.app.ui.settings.TermsScreen
 import com.openselena.libreget.app.ui.settings.UpdateSheet
 import com.openselena.libreget.app.ui.share.ShareSheet
 import com.openselena.libreget.app.ui.tools.NamiScreen
@@ -418,6 +420,8 @@ private fun Shell(s: AppState) {
           onProxy = { s.push(Screen.SettingsProxy) },
           onAbout = { s.push(Screen.SettingsAbout) },
           onChangelog = { s.push(Screen.SettingsChangelog) },
+          onEngine = { s.push(Screen.SettingsEngine) },
+          onTerms = { s.push(Screen.SettingsTerms) },
           onComputers = { s.sheet = Sheet.Computers },
           proxyManual = s.proxyManual,
           demo = s.demo,
@@ -431,8 +435,14 @@ private fun Shell(s: AppState) {
         )
         Screen.Telegram -> TelegramScreen(onBack = { s.pop() }, demo = s.demo)
         Screen.SettingsProxy -> ProxyScreen(onBack = { s.pop() }, initialManual = s.proxyManual, demo = s.demo)
-        Screen.SettingsAbout -> AboutScreen(onBack = { s.pop() }, onChangelog = { s.push(Screen.SettingsChangelog) })
+        Screen.SettingsAbout -> AboutScreen(
+          onBack = { s.pop() },
+          onChangelog = { s.push(Screen.SettingsChangelog) },
+          onTerms = { s.push(Screen.SettingsTerms) },
+        )
         Screen.SettingsChangelog -> ChangelogScreen(onBack = { s.pop() }, demo = s.demo)
+        Screen.SettingsEngine -> EngineScreen(onBack = { s.pop() }, demo = s.demo)
+        Screen.SettingsTerms -> TermsScreen(onBack = { s.pop() })
         Screen.PairScan -> {
           var status by remember { mutableStateOf<String?>(null) }
           var busy by remember { mutableStateOf(false) }

@@ -152,4 +152,6 @@ dependencies {
   implementation("com.google.zxing:core:3.5.3")
   // Rust 用系统证书校验的 Kotlin 部分（MIT / Apache-2.0），本地 Maven 仓库见 settings.gradle.kts
   implementation("org.rustls:rustls-platform-verifier:0.2.0")
+  testImplementation("junit:junit:4.13.2")
+  testImplementation("org.json:json:20240303")
 }

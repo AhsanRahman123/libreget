@@ -491,9 +491,65 @@ object AppReleaseManager {
     return Proxy(if (isSocks) Proxy.Type.SOCKS else Proxy.Type.HTTP, InetSocketAddress(host, port))
   }
 
-  private data class ParsedAnnouncement(val info: AnnouncementInfo, val thumbnailUrl: String?)
+  fun collectDebugInfo(context: Context): String {
+    val st = LibreGetRuntime.settings.value
+    val eng = LibreGetRuntime.engine
+    val engSt = LibreGetRuntime.engineStatus.value
+    val pm = context.getSystemService(android.os.PowerManager::class.java)
+    val batteryUnrestricted = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    return formatDebugInfo(
+      appVersion = BuildConfig.VERSION_NAME,
+      versionCode = BuildConfig.VERSION_CODE,
+      androidRelease = Build.VERSION.RELEASE.orEmpty(),
+      sdkInt = Build.VERSION.SDK_INT,
+      device = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+      abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty(),
+      ytdlpVersion = engSt?.version ?: eng?.ytdlp,
+      ytdlpSource = engSt?.source,
+      pythonVersion = eng?.python,
+      gallerydlVersion = eng?.gallerydl,
+      ffmpegVersion = eng?.ffmpeg,
+      quickjsVersion = eng?.quickjs,
+      proxyMode = st?.proxyMode ?: "none",
+      customFolderSet = MediaSaver.customFolderLabel() != null,
+      batteryUnrestricted = batteryUnrestricted,
+    )
+  }
 
-  private fun parseEligibleAnnouncement(
+  internal fun formatDebugInfo(
+    appVersion: String,
+    versionCode: Int,
+    androidRelease: String,
+    sdkInt: Int,
+    device: String,
+    abi: String,
+    ytdlpVersion: String?,
+    ytdlpSource: String?,
+    pythonVersion: String?,
+    gallerydlVersion: String?,
+    ffmpegVersion: String?,
+    quickjsVersion: String?,
+    proxyMode: String,
+    customFolderSet: Boolean,
+    batteryUnrestricted: Boolean,
+  ): String = buildString {
+    appendLine("App: LibreGet $appVersion ($versionCode)")
+    appendLine("Android: $androidRelease (API $sdkInt)")
+    appendLine("Device: $device ($abi)")
+    append("Engine yt-dlp: ${ytdlpVersion ?: "missing"}")
+    if (!ytdlpSource.isNullOrBlank()) append(" [$ytdlpSource]")
+    appendLine()
+    if (pythonVersion != null) {
+      appendLine("Toolchain: Python $pythonVersion, gallery-dl ${gallerydlVersion ?: "-"}, FFmpeg ${ffmpegVersion ?: "-"}, QuickJS ${quickjsVersion ?: "-"}")
+    }
+    appendLine("Proxy: $proxyMode")
+    appendLine("Save destination: ${if (customFolderSet) "custom SAF folder" else "default media/downloads"}")
+    appendLine("Battery optimization: ${if (batteryUnrestricted) "unrestricted" else "optimized"}")
+  }.trimEnd()
+
+  internal data class ParsedAnnouncement(val info: AnnouncementInfo, val thumbnailUrl: String?)
+
+  internal fun parseEligibleAnnouncement(
     json: JSONObject,
     seenIds: Set<String>,
     currentVersion: String,
@@ -571,17 +627,17 @@ object AppReleaseManager {
   private fun JSONObject.optNonBlank(key: String): String? =
     if (isNull(key)) null else optString(key, "").trim().takeIf { it.isNotEmpty() }
 
-  private fun isHttpUrl(raw: String): Boolean {
+  internal fun isHttpUrl(raw: String): Boolean {
     val scheme = runCatching { URI(raw).scheme?.lowercase() }.getOrNull()
     return scheme == "http" || scheme == "https"
   }
 
-  private fun parseIsoTimestampMs(raw: String): Long? =
+  internal fun parseIsoTimestampMs(raw: String): Long? =
     runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull()
       ?: runCatching { OffsetDateTime.parse(raw).toInstant().toEpochMilli() }.getOrNull()
       ?: runCatching { LocalDate.parse(raw).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrNull()
 
-  private fun compareVersions(a: String, b: String): Int {
+  internal fun compareVersions(a: String, b: String): Int {
     val pa = parseVersionParts(a)
     val pb = parseVersionParts(b)
     val len = maxOf(pa.size, pb.size)
