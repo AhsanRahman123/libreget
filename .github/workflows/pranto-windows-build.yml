@@ -34,7 +34,7 @@ jobs:
           toolchain: 1.97.0
 
       - name: Build Tauri app (NSIS, updater artifacts disabled — no signing key on fork)
-        run: pnpm tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        run: pnpm tauri build --bundles nsis --config src-tauri/tauri.ci.conf.json
         env:
           NODE_OPTIONS: --max-old-space-size=6144
 
