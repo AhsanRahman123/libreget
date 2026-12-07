@@ -5,7 +5,7 @@ import com.openselena.libreget.app.model.Asset
 import com.openselena.libreget.app.model.DownloadItem
 
 /** 底部三个标签（BRIEF 2.2：下载 / 素材库 / 搜索；「电脑」标签去掉了，挪进「管理电脑」sheet） */
-enum class Tab { Downloads, Library, Search }
+enum class Tab { Home, Downloads, Library, Search }
 
 /** 标题菜单选的设备（BRIEF 2.1）：全部设备 / 这台手机 / 配对的那台电脑 */
 enum class DeviceScope { All, Phone, Mac }
@@ -60,7 +60,7 @@ enum class ShareMode { Reading, Ready, Offline }
  */
 @Immutable
 data class Scene(
-  val tab: Tab = Tab.Downloads,
+  val tab: Tab = Tab.Home,
   /** null：按有没有配对过定（配对过是全部设备，没配对是这台手机） */
   val device: DeviceScope? = null,
   val downloads: DownloadsMode = DownloadsMode.List,
@@ -99,18 +99,18 @@ data class Scene(
     /** 认不出的编号退回 01-list */
     fun of(id: String?): Scene = when (id ?: DEFAULT) {
       // 第一次打开、没配对：只有这台手机，空状态里内嵌输入卡
-      "01-empty" -> Scene(downloads = DownloadsMode.Empty, computer = ComputerMode.None)
+      "01-empty" -> Scene(tab = Tab.Home, downloads = DownloadsMode.Empty, computer = ComputerMode.None)
       // 01-list-scrolled、01-list-large、09-menu、11-context 都从 01-list 开始（滚、改字号、点、长按交给截图脚本）
-      "01-list", "01-list-scrolled", "01-list-large", "09-menu", "11-context" -> Scene()
-      "01-list-mac" -> Scene(device = DeviceScope.Mac)
-      "01-errors" -> Scene(downloads = DownloadsMode.Errors)
-      "10-composer" -> Scene(sheet = Sheet.Composer(YOUTUBE_URL))
-      "10-composer-reading" -> Scene(sheet = Sheet.Composer(YOUTUBE_URL, ComposerMode.Reading))
+      "01-list", "01-list-scrolled", "01-list-large", "09-menu", "11-context" -> Scene(tab = Tab.Downloads)
+      "01-list-mac" -> Scene(tab = Tab.Downloads, device = DeviceScope.Mac)
+      "01-errors" -> Scene(tab = Tab.Downloads, downloads = DownloadsMode.Errors)
+      "10-composer" -> Scene(tab = Tab.Downloads, sheet = Sheet.Composer(YOUTUBE_URL))
+      "10-composer-reading" -> Scene(tab = Tab.Downloads, sheet = Sheet.Composer(YOUTUBE_URL, ComposerMode.Reading))
       // iOS 上架版的 10-composer-redirect 在安卓没有（完整版手机上能下 YouTube）；同一个位置换成「选了发到电脑、电脑连不上」的提示（BRIEF 2.8 第 9 条）
-      "10-composer-offline" -> Scene(computer = ComputerMode.Offline, sheet = Sheet.Composer(YOUTUBE_URL, ComposerMode.Offline))
-      "02-running" -> Scene(sheet = Sheet.JobDetail(DemoData.sintelRunning))
-      "02-pick" -> Scene(sheet = Sheet.JobDetail(DemoData.tosPicking))
-      "02-failed" -> Scene(downloads = DownloadsMode.Errors, sheet = Sheet.JobDetail(DemoData.needLogin))
+      "10-composer-offline" -> Scene(tab = Tab.Downloads, computer = ComputerMode.Offline, sheet = Sheet.Composer(YOUTUBE_URL, ComposerMode.Offline))
+      "02-running" -> Scene(tab = Tab.Downloads, sheet = Sheet.JobDetail(DemoData.sintelRunning))
+      "02-pick" -> Scene(tab = Tab.Downloads, sheet = Sheet.JobDetail(DemoData.tosPicking))
+      "02-failed" -> Scene(tab = Tab.Downloads, downloads = DownloadsMode.Errors, sheet = Sheet.JobDetail(DemoData.needLogin))
       // 第一次用、什么都没有：没配对、没任务（下载条是「粘贴链接下载」）
       "03-empty" -> Scene(tab = Tab.Library, library = LibraryMode.Empty, downloads = DownloadsMode.Empty, computer = ComputerMode.None)
       "03-grid" -> Scene(tab = Tab.Library)
@@ -120,20 +120,20 @@ data class Scene(
       "04-remote" -> Scene(tab = Tab.Library, device = DeviceScope.Mac, push = Screen.AssetDetail(DemoData.remoteAsset, remote = true))
       "04-saving" -> Scene(tab = Tab.Library, device = DeviceScope.Mac, push = Screen.AssetDetail(DemoData.remoteAsset, remote = true, saving = 0.62f))
       "05-none" -> Scene(downloads = DownloadsMode.Empty, computer = ComputerMode.None, sheet = Sheet.Computers)
-      "05-online" -> Scene(sheet = Sheet.Computers)
-      "05-offline" -> Scene(computer = ComputerMode.Offline, sheet = Sheet.Computers)
+      "05-online" -> Scene(tab = Tab.Downloads, sheet = Sheet.Computers)
+      "05-offline" -> Scene(tab = Tab.Downloads, computer = ComputerMode.Offline, sheet = Sheet.Computers)
       "06-scan" -> Scene(downloads = DownloadsMode.Empty, computer = ComputerMode.None, push = Screen.PairScan)
       // 输入配对码是全高的 sheet，下面垫着没配对时的下载页
       "06-code" -> Scene(downloads = DownloadsMode.Empty, computer = ComputerMode.None, sheet = Sheet.PairCode())
       "06-failed" -> Scene(downloads = DownloadsMode.Empty, computer = ComputerMode.None, sheet = Sheet.PairCode(failed = true))
-      "07-main" -> Scene(push = Screen.Settings)
-      "07-proxy" -> Scene(push = Screen.SettingsProxy, proxyManual = true)
-      "07-about" -> Scene(push = Screen.SettingsAbout)
-      "08-reading" -> Scene(sheet = Sheet.Share(ShareMode.Reading))
-      "08-ready" -> Scene(sheet = Sheet.Share(ShareMode.Ready))
-      "08-offline" -> Scene(computer = ComputerMode.Offline, sheet = Sheet.Share(ShareMode.Offline))
+      "07-main" -> Scene(tab = Tab.Downloads, push = Screen.Settings)
+      "07-proxy" -> Scene(tab = Tab.Downloads, push = Screen.SettingsProxy, proxyManual = true)
+      "07-about" -> Scene(tab = Tab.Downloads, push = Screen.SettingsAbout)
+      "08-reading" -> Scene(tab = Tab.Downloads, sheet = Sheet.Share(ShareMode.Reading))
+      "08-ready" -> Scene(tab = Tab.Downloads, sheet = Sheet.Share(ShareMode.Ready))
+      "08-offline" -> Scene(tab = Tab.Downloads, computer = ComputerMode.Offline, sheet = Sheet.Share(ShareMode.Offline))
       "12-search" -> Scene(tab = Tab.Search, query = "Sintel")
-      else -> Scene()
+      else -> Scene(tab = Tab.Downloads)
     }
   }
 }

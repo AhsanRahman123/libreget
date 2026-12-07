@@ -108,7 +108,21 @@ const PHOTO_HILLS = "M8 18.8L11.6 16Q12.1 15.6 12.6 16L14.2 17.3L17.3 14.3Q17.8 
 const PHOTO_HILLS_FILL = "M9.1 19.1L11.6 17.1Q12.1 16.7 12.6 17.1L14.2 18.3L17.3 15.4Q17.8 14.95 18.3 15.4L21.1 18.1V19.1Z";
 // 前面那张往外扩 1.9 的轮廓：用线宽挖出前后两张之间的空隙
 const PHOTO_FRONT_GAP = "M10 6.6H20A4.4 4.4 0 0 1 24.4 11V18A4.4 4.4 0 0 1 20 22.4H10A4.4 4.4 0 0 1 5.6 18V11A4.4 4.4 0 0 1 10 6.6Z";
+const HOUSE_BODY = "M10.4 3.7Q12 2.45 13.6 3.7L19.4 8.3Q21 9.57 21 11.5V18.2Q21 21 18.2 21H5.8Q3 21 3 18.2V11.5Q3 9.57 4.6 8.3Z";
+const HOUSE_DOOR = "M9.5 21V15.3A2.5 2.5 0 0 1 14.5 15.3V21";
+const HOUSE_DOOR_KNOCK = "M9.6 22.5V15.3A2.4 2.4 0 0 1 14.4 15.3V22.5Z";
 const CUSTOM: Record<string, { name: string; paths: CustomPath[] }> = {
+  house: {
+    name: "LibreGetHouse",
+    paths: [{ d: HOUSE_BODY }, { d: HOUSE_DOOR }],
+  },
+  "house.fill": {
+    name: "LibreGetHouseFilled",
+    paths: [
+      { d: HOUSE_BODY, fill: true },
+      { d: HOUSE_DOOR_KNOCK, fill: true, stroke: false, knockout: true },
+    ],
+  },
   "photo.on.rectangle.angled": {
     name: "LibreGetPhotoStack",
     paths: [{ d: PHOTO_BACK_VISIBLE }, { d: PHOTO_FRONT }, { d: PHOTO_SUN }, { d: PHOTO_HILLS }],

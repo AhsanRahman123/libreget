@@ -60,8 +60,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.IntOffset
 import com.openselena.libreget.app.ui.nav.macStatus
 import com.openselena.libreget.glass.controls.Dot
+import com.openselena.libreget.glass.controls.PrimaryButton
 import com.openselena.libreget.glass.icons.Icon
+import com.openselena.libreget.glass.icons.Sym
 import com.openselena.libreget.glass.nav.GlassScaffold
+import com.openselena.libreget.glass.nav.TitleMode
 import com.openselena.libreget.glass.nav.rememberScrollPosition
 import com.openselena.libreget.glass.theme.LibreGetType
 import com.openselena.libreget.glass.theme.Palette
@@ -75,6 +78,21 @@ import com.openselena.libreget.glass.theme.weight
  - 常驻的输入框去掉了：下载条在标签栏上方（外壳画），点它打开输入卡。
  */
 @Composable
+fun HomeScreen(
+  macs: List<Computer>,
+  navigation: (@Composable () -> Unit)?,
+  trailing: @Composable RowScope.() -> Unit,
+  onConnect: () -> Unit,
+  onSubmit: (url: String, macId: String?, FmtChoice) -> Unit = { _, _, _ -> },
+  onTry: (url: String) -> Unit = {},
+  onPrefetch: (String) -> Unit = {},
+) {
+  GlassScaffold(navigation = navigation, trailing = trailing, topEdgeEffect = false) { padding ->
+    EmptyDownloads(macs, padding, onConnect, onSubmit, onTry, onPrefetch)
+  }
+}
+
+@Composable
 fun DownloadsScreen(
   items: List<DownloadItem>,
   scope: DeviceScope,
@@ -84,10 +102,7 @@ fun DownloadsScreen(
   navigation: (@Composable () -> Unit)?,
   trailing: @Composable RowScope.() -> Unit,
   onOpen: (DownloadItem) -> Unit,
-  onConnect: () -> Unit,
-  onSubmit: (url: String, macId: String?, FmtChoice) -> Unit = { _, _, _ -> },
-  onTry: (url: String) -> Unit = {},
-  onPrefetch: (String) -> Unit = {},
+  onGoHome: () -> Unit = {},
 ) {
   // 每台电脑一组（BRIEF 2.1）；演示数据的电脑任务没有设备 id，算第一台的
   val mac = macs.firstOrNull()
@@ -98,9 +113,10 @@ fun DownloadsScreen(
     DeviceScope.Mac -> items.filter { it.where == Where.Computer && devOf(it) == sel?.id }
     DeviceScope.Phone -> items.filter { it.where == Where.Phone }
   }
+  val title = if (navigation == null) str(R.string.tab_downloads) else ""
   if (shown.isEmpty()) {
-    GlassScaffold(navigation = navigation, trailing = trailing, topEdgeEffect = false) { padding ->
-      EmptyDownloads(macs, padding, onConnect, onSubmit, onTry, onPrefetch)
+    GlassScaffold(title = title, titleMode = TitleMode.Inline, navigation = navigation, trailing = trailing, topEdgeEffect = false) { padding ->
+      EmptyDownloadsQueue(padding, onGoHome)
     }
     return
   }
@@ -113,7 +129,7 @@ fun DownloadsScreen(
     if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset < 40) state.requestScrollToItem(0)
     lastNewest = newest
   }
-  GlassScaffold(scroll = rememberScrollPosition(state), navigation = navigation, trailing = trailing) { padding ->
+  GlassScaffold(title = title, titleMode = TitleMode.Inline, scroll = rememberScrollPosition(state), navigation = navigation, trailing = trailing) { padding ->
     val onPhone = shown.filter { it.where == Where.Phone }
     val grouped = scope == DeviceScope.All
     // 配方 c1 / c3：新任务淡入（弹簧 0.4s），取消、移除的淡出 150ms，其余行同时让位；超过 40 行不做让位（主线程逐帧算）。
@@ -182,6 +198,38 @@ private fun GroupHeader(title: String, status: String?, online: Boolean?) {
  第一次打开（BRIEF 01-empty，桌面端 screenshots/empty.png）：logo、「粘贴链接，开始下载」、一句说明、输入卡（在内容中间，不是浮着的，
  所以是白卡不是玻璃）、「试试这些链接」三个胶囊。
  */
+@Composable
+private fun EmptyDownloadsQueue(padding: PaddingValues, onGoHome: () -> Unit) {
+  Box(
+    Modifier.fillMaxSize().padding(padding).padding(horizontal = 32.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    Column(
+      Modifier.widthIn(max = 360.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      Icon(Sym.arrowDownCircle, size = 40.dp, tint = Palette.ink4)
+      Spacer(Modifier.height(14.dp))
+      Text(
+        str(R.string.downloads_empty_title),
+        style = LibreGetType.headline,
+        color = Palette.ink,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.semantics { heading() },
+      )
+      Spacer(Modifier.height(6.dp))
+      Text(
+        str(R.string.downloads_empty_sub),
+        style = LibreGetType.subheadline,
+        color = Palette.ink3,
+        textAlign = TextAlign.Center,
+      )
+      Spacer(Modifier.height(20.dp))
+      PrimaryButton(str(R.string.downloads_go_home), onClick = onGoHome, sf = Sym.house)
+    }
+  }
+}
+
 @Composable
 private fun EmptyDownloads(macs: List<Computer>, padding: PaddingValues, onConnect: () -> Unit, onSubmit: (String, String?, FmtChoice) -> Unit, onTry: (String) -> Unit, onPrefetch: (String) -> Unit = {}) {
   Box(

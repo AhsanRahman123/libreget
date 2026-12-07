@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <string name="share_label">使用 LibreGet 下載</string>
+  <string name="tab_home">首頁</string>
   <string name="tab_downloads">下載</string>
   <string name="tab_library">素材庫</string>
   <string name="tab_search">搜尋</string>
@@ -140,6 +141,9 @@
   <string name="library_section">%1$s · %2$d 項</string>
   <string name="library_last_seen">上次看到 %1$d 項 · %2$s</string>
   <string name="library_see_all">查看全部 %1$d 項</string>
+  <string name="downloads_empty_title">目前沒有下載任務</string>
+  <string name="downloads_empty_sub">新增與進行中的下載會顯示於此</string>
+  <string name="downloads_go_home">前往首頁</string>
   <string name="library_empty_title">素材庫目前是空的</string>
   <string name="library_empty_sub">完成的下載會顯示於此</string>
   <string name="library_go_downloads">前往下載</string>

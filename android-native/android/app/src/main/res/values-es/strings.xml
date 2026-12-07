@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <string name="share_label">Descargar con LibreGet</string>
+  <string name="tab_home">Inicio</string>
   <string name="tab_downloads">Descargas</string>
   <string name="tab_library">Biblioteca</string>
   <string name="tab_search">Buscar</string>
@@ -140,6 +141,9 @@
   <string name="library_section">%1$s · %2$d elementos</string>
   <string name="library_last_seen">%1$d elementos vistos por última vez · %2$s</string>
   <string name="library_see_all">Ver todos (%1$d)</string>
+  <string name="downloads_empty_title">No hay descargas activas</string>
+  <string name="downloads_empty_sub">Las descargas nuevas y en curso aparecerán aquí</string>
+  <string name="downloads_go_home">Ir a Inicio</string>
   <string name="library_empty_title">Tu biblioteca está vacía</string>
   <string name="library_empty_sub">Las descargas terminadas aparecerán aquí</string>
   <string name="library_go_downloads">Ir a Descargas</string>

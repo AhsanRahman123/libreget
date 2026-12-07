@@ -15,7 +15,6 @@ import androidx.compose.ui.unit.dp
 import com.openselena.libreget.app.R
 import com.openselena.libreget.app.demo.DeviceScope
 import com.openselena.libreget.app.model.Computer
-import com.openselena.libreget.app.ui.parts.LibreGetLogo
 import com.openselena.libreget.app.ui.parts.dotJoin
 import com.openselena.libreget.app.ui.parts.str
 import com.openselena.libreget.glass.controls.Dot
@@ -111,21 +110,6 @@ fun DeviceTitleMenu(
  右上角的圆形「更多」（BRIEF 2.1）：全部暂停 / 全部继续、清空已完成；分隔线下面是设置。
  allPaused：已经全部暂停了，第一项换成「全部继续」。
  */
-@Composable
-fun BrandTitlePill(title: String = "LibreGet") {
-  Row(
-    Modifier
-      .heightIn(min = 44.dp)
-      .glassEffect(GlassEffect.Regular, GlassShapes.capsule)
-      .padding(start = 10.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    LibreGetLogo(size = 24.dp)
-    Text(title, style = LibreGetType.headline, maxLines = 1)
-  }
-}
-
 @Composable
 fun MoreButton(
   allPaused: Boolean,

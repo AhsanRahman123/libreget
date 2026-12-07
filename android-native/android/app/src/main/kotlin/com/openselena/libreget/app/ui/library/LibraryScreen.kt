@@ -68,6 +68,7 @@ import com.openselena.libreget.glass.icons.Icon
 import com.openselena.libreget.glass.icons.Sym
 import com.openselena.libreget.glass.nav.GlassScaffold
 import com.openselena.libreget.glass.nav.ScrollPosition
+import com.openselena.libreget.glass.nav.TitleMode
 import com.openselena.libreget.glass.theme.LibreGetType
 import com.openselena.libreget.glass.theme.Palette
 import com.openselena.libreget.glass.theme.Text
@@ -118,7 +119,13 @@ fun LibraryScreen(
   // 只看一台、它又不在线：上面一张说明卡，类型分段点不了
   val singleOffline = scope == DeviceScope.Mac && sel != null && !sel.mac.online
   fun filter(l: List<Asset>) = l.filter { kind.wire == null || it.kind == kind.wire }
-  GlassScaffold(scroll = rememberGridScroll(state), navigation = navigation, trailing = trailing) { padding ->
+  GlassScaffold(
+    title = if (navigation == null) str(R.string.tab_library) else "",
+    titleMode = TitleMode.Inline,
+    scroll = rememberGridScroll(state),
+    navigation = navigation,
+    trailing = trailing,
+  ) { padding ->
     LazyVerticalGrid(
       columns = GridCells.Fixed(2),
       state = state,

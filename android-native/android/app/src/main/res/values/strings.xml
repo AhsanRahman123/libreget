@@ -3,6 +3,7 @@
 <resources>
   <string name="app_name" translatable="false">LibreGet</string>
   <string name="share_label">Download with LibreGet</string>
+  <string name="tab_home">Home</string>
   <string name="tab_downloads">Downloads</string>
   <string name="tab_library">Library</string>
   <string name="tab_search">Search</string>
@@ -142,6 +143,9 @@
   <string name="library_section">%1$s · %2$d items</string>
   <string name="library_last_seen">%1$d items last seen · %2$s</string>
   <string name="library_see_all">See all %1$d items</string>
+  <string name="downloads_empty_title">No active downloads</string>
+  <string name="downloads_empty_sub">New and running downloads show up here</string>
+  <string name="downloads_go_home">Go to Home</string>
   <string name="library_empty_title">Your library is empty</string>
   <string name="library_empty_sub">Finished downloads show up here</string>
   <string name="library_go_downloads">Go to Downloads</string>

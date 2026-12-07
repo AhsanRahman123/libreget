@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <string name="share_label">ດາວໂຫຼດດ້ວຍ LibreGet</string>
+  <string name="tab_home">ໜ້າຫຼັກ</string>
   <string name="tab_downloads">ດາວໂຫຼດ</string>
   <string name="tab_library">ຫໍສະໝຸດ</string>
   <string name="tab_search">ຄົ້ນຫາ</string>
@@ -140,6 +141,9 @@
   <string name="library_section">%1$s · %2$d ລາຍການ</string>
   <string name="library_last_seen">ຫຼ້າສຸດ %1$d · %2$s</string>
   <string name="library_see_all">ເບິ່ງທັງໝົດ (%1$d)</string>
+  <string name="downloads_empty_title">ບໍ່ມີການດາວໂຫຼດທີ່ກຳລັງດຳເນີນການ</string>
+  <string name="downloads_empty_sub">ການດາວໂຫຼດໃໝ່ ແລະ ທີ່ກຳລັງດຳເນີນຢູ່ຈະປາກົດຢູ່ນີ້</string>
+  <string name="downloads_go_home">ໄປທີ່ໜ້າຫຼັກ</string>
   <string name="library_empty_title">ຫໍສະໝຸດວ່າງເປົ່າ</string>
   <string name="library_empty_sub">ການດາວໂຫຼດທີ່ສຳເລັດຈະປາກົດຢູ່ນີ້</string>
   <string name="library_go_downloads">ໄປທີ່ດາວໂຫຼດ</string>

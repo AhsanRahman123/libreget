@@ -2,6 +2,7 @@
 <!-- Brazilian Portuguese. Desktop menu paths ("Configurações › Celulares") must match the desktop app wording. -->
 <resources>
   <string name="share_label">Baixar com o LibreGet</string>
+  <string name="tab_home">Início</string>
   <string name="tab_downloads">Downloads</string>
   <string name="tab_library">Biblioteca</string>
   <string name="tab_search">Buscar</string>
@@ -141,6 +142,9 @@
   <string name="library_section">%1$s · %2$d itens</string>
   <string name="library_last_seen">%1$d itens vistos da última vez · %2$s</string>
   <string name="library_see_all">Ver todos os %1$d itens</string>
+  <string name="downloads_empty_title">Sem downloads ativos</string>
+  <string name="downloads_empty_sub">Downloads novos e em andamento aparecem aqui</string>
+  <string name="downloads_go_home">Ir para Início</string>
   <string name="library_empty_title">Sua biblioteca está vazia</string>
   <string name="library_empty_sub">Os downloads concluídos aparecem aqui</string>
   <string name="library_go_downloads">Ir para Downloads</string>

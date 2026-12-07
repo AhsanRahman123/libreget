@@ -9,6 +9,7 @@
   <string name="share_label">用 LibreGet 下载</string>
 
   <!-- ───── 标签（BRIEF 2.2：只有图标，读屏念这些） ───── -->
+  <string name="tab_home">首页</string>
   <string name="tab_downloads">下载</string>
   <string name="tab_library">素材库</string>
   <string name="tab_search">搜索</string>
@@ -183,6 +184,9 @@
   <string name="library_section">%1$s · %2$d 项</string>
   <string name="library_last_seen">上次看到的 %1$d 项 · %2$s</string>
   <string name="library_see_all">查看全部 %1$d 项</string>
+  <string name="downloads_empty_title">当前没有下载任务</string>
+  <string name="downloads_empty_sub">新建和进行中的下载会出现在这里</string>
+  <string name="downloads_go_home">去首页</string>
   <string name="library_empty_title">素材库还是空的</string>
   <string name="library_empty_sub">下载完成的会出现在这里</string>
   <string name="library_go_downloads">去下载</string>

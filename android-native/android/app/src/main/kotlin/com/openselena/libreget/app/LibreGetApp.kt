@@ -55,6 +55,7 @@ import com.openselena.libreget.app.ui.downloads.BarState
 import com.openselena.libreget.app.ui.downloads.ComposerSheet
 import com.openselena.libreget.app.ui.downloads.DownloadBar
 import com.openselena.libreget.app.ui.downloads.DownloadsScreen
+import com.openselena.libreget.app.ui.downloads.HomeScreen
 import com.openselena.libreget.app.ui.downloads.FmtChoice
 import com.openselena.libreget.app.ui.downloads.JobDetailSheet
 import com.openselena.libreget.app.ui.library.AssetDetailScreen
@@ -62,7 +63,6 @@ import com.openselena.libreget.app.ui.library.Kind
 import com.openselena.libreget.app.ui.library.LibraryScreen
 import com.openselena.libreget.app.ui.library.MacSection
 import androidx.compose.runtime.mutableStateMapOf
-import com.openselena.libreget.app.ui.nav.BrandTitlePill
 import com.openselena.libreget.app.ui.nav.DeviceTitleMenu
 import com.openselena.libreget.app.ui.nav.MoreButton
 import com.openselena.libreget.app.ui.parts.ProvideReducedMotion
@@ -316,13 +316,16 @@ private fun Shell(s: AppState) {
   BackHandler(enabled = top != null && s.sheet == null) { s.pop() }
   // 扫码是全屏取景，标签栏和下载条藏起来（iOS `.toolbar(.hidden, for: .tabBar)`）
   val barVisible = top != Screen.PairScan
+  // 电脑连不上时它上面的任务不算（不知道它现在的状态），下载条只看这台手机上的
+  val queueItems = s.items.filter { it.where == Where.Phone || s.macs.firstOrNull { m -> m.id == (it.device ?: s.mac?.id) }?.online == true }
+  val activeCount = queueItems.count { it.job.state == JobState.Run || it.job.state == JobState.Queue }
   val tabs = listOf(
-    GlassTab(str(R.string.tab_downloads), Sym.arrowDownCircle),
+    GlassTab(str(R.string.tab_home), Sym.house),
+    GlassTab(str(R.string.tab_downloads), Sym.arrowDownCircle, badge = activeCount),
     GlassTab(str(R.string.tab_library), Sym.photoOnRectangleAngled),
     GlassTab(str(R.string.tab_search), Sym.magnifyingglass),
   )
-  // 电脑连不上时它上面的任务不算（不知道它现在的状态），下载条只看这台手机上的
-  val bar = BarState(s.items.filter { it.where == Where.Phone || s.macs.firstOrNull { m -> m.id == (it.device ?: s.mac?.id) }?.online == true })
+  val bar = BarState(queueItems)
   val clipboard = LocalClipboard.current
   val jobActions = remember(s) {
     if (s.demo) NoJobActions else AppJobActions(context, scope, onOpenSettings = { s.sheet = null; s.push(Screen.Settings) }, onOpenComputers = { s.sheet = Sheet.Computers }, computer = { s.realMac?.id })
@@ -372,8 +375,8 @@ private fun Shell(s: AppState) {
       iconOnly = true,
       // 往下滚收起时，搜索在最右单独一个圆（iOS 的搜索标签就是这样）
       detachedTabIndex = Tab.Search.ordinal,
-      // 下载条：搜索标签上不放（和 iOS 一样，搜索时底部只留标签栏）
-      accessory = if (s.tab == Tab.Search) null else { collapsed ->
+      // 下载条：首页已自带输入卡，搜索页按 iOS 只留标签栏，仅在下载与素材库显示
+      accessory = if (s.tab == Tab.Home || s.tab == Tab.Search) null else { collapsed ->
         DownloadBar(
           state = bar,
           collapsed = collapsed,
@@ -569,7 +572,7 @@ internal fun extractClipboardLink(raw: String?): String? {
 @Composable
 private fun TabRoot(s: AppState, allPaused: Boolean) {
   val scope = rememberCoroutineScope()
-  val navigation: @Composable () -> Unit = if (BuildConfig.ENABLE_REMOTE_PAIRING || (s.demo && s.macs.isNotEmpty())) {
+  val navigation: (@Composable () -> Unit)? = if (BuildConfig.ENABLE_REMOTE_PAIRING || (s.demo && s.macs.isNotEmpty())) {
     {
       DeviceTitleMenu(
         scope = s.scope,
@@ -581,7 +584,7 @@ private fun TabRoot(s: AppState, allPaused: Boolean) {
       )
     }
   } else {
-    { BrandTitlePill(str(R.string.app_name)) }
+    null
   }
   val trailing: @Composable RowScope.() -> Unit = {
     MoreButton(
@@ -599,6 +602,15 @@ private fun TabRoot(s: AppState, allPaused: Boolean) {
     )
   }
   when (s.tab) {
+    Tab.Home -> HomeScreen(
+      macs = s.macs,
+      navigation = navigation,
+      trailing = trailing,
+      onConnect = { s.sheet = Sheet.Computers },
+      onSubmit = { url, dest, fmt -> s.submit(url, dest, fmt, scope) },
+      onTry = { url -> s.sheet = Sheet.Composer(url) },
+      onPrefetch = { url -> if (!s.demo) LibreGetRuntime.prefetch(url) },
+    )
     Tab.Downloads -> DownloadsScreen(
       items = s.items,
       scope = s.scope,
@@ -607,10 +619,7 @@ private fun TabRoot(s: AppState, allPaused: Boolean) {
       navigation = navigation,
       trailing = trailing,
       onOpen = { s.sheet = Sheet.JobDetail(it) },
-      onConnect = { s.sheet = Sheet.Computers },
-      onSubmit = { url, dest, fmt -> s.submit(url, dest, fmt, scope) },
-      onTry = { url -> s.sheet = Sheet.Composer(url) },
-      onPrefetch = { url -> if (!s.demo) LibreGetRuntime.prefetch(url) },
+      onGoHome = { s.tab = Tab.Home },
     )
     Tab.Library -> LibraryScreen(
       scope = s.scope,

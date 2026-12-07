@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <string name="share_label">Скачать через LibreGet</string>
+  <string name="tab_home">Главная</string>
   <string name="tab_downloads">Загрузки</string>
   <string name="tab_library">Медиатека</string>
   <string name="tab_search">Поиск</string>
@@ -140,6 +141,9 @@
   <string name="library_section">%1$s · %2$d шт.</string>
   <string name="library_last_seen">Ранее %1$d · %2$s</string>
   <string name="library_see_all">Показать все (%1$d)</string>
+  <string name="downloads_empty_title">Нет активных загрузок</string>
+  <string name="downloads_empty_sub">Новые и текущие загрузки появятся здесь</string>
+  <string name="downloads_go_home">На главную</string>
   <string name="library_empty_title">Медиатека пуста</string>
   <string name="library_empty_sub">Завершённые загрузки появятся здесь</string>
   <string name="library_go_downloads">К загрузкам</string>

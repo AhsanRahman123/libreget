@@ -31,6 +31,8 @@ object Sym {
   const val folder = "folder"
   const val gearshape = "gearshape"
   const val globe = "globe"
+  const val house = "house"
+  const val houseFill = "house.fill"
   const val infoCircle = "info.circle"
   const val iphone = "iphone"
   const val keyboard = "keyboard"
@@ -124,6 +126,8 @@ internal object SymbolTable {
     "pause.fill" to HugeSpec("PauseIconFilled", listOf(HugePath("M4 7C4 5.58579 4 4.87868 4.43934 4.43934C4.87868 4 5.58579 4 7 4C8.41421 4 9.12132 4 9.56066 4.43934C10 4.87868 10 5.58579 10 7V17C10 18.4142 10 19.1213 9.56066 19.5607C9.12132 20 8.41421 20 7 20C5.58579 20 4.87868 20 4.43934 19.5607C4 19.1213 4 18.4142 4 17V7Z", fill = true), HugePath("M14 7C14 5.58579 14 4.87868 14.4393 4.43934C14.8787 4 15.5858 4 17 4C18.4142 4 19.1213 4 19.5607 4.43934C20 4.87868 20 5.58579 20 7V17C20 18.4142 20 19.1213 19.5607 19.5607C19.1213 20 18.4142 20 17 20C15.5858 20 14.8787 20 14.4393 19.5607C14 19.1213 14 18.4142 14 17V7Z", fill = true))),
     "play.fill" to HugeSpec("PlayIconFilled", listOf(HugePath("M18.8906 12.846C18.5371 14.189 16.8667 15.138 13.5257 17.0361C10.296 18.8709 8.6812 19.7884 7.37983 19.4196C6.8418 19.2671 6.35159 18.9776 5.95624 18.5787C5 17.6139 5 15.7426 5 12C5 8.2574 5 6.3861 5.95624 5.42132C6.35159 5.02245 6.8418 4.73288 7.37983 4.58042C8.6812 4.21165 10.296 5.12907 13.5257 6.96393C16.8667 8.86197 18.5371 9.811 18.8906 11.154C19.0365 11.7084 19.0365 12.2916 18.8906 12.846Z", fill = true))),
     "photo.on.rectangle.angled" to HugeSpec("LibreGetPhotoStack", listOf(HugePath("M15.42 6.3L15.25 5.10Q14.97 3.12 12.99 3.40L3.58 4.72Q1.60 5.00 1.88 6.98L2.92 14.41Q3.20 16.39 5.18 16.11L5.3 16.09"), HugePath("M10 8.5H20A2.5 2.5 0 0 1 22.5 11V18A2.5 2.5 0 0 1 20 20.5H10A2.5 2.5 0 0 1 7.5 18V11A2.5 2.5 0 0 1 10 8.5Z"), HugePath("M10 12.1a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0 -2.6 0z"), HugePath("M8 18.8L11.6 16Q12.1 15.6 12.6 16L14.2 17.3L17.3 14.3Q17.8 13.85 18.3 14.3L22 17.9"))),
+    "house" to HugeSpec("LibreGetHouse", listOf(HugePath("M10.4 3.7Q12 2.45 13.6 3.7L19.4 8.3Q21 9.57 21 11.5V18.2Q21 21 18.2 21H5.8Q3 21 3 18.2V11.5Q3 9.57 4.6 8.3Z"), HugePath("M9.5 21V15.3A2.5 2.5 0 0 1 14.5 15.3V21"))),
+    "house.fill" to HugeSpec("LibreGetHouseFilled", listOf(HugePath("M10.4 3.7Q12 2.45 13.6 3.7L19.4 8.3Q21 9.57 21 11.5V18.2Q21 21 18.2 21H5.8Q3 21 3 18.2V11.5Q3 9.57 4.6 8.3Z", fill = true), HugePath("M9.6 22.5V15.3A2.4 2.4 0 0 1 14.4 15.3V22.5Z", stroke = false, fill = true, knockout = true))),
     "photo.on.rectangle.angled.fill" to HugeSpec("LibreGetPhotoStackFilled", listOf(HugePath("M3.58 4.72L12.99 3.40Q14.97 3.12 15.25 5.10L16.29 12.53Q16.57 14.51 14.59 14.79L5.18 16.11Q3.20 16.39 2.92 14.41L1.88 6.98Q1.60 5.00 3.58 4.72Z", fill = true), HugePath("M10 8.5H20A2.5 2.5 0 0 1 22.5 11V18A2.5 2.5 0 0 1 20 20.5H10A2.5 2.5 0 0 1 7.5 18V11A2.5 2.5 0 0 1 10 8.5Z", fill = true), HugePath("M10 6.6H20A4.4 4.4 0 0 1 24.4 11V18A4.4 4.4 0 0 1 20 22.4H10A4.4 4.4 0 0 1 5.6 18V11A4.4 4.4 0 0 1 10 6.6Z", knockout = true), HugePath("M10 12.1a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0 -2.6 0z", stroke = false, fill = true, knockout = true), HugePath("M9.1 19.1L11.6 17.1Q12.1 16.7 12.6 17.1L14.2 18.3L17.3 15.4Q17.8 14.95 18.3 15.4L21.1 18.1V19.1Z", stroke = false, fill = true, knockout = true))),
   )
 }
