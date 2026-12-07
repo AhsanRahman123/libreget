@@ -192,9 +192,10 @@ fun SettingsScreen(
     ThemeMode.Light to str(R.string.theme_light),
     ThemeMode.Dark to str(R.string.theme_dark),
   )
+  val langSystemLabel = str(R.string.lang_system)
   val langOptions = listOf("") + UiPreferences.SUPPORTED_LANGUAGES.map { it.tag }
   val langLabels = buildMap {
-    put("", str(R.string.lang_system))
+    put("", langSystemLabel)
     UiPreferences.SUPPORTED_LANGUAGES.forEach { put(it.tag, it.nativeName) }
   }
   val downloadsFooter = customSaveLabel?.let { str(R.string.set_downloads_custom_footer, it) } ?: str(R.string.set_downloads_footer)
@@ -206,10 +207,10 @@ fun SettingsScreen(
       GroupedDivider()
       PickerRow(
         str(R.string.set_language),
-        langLabels[languageTag] ?: str(R.string.lang_system),
+        langLabels[languageTag] ?: langSystemLabel,
         langOptions,
         languageTag,
-        { langLabels[it] ?: str(R.string.lang_system) },
+        { langLabels[it] ?: langSystemLabel },
         enabled = !demo,
       ) { tag ->
         UiPreferences.setLanguageTag(context, tag)
