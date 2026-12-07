@@ -183,7 +183,7 @@ object LibreGetRuntime {
           dataDir = data.path,
           downloadsDir = downloads.path,
           platform = Platform.ANDROID,
-          language = systemLanguage(),
+          language = UiPreferences.rustLanguageCode(UiPreferences.currentLanguageTag()),
           nativeLibDir = LibreGetEngine.nativeLibDir(app),
         ),
       )
@@ -209,16 +209,6 @@ object LibreGetRuntime {
     } catch (e: Throwable) {
       initError = e.message ?: e.toString()
       Log.e(TAG, "核心启动失败", e)
-    }
-  }
-
-  /** 系统语言 → 核心库认的代码（docs/I18N.md：zh-CN / zh-TW / en / ja / ko / es / fr / de；空 = 跟随系统） */
-  private fun systemLanguage(): String {
-    val l = Locale.getDefault()
-    return when (l.language) {
-      "zh" -> if (l.script == "Hant" || l.country in setOf("TW", "HK", "MO")) "zh-TW" else "zh-CN"
-      "en", "ja", "ko", "es", "fr", "de" -> l.language
-      else -> ""
     }
   }
 
@@ -454,6 +444,14 @@ object LibreGetRuntime {
       _settings.value = c.setSettings(s)
     } catch (e: MobileException) {
       Log.w(TAG, "存设置失败", e)
+    }
+  }
+
+  fun setLanguage(tag: String) {
+    val c = core ?: return
+    val code = UiPreferences.rustLanguageCode(tag)
+    scope.launch(Dispatchers.IO) {
+      runCatching { c.setLanguage(code) }.onFailure { Log.w(TAG, "Failed updating core language", it) }
     }
   }
 

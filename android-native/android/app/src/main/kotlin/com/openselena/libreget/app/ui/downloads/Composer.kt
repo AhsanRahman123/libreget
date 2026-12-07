@@ -141,6 +141,7 @@ fun platOf(url: String): String? {
 }
 
 /** 读取时流光用的网站颜色（BRIEF 2.6）：YouTube 红、哔哩哔哩粉、X 灰，认不出的用强调色蓝 */
+@Composable
 private fun glowOf(plat: String?): Color = when (plat) {
   "youtube" -> Color(0xFFFF0033)
   "bilibili" -> Color(0xFFFB7299)
@@ -482,11 +483,11 @@ private fun SendButton(enabled: Boolean, label: String, onClick: () -> Unit) {
       .padding(start = 6.dp)
       .size(34.dp)
       .clip(CircleShape)
-      .background(if (enabled) Palette.ink else Color(0xFFD4D4D4))
+      .background(if (enabled) Palette.ink else Palette.side)
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
       .semantics { contentDescription = label },
     contentAlignment = Alignment.Center,
   ) {
-    Icon(Sym.arrowUp, size = 18.dp, weight = FontWeight.SemiBold, tint = Color.White)
+    Icon(Sym.arrowUp, size = 18.dp, weight = FontWeight.SemiBold, tint = if (enabled) Palette.onInk else Palette.ink4)
   }
 }

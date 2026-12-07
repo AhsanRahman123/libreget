@@ -449,4 +449,11 @@
   <string name="engine_update_result">Status da atualização</string>
   <string name="engine_runtime_stack">Ambiente integrado</string>
   <string name="engine_recent_log">Registro recente do motor</string>
+  <string name="set_appearance">Aparência</string>
+  <string name="set_theme">Tema</string>
+  <string name="theme_system">Padrão do sistema</string>
+  <string name="theme_light">Claro</string>
+  <string name="theme_dark">Escuro</string>
+  <string name="set_language">Idioma</string>
+  <string name="lang_system">Padrão do sistema</string>
 </resources>

@@ -13,6 +13,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -56,7 +57,7 @@ private fun parseChangelogBlocks(body: String): List<MdBlock> {
   return blocks
 }
 
-internal fun formatInlineMarkdown(raw: String): AnnotatedString {
+internal fun formatInlineMarkdown(raw: String, inkColor: Color = Color(0xFF171717)): AnnotatedString {
   val text = raw.replace(Regex("""\[([^]]+)]\(([^)]+)\)"""), "$1")
   return buildAnnotatedString {
     var i = 0
@@ -65,7 +66,7 @@ internal fun formatInlineMarkdown(raw: String): AnnotatedString {
         text.startsWith("**", i) -> {
           val end = text.indexOf("**", i + 2)
           if (end > i + 2) {
-            pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Palette.ink))
+            pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = inkColor))
             append(text.substring(i + 2, end))
             pop()
             i = end + 2
@@ -77,7 +78,7 @@ internal fun formatInlineMarkdown(raw: String): AnnotatedString {
         text[i] == '`' -> {
           val end = text.indexOf('`', i + 1)
           if (end > i + 1) {
-            pushStyle(SpanStyle(fontFamily = LibreGetType.geistMono, color = Palette.ink))
+            pushStyle(SpanStyle(fontFamily = LibreGetType.geistMono, color = inkColor))
             append(text.substring(i + 1, end))
             pop()
             i = end + 1
@@ -98,25 +99,26 @@ internal fun formatInlineMarkdown(raw: String): AnnotatedString {
 @Composable
 internal fun ChangelogBodyBlocks(body: String, modifier: Modifier = Modifier) {
   val blocks = parseChangelogBlocks(body)
+  val ink = Palette.ink
   Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     blocks.forEach { block ->
       when (block) {
         is MdBlock.Heading -> {
           Spacer(Modifier.height(2.dp))
           Text(
-            formatInlineMarkdown(block.text),
+            formatInlineMarkdown(block.text, ink),
             style = LibreGetType.subheadline.copy(fontWeight = FontWeight.SemiBold),
-            color = Palette.ink,
+            color = ink,
           )
         }
         is MdBlock.Bullet -> {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
             Text("•", style = LibreGetType.footnote, color = Palette.ink3)
-            Text(formatInlineMarkdown(block.text), style = LibreGetType.footnote, color = Palette.ink2, modifier = Modifier.weight(1f))
+            Text(formatInlineMarkdown(block.text, ink), style = LibreGetType.footnote, color = Palette.ink2, modifier = Modifier.weight(1f))
           }
         }
         is MdBlock.Paragraph -> {
-          Text(formatInlineMarkdown(block.text), style = LibreGetType.footnote, color = Palette.ink2)
+          Text(formatInlineMarkdown(block.text, ink), style = LibreGetType.footnote, color = Palette.ink2)
         }
       }
     }

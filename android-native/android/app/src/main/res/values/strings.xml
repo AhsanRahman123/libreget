@@ -450,4 +450,11 @@
   <string name="engine_update_result">Update status</string>
   <string name="engine_runtime_stack">Bundled runtime</string>
   <string name="engine_recent_log">Recent engine log</string>
+  <string name="set_appearance">Appearance</string>
+  <string name="set_theme">Theme</string>
+  <string name="theme_system">System default</string>
+  <string name="theme_light">Light</string>
+  <string name="theme_dark">Dark</string>
+  <string name="set_language">Language</string>
+  <string name="lang_system">System default</string>
 </resources>

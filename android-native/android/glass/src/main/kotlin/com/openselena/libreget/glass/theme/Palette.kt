@@ -1,63 +1,116 @@
 package com.openselena.libreget.glass.theme
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-/**
- LibreGet 的配色：和桌面端 `apps/desktop/src/theme.css` 开头 `:root` 的变量同名同值（docs/design/README.md 第 2 节）。
- 中性近白，不加米黄；唯一的强调色是蓝，只用在进度条、焦点、选中的单选点、未读点、链接；
- 状态色只上小图标和小字，不用彩色大底块。手机端第一版和桌面端一样只做浅色。
- 下面「给搬来的部件用」那几个是 medcxy 玻璃部件里的叫法，指到同一套颜色上。
- */
+@Immutable
+data class PaletteColors(
+  val main: Color,
+  val card: Color,
+  val well: Color,
+  val side: Color,
+  val hover: Color,
+  val select: Color,
+  val line: Color,
+  val line2: Color,
+  val ink: Color,
+  val onInk: Color,
+  val ink2: Color,
+  val ink3: Color,
+  val ink4: Color,
+  val accent: Color,
+  val accentInk: Color,
+  val accentSoft: Color,
+  val ok: Color,
+  val warn: Color,
+  val err: Color,
+  val scrim: Color,
+  val glassDark: Color,
+  val thumb: Color,
+)
+
+val LightPalette = PaletteColors(
+  main = Color(0xFFF7F7F7),
+  card = Color(0xFFFFFFFF),
+  well = Color(0xFFF3F3F3),
+  side = Color(0xFFEBEBEB),
+  hover = Color(0x0B000000),
+  select = Color(0x11000000),
+  line = Color(0x12000000),
+  line2 = Color(0x1F000000),
+  ink = Color(0xFF171717),
+  onInk = Color.White,
+  ink2 = Color(0xFF525252),
+  ink3 = Color(0xFF8B8B8B),
+  ink4 = Color(0xFFB4B4B4),
+  accent = Color(0xFF007AFF),
+  accentInk = Color(0xFF0066D6),
+  accentSoft = Color(0x1A007AFF),
+  ok = Color(0xFF1F8F50),
+  warn = Color(0xFFC2660A),
+  err = Color(0xFFD6382A),
+  scrim = Color(0x808C8C8C),
+  glassDark = Color(0xCC1A1A1C),
+  thumb = Color(0xFFE6E6E6),
+)
+
+val DarkPalette = PaletteColors(
+  main = Color(0xFF111113),
+  card = Color(0xFF1C1C1F),
+  well = Color(0xFF26262A),
+  side = Color(0xFF2C2C30),
+  hover = Color(0x14FFFFFF),
+  select = Color(0x1FFFFFFF),
+  line = Color(0x1FFFFFFF),
+  line2 = Color(0x33FFFFFF),
+  ink = Color(0xFFF5F5F7),
+  onInk = Color(0xFF111113),
+  ink2 = Color(0xFFB4B4BC),
+  ink3 = Color(0xFF8E8E96),
+  ink4 = Color(0xFF5C5C64),
+  accent = Color(0xFF0A84FF),
+  accentInk = Color(0xFF409CFF),
+  accentSoft = Color(0x290A84FF),
+  ok = Color(0xFF30D158),
+  warn = Color(0xFFFF9F0A),
+  err = Color(0xFFFF453A),
+  scrim = Color(0x99000000),
+  glassDark = Color(0xCC1A1A1C),
+  thumb = Color(0xFF262629),
+)
+
+val LocalPalette = staticCompositionLocalOf { LightPalette }
+
 object Palette {
-  /** 主区底色（--main） */
-  val main = Color(0xFFF7F7F7)
-  /** 卡片、浮卡、输入框（--card） */
-  val card = Color(0xFFFFFFFF)
-  /** 卡片里的凹面：状态行、分段控件的底（--well） */
-  val well = Color(0xFFF3F3F3)
-  /** 侧栏（--side）：手机上用在相机画面以外的深一点的占位底 */
-  val side = Color(0xFFEBEBEB)
-  /** 按下、选中的底（--hover / --select） */
-  val hover = Color(0x0B000000)
-  val select = Color(0x11000000)
-  /** 分隔线、描边（--line / --line-2） */
-  val line = Color(0x12000000)
-  val line2 = Color(0x1F000000)
+  val main: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.main
+  val card: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.card
+  val well: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.well
+  val side: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.side
+  val hover: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.hover
+  val select: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.select
+  val line: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.line
+  val line2: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.line2
+  val ink: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.ink
+  val onInk: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.onInk
+  val ink2: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.ink2
+  val ink3: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.ink3
+  val ink4: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.ink4
+  val accent: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.accent
+  val accentInk: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.accentInk
+  val accentSoft: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.accentSoft
+  val ok: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.ok
+  val warn: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.warn
+  val err: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.err
+  val scrim: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.scrim
+  val glassDark: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.glassDark
+  val thumb: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.thumb
 
-  /** 正文、标题（--ink） */
-  val ink = Color(0xFF171717)
-  /** 次要文字（--ink-2） */
-  val ink2 = Color(0xFF525252)
-  /** 元信息（--ink-3） */
-  val ink3 = Color(0xFF8B8B8B)
-  /** 占位、不可用（--ink-4） */
-  val ink4 = Color(0xFFB4B4B4)
-
-  /** 唯一的强调色（--accent） */
-  val accent = Color(0xFF007AFF)
-  /** 强调色的文字（--accent-ink） */
-  val accentInk = Color(0xFF0066D6)
-  /** 强调色浅底（--accent-soft） */
-  val accentSoft = Color(0x1A007AFF)
-
-  /** 成功（--ok）、要登录 / 要验证（--warn）、失败（--err）：只上小图标和小字 */
-  val ok = Color(0xFF1F8F50)
-  val warn = Color(0xFFC2660A)
-  val err = Color(0xFFD6382A)
-
-  /** 弹窗遮罩：中灰洗白，不是压黑（--scrim） */
-  val scrim = Color(0x808C8C8C)
-  /** 深色提示条（--glass-dark） */
-  val glassDark = Color(0xCC1A1A1C)
-
-  /** 封面还没读到时的灰底（.cp-thumb 的 #e6e6e6） */
-  val thumb = Color(0xFFE6E6E6)
-
-  // ---- 给搬来的部件用（medcxy 的叫法） ----
-  val paper get() = main
-  val fill get() = well
-  val separator get() = line
-  val red get() = err
-  /** 系统红（菜单里的「删除」）：LibreGet 只有一个红，就用 --err */
-  val systemRed get() = err
+  val paper: Color @Composable @ReadOnlyComposable get() = main
+  val fill: Color @Composable @ReadOnlyComposable get() = well
+  val separator: Color @Composable @ReadOnlyComposable get() = line
+  val red: Color @Composable @ReadOnlyComposable get() = err
+  val systemRed: Color @Composable @ReadOnlyComposable get() = err
 }

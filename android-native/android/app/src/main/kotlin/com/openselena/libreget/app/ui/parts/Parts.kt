@@ -201,7 +201,18 @@ fun WaveformCover(modifier: Modifier = Modifier, dur: String = "", corner: Dp = 
 }
 
 /** 状态行的语气：要登录（橙）、失败（红）、成功（绿） */
-enum class Tone(val color: Color) { Warn(Palette.warn), Err(Palette.err), Ok(Palette.ok) }
+enum class Tone {
+  Warn,
+  Err,
+  Ok;
+
+  @Composable
+  fun color(): Color = when (this) {
+    Warn -> Palette.warn
+    Err -> Palette.err
+    Ok -> Palette.ok
+  }
+}
 
 /**
  状态行（桌面端规矩第 4 条）：浅灰凹面 + 上了色的小图标 + 一句话 + 右边一个下一步按钮。不用彩色大底块。
@@ -219,11 +230,11 @@ fun StatusLine(text: String, tone: Tone, sf: String, modifier: Modifier = Modifi
     horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     if (sub == null) {
-      Icon(sf, size = 16.dp, weight = FontWeight.Medium, tint = tone.color)
+      Icon(sf, size = 16.dp, weight = FontWeight.Medium, tint = tone.color())
       Text(text, style = LibreGetType.footnote, color = Palette.ink, modifier = Modifier.weight(1f))
     } else {
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(sf, size = 16.dp, weight = FontWeight.Medium, tint = tone.color, modifier = Modifier.padding(top = 1.dp))
+        Icon(sf, size = 16.dp, weight = FontWeight.Medium, tint = tone.color(), modifier = Modifier.padding(top = 1.dp))
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Text(text, style = LibreGetType.footnote, color = Palette.ink)
           Text(sub, style = LibreGetType.caption, color = Palette.ink3)

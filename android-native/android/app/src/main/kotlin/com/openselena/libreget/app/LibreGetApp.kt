@@ -102,8 +102,8 @@ import uniffi.libreget_mobile.MobileJob
  数据来自 Rust 核心（[LibreGetRuntime]）；demo = true 时（debug 包加启动参数 libregetDemo）全是演示数据，scene 决定起始状态。
  */
 @Composable
-fun LibreGetApp(scene: Scene, demo: Boolean) {
-  LibreGetTheme {
+fun LibreGetApp(scene: Scene, demo: Boolean, darkTheme: Boolean = false) {
+  LibreGetTheme(darkTheme = darkTheme) {
     ProvideReducedMotion {
       OverlayHost {
         // scene 换了（新的启动参数、分享进来的链接）整个状态重来

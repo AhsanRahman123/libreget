@@ -2,6 +2,7 @@ package com.openselena.libreget.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -11,6 +12,10 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
@@ -19,9 +24,10 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.openselena.libreget.app.auth.AuthWebViewActivity
 import com.openselena.libreget.app.auth.AuthWebViewIncognitoActivity
-import com.openselena.libreget.app.core.LibreGetRuntime
 import com.openselena.libreget.app.core.DownloadService
+import com.openselena.libreget.app.core.LibreGetRuntime
 import com.openselena.libreget.app.core.RemoteRuntime
+import com.openselena.libreget.app.core.UiPreferences
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import com.openselena.libreget.app.demo.Scene
@@ -57,17 +63,38 @@ class MainActivity : ComponentActivity() {
     }
   }
 
+  override fun attachBaseContext(newBase: Context) {
+    UiPreferences.init(newBase)
+    super.attachBaseContext(UiPreferences.wrapContext(newBase))
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
-    // 只做浅色（同桌面端）：状态栏、导航条用深色图标
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
     )
     super.onCreate(savedInstanceState)
-    // 配置变了 Activity 重建，取字的 res 跟着换
     Str.res = resources
     apply(intent)
-    setContent { LibreGetApp(scene.value, demo.value) }
+    setContent {
+      val themeMode by UiPreferences.themeMode.collectAsState()
+      val dark = UiPreferences.resolveDarkTheme(themeMode, isSystemInDarkTheme())
+      SideEffect {
+        enableEdgeToEdge(
+          statusBarStyle = if (dark) {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+          } else {
+            SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+          },
+          navigationBarStyle = if (dark) {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+          } else {
+            SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+          },
+        )
+      }
+      LibreGetApp(scene.value, demo.value, darkTheme = dark)
+    }
     lifecycleScope.launch {
       repeatOnLifecycle(Lifecycle.State.STARTED) {
         DownloadService.startIfActive(this@MainActivity)

@@ -69,6 +69,7 @@ import com.openselena.libreget.glass.theme.LibreGetType
 import com.openselena.libreget.glass.theme.LocalContentColor
 import com.openselena.libreget.glass.theme.Palette
 import com.openselena.libreget.glass.theme.Text
+import com.openselena.libreget.glass.theme.isDark
 import com.openselena.libreget.glass.theme.monospacedDigit
 import com.openselena.libreget.glass.theme.weight
 
@@ -87,25 +88,31 @@ object Radius {
  桌面端 --sh-card：`0 0 0 .5px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.04)`。
  一圈 0.5 的细边 + 往下 1、模糊 2 的淡影（API 28 起硬件画布才画得出模糊影；更低只画细边）。
  */
-fun Modifier.cardShadow(radius: Dp = Radius.lg): Modifier = drawBehind {
-  val r = radius.toPx()
-  if (Build.VERSION.SDK_INT >= 28) {
-    drawIntoCanvas { c ->
-      val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.TRANSPARENT
-        setShadowLayer(2.dp.toPx(), 0f, 1.dp.toPx(), Color.Black.copy(alpha = 0.04f).toArgb())
+@Composable
+fun Modifier.cardShadow(radius: Dp = Radius.lg): Modifier {
+  val dark = isDark
+  val borderColor = if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+  val shadowAlpha = if (dark) 0.28f else 0.04f
+  return drawBehind {
+    val r = radius.toPx()
+    if (Build.VERSION.SDK_INT >= 28) {
+      drawIntoCanvas { c ->
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+          color = android.graphics.Color.TRANSPARENT
+          setShadowLayer(2.dp.toPx(), 0f, 1.dp.toPx(), Color.Black.copy(alpha = shadowAlpha).toArgb())
+        }
+        c.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, r, r, paint)
       }
-      c.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, r, r, paint)
     }
+    val w = 0.5.dp.toPx()
+    drawRoundRect(
+      borderColor,
+      topLeft = Offset(-w / 2, -w / 2),
+      size = Size(size.width + w, size.height + w),
+      cornerRadius = CornerRadius(r + w / 2),
+      style = Stroke(w),
+    )
   }
-  val w = 0.5.dp.toPx()
-  drawRoundRect(
-    Color.Black.copy(alpha = 0.08f),
-    topLeft = Offset(-w / 2, -w / 2),
-    size = Size(size.width + w, size.height + w),
-    cornerRadius = CornerRadius(r + w / 2),
-    style = Stroke(w),
-  )
 }
 
 /**
@@ -144,6 +151,9 @@ fun Card(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, padding: 
 @Composable
 fun ProgressBar(progress: Float, modifier: Modifier = Modifier, paused: Boolean = false, indeterminate: Boolean = false, label: String? = null) {
   val p = progress.coerceIn(0f, 1f)
+  val accent = Palette.accent
+  val pausedColor = Palette.ink4
+  val trackColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.07f)
   Canvas(
     modifier
       .fillMaxWidth()
@@ -154,28 +164,29 @@ fun ProgressBar(progress: Float, modifier: Modifier = Modifier, paused: Boolean 
       },
   ) {
     val r = CornerRadius(size.height / 2)
-    drawRoundRect(Color.Black.copy(alpha = 0.07f), cornerRadius = r)
+    drawRoundRect(trackColor, cornerRadius = r)
     if (indeterminate) {
       drawRoundRect(
-        Brush.horizontalGradient(listOf(Color.Transparent, Palette.accent.copy(alpha = 0.5f), Color.Transparent), endX = size.width * 0.45f),
+        Brush.horizontalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.5f), Color.Transparent), endX = size.width * 0.45f),
         size = Size(size.width * 0.45f, size.height),
         cornerRadius = r,
       )
     } else if (p > 0f) {
-      drawRoundRect(if (paused) Palette.ink4 else Palette.accent, size = Size(size.width * p, size.height), cornerRadius = r)
+      drawRoundRect(if (paused) pausedColor else accent, size = Size(size.width * p, size.height), cornerRadius = r)
     }
   }
 }
 
-/** 倒计时圆环（桌面端 Countdown）：14 的圆、底圈 rgba(0,0,0,.12)、走过的部分是强调色；fraction 是剩下的比例 */
 @Composable
 fun CountdownRing(fraction: Float, modifier: Modifier = Modifier, size: Dp = 14.dp) {
+  val accent = Palette.accent
+  val trackColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f)
   Canvas(modifier.size(size)) {
     val stroke = 2.dp.toPx() * this.size.minDimension / 14.dp.toPx()
     val inset = stroke / 2 + this.size.minDimension / 14f
     val s = Size(this.size.width - inset * 2, this.size.height - inset * 2)
-    drawArc(Color.Black.copy(alpha = 0.12f), 0f, 360f, false, topLeft = Offset(inset, inset), size = s, style = Stroke(stroke))
-    drawArc(Palette.accent, -90f, 360f * fraction.coerceIn(0f, 1f), false, topLeft = Offset(inset, inset), size = s, style = Stroke(stroke, cap = StrokeCap.Round))
+    drawArc(trackColor, 0f, 360f, false, topLeft = Offset(inset, inset), size = s, style = Stroke(stroke))
+    drawArc(accent, -90f, 360f * fraction.coerceIn(0f, 1f), false, topLeft = Offset(inset, inset), size = s, style = Stroke(stroke, cap = StrokeCap.Round))
   }
 }
 
@@ -325,7 +336,7 @@ fun PrimaryButton(title: String, onClick: () -> Unit, modifier: Modifier = Modif
     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    val c = if (enabled) Color.White else Palette.ink4
+    val c = if (enabled) Palette.onInk else Palette.ink4
     if (sf != null) Icon(sf, size = 18.dp, weight = FontWeight.SemiBold, tint = c)
     Text(title, style = LibreGetType.headline, color = c, maxLines = 1)
   }
@@ -461,13 +472,15 @@ fun GroupedRow(
 /** 单选点（选中的那一项是强调色实心圈；桌面端 --accent 只用在这类地方） */
 @Composable
 fun RadioDot(selected: Boolean, modifier: Modifier = Modifier) {
+  val accent = Palette.accent
+  val borderColor = Palette.line2
   Canvas(modifier.size(20.dp)) {
     val r = size.minDimension / 2
     if (selected) {
-      drawCircle(Palette.accent, r)
+      drawCircle(accent, r)
       drawCircle(Color.White, r * 0.38f)
     } else {
-      drawCircle(Palette.line2, r - 0.75.dp.toPx(), style = Stroke(1.5.dp.toPx()))
+      drawCircle(borderColor, r - 0.75.dp.toPx(), style = Stroke(1.5.dp.toPx()))
     }
   }
 }

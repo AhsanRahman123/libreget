@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.text.BasicText
@@ -14,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -31,32 +33,39 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
 
-/** 是不是深色。手机端第一版和桌面端一样只做浅色，一直是 false；玻璃参数里保留了深色那一套，以后两边一起加深色时用 */
+enum class ThemeMode(val wire: String) {
+  System("system"),
+  Light("light"),
+  Dark("dark"),
+  ;
+
+  companion object {
+    fun fromWire(raw: String?): ThemeMode = entries.firstOrNull { it.wire == raw } ?: System
+  }
+}
+
 val LocalDarkTheme = staticCompositionLocalOf { false }
 
-/** 字和图标的默认颜色（iOS foregroundStyle 往下传的那个） */
-val LocalContentColor = compositionLocalOf { Palette.ink }
+val LocalContentColor = compositionLocalOf { LightPalette.ink }
 
-/** 默认字体样式（iOS .font 往下传的那个） */
 val LocalTextStyle = compositionLocalOf { LibreGetType.body }
 
-/**
- 整个 App 的主题：浅色、默认字体 Geist、按下变淡（不是水波纹）。
- 不用 Material：所有部件都在 :glass 里自己画。
- */
 @Composable
-fun LibreGetTheme(content: @Composable () -> Unit) {
+fun LibreGetTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+  val palette = if (darkTheme) DarkPalette else LightPalette
+  val selectionColors = remember(palette.accent) {
+    TextSelectionColors(handleColor = palette.accent, backgroundColor = palette.accent.copy(alpha = 0.25f))
+  }
   CompositionLocalProvider(
-    LocalDarkTheme provides false,
-    LocalContentColor provides Palette.ink,
+    LocalDarkTheme provides darkTheme,
+    LocalPalette provides palette,
+    LocalContentColor provides palette.ink,
     LocalTextStyle provides LibreGetType.body,
     LocalIndication provides PressDim,
-    LocalTextSelectionColors provides SelectionColors,
+    LocalTextSelectionColors provides selectionColors,
     content = content,
   )
 }
-
-private val SelectionColors = TextSelectionColors(handleColor = Palette.accent, backgroundColor = Palette.accent.copy(alpha = 0.25f))
 
 /** 现在是不是深色（Composable 里读） */
 val isDark: Boolean @Composable @ReadOnlyComposable get() = LocalDarkTheme.current

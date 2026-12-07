@@ -1,6 +1,7 @@
 package com.openselena.libreget.app.ui.settings
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -19,8 +20,10 @@ import com.openselena.libreget.app.R
 import com.openselena.libreget.app.core.AppReleaseManager
 import com.openselena.libreget.app.core.LibreGetRuntime
 import com.openselena.libreget.app.core.MediaSaver
+import com.openselena.libreget.app.core.UiPreferences
 import com.openselena.libreget.app.core.UpdateState
 import com.openselena.libreget.app.ui.copy
+import com.openselena.libreget.glass.theme.ThemeMode
 import kotlinx.coroutines.delay
 import com.openselena.libreget.glass.overlay.MenuAction
 import com.openselena.libreget.glass.overlay.MenuSection
@@ -144,6 +147,8 @@ fun SettingsScreen(
   val updateState by AppReleaseManager.update.collectAsState()
   val engineStatus by LibreGetRuntime.engineStatus.collectAsState()
   val engineUpdating by LibreGetRuntime.engineUpdating.collectAsState()
+  val themeMode by UiPreferences.themeMode.collectAsState()
+  val languageTag by UiPreferences.languageTag.collectAsState()
   var resumeTick by remember { mutableIntStateOf(0) }
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner) {
@@ -181,8 +186,37 @@ fun SettingsScreen(
   val qLabels = QUALITIES.associateWith { qualityLabel(it) }
   val fLabels = FORMATS.associateWith { formatLabel(it) }
   val cLabels = (1..5).associateWith { str(R.string.set_concurrency_value, it) }
+  val themeOptions = listOf(ThemeMode.System, ThemeMode.Light, ThemeMode.Dark)
+  val themeLabels = mapOf(
+    ThemeMode.System to str(R.string.theme_system),
+    ThemeMode.Light to str(R.string.theme_light),
+    ThemeMode.Dark to str(R.string.theme_dark),
+  )
+  val langOptions = listOf("") + UiPreferences.SUPPORTED_LANGUAGES.map { it.tag }
+  val langLabels = buildMap {
+    put("", str(R.string.lang_system))
+    UiPreferences.SUPPORTED_LANGUAGES.forEach { put(it.tag, it.nativeName) }
+  }
   val downloadsFooter = customSaveLabel?.let { str(R.string.set_downloads_custom_footer, it) } ?: str(R.string.set_downloads_footer)
   SettingsPage(str(R.string.settings), onBack) {
+    GroupedSection(header = str(R.string.set_appearance)) {
+      PickerRow(str(R.string.set_theme), themeLabels.getValue(themeMode), themeOptions, themeMode, { themeLabels.getValue(it) }, enabled = true) { mode ->
+        UiPreferences.setThemeMode(context, mode)
+      }
+      GroupedDivider()
+      PickerRow(
+        str(R.string.set_language),
+        langLabels[languageTag] ?: str(R.string.lang_system),
+        langOptions,
+        languageTag,
+        { langLabels[it] ?: str(R.string.lang_system) },
+        enabled = !demo,
+      ) { tag ->
+        UiPreferences.setLanguageTag(context, tag)
+        LibreGetRuntime.setLanguage(tag)
+        (context as? Activity)?.recreate()
+      }
+    }
     GroupedSection(header = str(R.string.set_downloads), footer = downloadsFooter) {
       MenuButton(
         sections = listOf(

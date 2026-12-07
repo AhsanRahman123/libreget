@@ -165,6 +165,7 @@ fun LiveProgressBar(progress: Float, modifier: Modifier = Modifier, paused: Bool
   } else null
   val accent = Palette.accent
   val pausedColor = Palette.ink4
+  val trackColor = if (com.openselena.libreget.glass.theme.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.07f)
   Canvas(
     modifier
       .fillMaxWidth()
@@ -175,7 +176,7 @@ fun LiveProgressBar(progress: Float, modifier: Modifier = Modifier, paused: Bool
       },
   ) {
     val r = CornerRadius(size.height / 2)
-    drawRoundRect(Color.Black.copy(alpha = 0.07f), cornerRadius = r)
+    drawRoundRect(trackColor, cornerRadius = r)
     if (indeterminate) {
       val w = size.width * 0.45f
       // 从左边外面扫到右边外面
@@ -213,12 +214,13 @@ fun LiveCountdownRing(until: Long, totalSeconds: Int, modifier: Modifier = Modif
   // 减少动效：剩下的整秒数 / 总秒数
   val stepped = (ceil((until - now) / 1000.0).coerceAtLeast(0.0) * 1000 / totalMs).toFloat().coerceIn(0f, 1f)
   val accent = Palette.accent
+  val trackColor = if (com.openselena.libreget.glass.theme.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f)
   Canvas(modifier.size(size)) {
     val f = if (reduced) stepped else anim.value
     val stroke = 2.dp.toPx() * this.size.minDimension / 14.dp.toPx()
     val inset = stroke / 2 + this.size.minDimension / 14f
     val s = Size(this.size.width - inset * 2, this.size.height - inset * 2)
-    drawArc(Color.Black.copy(alpha = 0.12f), 0f, 360f, false, topLeft = Offset(inset, inset), size = s, style = Stroke(stroke))
+    drawArc(trackColor, 0f, 360f, false, topLeft = Offset(inset, inset), size = s, style = Stroke(stroke))
     drawArc(accent, -90f, 360f * f, false, topLeft = Offset(inset, inset), size = s, style = Stroke(stroke, cap = StrokeCap.Round))
   }
 }

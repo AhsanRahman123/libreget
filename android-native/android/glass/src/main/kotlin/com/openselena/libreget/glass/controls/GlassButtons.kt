@@ -62,7 +62,10 @@ fun GlassButton(
       .then(pad),
     contentAlignment = Alignment.Center,
   ) {
-    CompositionLocalProvider(LocalContentColor provides if (prominent) Color.White else LocalContentColor.current, content = { content() })
+    CompositionLocalProvider(
+      LocalContentColor provides if (prominent) (if (tint == Palette.ink) Palette.onInk else Color.White) else LocalContentColor.current,
+      content = { content() },
+    )
   }
 }
 

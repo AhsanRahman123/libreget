@@ -507,4 +507,11 @@
   <string name="engine_update_result">更新状态</string>
   <string name="engine_runtime_stack">内置运行环境</string>
   <string name="engine_recent_log">近期引擎日志</string>
+  <string name="set_appearance">外观与语言</string>
+  <string name="set_theme">主题</string>
+  <string name="theme_system">跟随系统</string>
+  <string name="theme_light">浅色</string>
+  <string name="theme_dark">深色</string>
+  <string name="set_language">语言</string>
+  <string name="lang_system">跟随系统</string>
 </resources>
