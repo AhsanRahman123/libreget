@@ -507,6 +507,11 @@ pub fn run() {
                     None
                 }
             });
+            core::ytdlp::set_preferred_video_codec_fn(|| {
+                storage::config::load_settings_standalone()
+                    .download
+                    .preferred_video_codec
+            });
             core::ytdlp::set_sponsorblock_fn(|| {
                 storage::config::load_settings_standalone()
                     .download

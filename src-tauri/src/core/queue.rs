@@ -1543,7 +1543,14 @@ async fn spawn_download_inner(
     );
 
     let settings = config::load_settings(&app);
-    let tmpl = settings.download.filename_template.clone();
+    let template_platform = if platform_name == "generic" {
+        crate::platforms::Platform::from_url(&url)
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| platform_name.clone())
+    } else {
+        platform_name.clone()
+    };
+    let tmpl = settings.download.filename_template_for(&template_platform);
     let mut final_output_dir = std::path::PathBuf::from(&output_dir);
     if settings.download.organize_by_platform {
         final_output_dir = final_output_dir.join(&platform_name);

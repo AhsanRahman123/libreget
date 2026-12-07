@@ -20,6 +20,7 @@ export type AppSettings = {
     clipboard_detection: boolean;
     auto_download_on_paste: boolean;
     filename_template: string;
+    filename_templates_by_platform?: Record<string, string>;
     organize_by_platform: boolean;
     download_subtitles: boolean;
     include_auto_subtitles: boolean;
@@ -59,6 +60,7 @@ export type AppSettings = {
     bilibili_cdn_prefer_alternatives: boolean;
     bilibili_preferred_qn: number;
     bilibili_preferred_codec: number;
+    preferred_video_codec: string;
     bilibili_preferred_audio_qn: number;
   };
   proxy?: {

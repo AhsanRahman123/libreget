@@ -65,9 +65,9 @@
     "section_plugins": "插件",
     "expand_plugins": "展开插件",
     "collapse_plugins": "收起插件",
-    "tools": "工具",
     "collapse_sidebar": "收起侧边栏",
-    "expand_sidebar": "展开侧边栏"
+    "expand_sidebar": "展开侧边栏",
+    "tools": "工具"
   },
   "command_palette": {
     "open": "搜索",
@@ -81,22 +81,22 @@
     "action_paste": "从剪贴板粘贴 URL"
   },
   "home": {
+    "more": "更多下载方式",
     "inspector_title": "下载选项",
     "hero_title": "粘贴链接，拿到文件。",
+    "paste": "粘贴",
+    "paste_empty": "剪贴板里没有链接。",
+    "submit": "下载此链接",
+    "saved_count_one": "{{count}} 个文件",
+    "saved_count_other": "{{count}} 个文件",
+    "saved_line": "已保存 {{files}} · {{size}}",
     "action_batch": "一次粘贴多个链接",
     "action_torrent": "打开 .torrent 文件",
     "action_p2p": "把文件发给别人",
     "action_advanced": "高级选项",
     "action_simple": "回到简洁视图",
     "value_line": "已用 LibreGet 保存 {{count}} 个文件 · {{size}}",
-    "value_first": "你的第一次下载大约需要一分钟。私有内容只需你的浏览器 cookies。",
-    "more": "更多下载方式",
-    "paste": "粘贴",
-    "paste_empty": "剪贴板里没有链接。",
-    "submit": "下载此链接",
-    "saved_count_one": "{{count}} 个文件",
-    "saved_count_other": "{{count}} 个文件",
-    "saved_line": "已保存 {{files}} · {{size}}"
+    "value_first": "你的第一次下载大约需要一分钟。私有内容只需你的浏览器 cookies。"
   },
   "tools": {
     "tab": "工具",
@@ -3821,9 +3821,15 @@
       "music_audio_format_desc": "音乐快捷键和音乐插件下载器使用的音频格式",
       "copy_to_clipboard_on_hotkey": "快捷键下载后复制文件到剪贴板",
       "copy_to_clipboard_on_hotkey_desc": "自动将下载的文件复制到剪贴板以便粘贴",
+      "preferred_video_codec": "Preferred video codec",
+      "preferred_video_codec_desc": "Prefer this video codec for YouTube downloads when available",
+      "preferred_video_codec_none": "No preference",
       "filename_template": "文件名模板",
       "filename_template_desc": "yt-dlp 下载文件的输出模板",
       "filename_template_preview": "预览：{{preview}}",
+      "filename_templates_by_platform": "Filename templates by platform",
+      "filename_templates_by_platform_desc": "Override the filename template for specific platforms; leave empty to use the global template",
+      "filename_templates_use_global": "Using the global template",
       "remove_saved_dir": "Remove"
     },
     "update_available": "LibreGet {{version}} 可用",

@@ -33,6 +33,11 @@
     }
   });
 
+  function setPreferredVideoCodec(e: Event) {
+    const value = (e.target as HTMLSelectElement).value;
+    updateSettings({ download: { preferred_video_codec: value } });
+  }
+
   function applySpeedLimit() {
     const value = speedNum && speedNum > 0 ? `${speedNum}${speedUnit}` : "";
     updateSettings({ download: { speed_limit: value } });
@@ -61,6 +66,19 @@
         <option value="720p">{$t('librebox.quality_720p')}</option>
         <option value="480p">{$t('librebox.quality_480p')}</option>
         <option value="360p">{$t('librebox.quality_360p')}</option>
+      </select>
+    </div>
+    <div class="divider"></div>
+    <div class="setting-row">
+      <div class="setting-col">
+        <span class="setting-label">{$t('settings.download.preferred_video_codec')}</span>
+        <span class="setting-path">{$t('settings.download.preferred_video_codec_desc')}</span>
+      </div>
+      <select class="select" value={settings.download.preferred_video_codec} onchange={setPreferredVideoCodec}>
+        <option value="none">{$t('settings.download.preferred_video_codec_none')}</option>
+        <option value="vp9">VP9</option>
+        <option value="av1">AV1</option>
+        <option value="h264">H.264</option>
       </select>
     </div>
     <div class="divider"></div>

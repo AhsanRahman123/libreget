@@ -65,9 +65,9 @@
     "section_plugins": "Plugins",
     "expand_plugins": "Expand plugins",
     "collapse_plugins": "Collapse plugins",
-    "tools": "Tools",
     "collapse_sidebar": "Comprimi barra laterale",
-    "expand_sidebar": "Espandi barra laterale"
+    "expand_sidebar": "Espandi barra laterale",
+    "tools": "Tools"
   },
   "command_palette": {
     "open": "Search",
@@ -81,22 +81,22 @@
     "action_paste": "Incolla URL dagli appunti"
   },
   "home": {
+    "more": "Altri modi per scaricare",
     "inspector_title": "Download options",
     "hero_title": "LibreGet",
+    "paste": "Incolla",
+    "paste_empty": "Negli appunti non c'è nessun link.",
+    "submit": "Scarica questo link",
+    "saved_count_one": "{{count}} file",
+    "saved_count_other": "{{count}} file",
+    "saved_line": "{{files}} · {{size}} salvati",
     "action_batch": "Many links at once",
     "action_torrent": "Open a .torrent file",
     "action_p2p": "Send a file to someone",
     "action_advanced": "Advanced options",
     "action_simple": "Back to the simple view",
     "value_line": "{{count}} files · {{size}} saved with LibreGet",
-    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies.",
-    "more": "Altri modi per scaricare",
-    "paste": "Incolla",
-    "paste_empty": "Negli appunti non c'è nessun link.",
-    "submit": "Scarica questo link",
-    "saved_count_one": "{{count}} file",
-    "saved_count_other": "{{count}} file",
-    "saved_line": "{{files}} · {{size}} salvati"
+    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies."
   },
   "tools": {
     "tab": "Strumenti",
@@ -3821,9 +3821,15 @@
       "music_audio_format_desc": "Audio format used by the music hotkey and the Music plugin downloader",
       "copy_to_clipboard_on_hotkey": "Copia file negli appunti dopo download da scorciatoia",
       "copy_to_clipboard_on_hotkey_desc": "Copia automaticamente il file scaricato negli appunti per incollare facilmente",
+      "preferred_video_codec": "Preferred video codec",
+      "preferred_video_codec_desc": "Prefer this video codec for YouTube downloads when available",
+      "preferred_video_codec_none": "No preference",
       "filename_template": "Modello nome file",
       "filename_template_desc": "Modello di output yt-dlp per i file scaricati",
       "filename_template_preview": "Anteprima: {{preview}}",
+      "filename_templates_by_platform": "Filename templates by platform",
+      "filename_templates_by_platform_desc": "Override the filename template for specific platforms; leave empty to use the global template",
+      "filename_templates_use_global": "Using the global template",
       "remove_saved_dir": "Remove"
     },
     "update_available": "LibreGet {{version}} è disponibile",

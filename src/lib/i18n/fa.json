@@ -65,9 +65,9 @@
     "section_plugins": "افزونه‌ها",
     "expand_plugins": "باز کردن افزونه‌ها",
     "collapse_plugins": "بستن افزونه‌ها",
-    "tools": "Tools",
     "collapse_sidebar": "جمع کردن نوار کناری",
-    "expand_sidebar": "باز کردن نوار کناری"
+    "expand_sidebar": "باز کردن نوار کناری",
+    "tools": "Tools"
   },
   "command_palette": {
     "open": "Search",
@@ -81,22 +81,22 @@
     "action_paste": "Paste URL from clipboard"
   },
   "home": {
+    "more": "راه‌های دیگر دانلود",
     "inspector_title": "گزینه‌های دانلود",
     "hero_title": "LibreGet",
+    "paste": "جای‌گذاری",
+    "paste_empty": "در کلیپ‌بورد لینکی نیست.",
+    "submit": "دانلود این لینک",
+    "saved_count_one": "{{count}} فایل",
+    "saved_count_other": "{{count}} فایل",
+    "saved_line": "{{files}} · {{size}} ذخیره شد",
     "action_batch": "Many links at once",
     "action_torrent": "Open a .torrent file",
     "action_p2p": "Send a file to someone",
     "action_advanced": "Advanced options",
     "action_simple": "Back to the simple view",
     "value_line": "{{count}} files · {{size}} saved with LibreGet",
-    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies.",
-    "more": "راه‌های دیگر دانلود",
-    "paste": "جای‌گذاری",
-    "paste_empty": "در کلیپ‌بورد لینکی نیست.",
-    "submit": "دانلود این لینک",
-    "saved_count_one": "{{count}} فایل",
-    "saved_count_other": "{{count}} فایل",
-    "saved_line": "{{files}} · {{size}} ذخیره شد"
+    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies."
   },
   "tools": {
     "tab": "Tools",
@@ -3821,9 +3821,15 @@
       "music_audio_format_desc": "Audio format used by the music hotkey and the Music plugin downloader",
       "copy_to_clipboard_on_hotkey": "Copy file to clipboard after hotkey download",
       "copy_to_clipboard_on_hotkey_desc": "Automatically copy the downloaded file to clipboard for easy pasting",
+      "preferred_video_codec": "Preferred video codec",
+      "preferred_video_codec_desc": "Prefer this video codec for YouTube downloads when available",
+      "preferred_video_codec_none": "No preference",
       "filename_template": "Filename template",
       "filename_template_desc": "yt-dlp output template for downloaded files",
       "filename_template_preview": "Preview: {{preview}}",
+      "filename_templates_by_platform": "Filename templates by platform",
+      "filename_templates_by_platform_desc": "Override the filename template for specific platforms; leave empty to use the global template",
+      "filename_templates_use_global": "Using the global template",
       "remove_saved_dir": "Remove"
     },
     "update_available": "LibreGet {{version}} is available",

@@ -864,6 +864,72 @@ pub fn extract_gecko_cookies_to_netscape(
     }
 }
 
+fn chromium_cookies_db_exists(profile_dir: &Path) -> bool {
+    profile_dir.join("Network").join("Cookies").exists() || profile_dir.join("Cookies").exists()
+}
+
+/// Resolve the actual Chromium profile folder inside a browser "User Data"
+/// root (or a profile folder passed directly). Chromium stores each
+/// profile's cookies in a subfolder ("Default", "Profile 1", ...); the
+/// User Data root itself holds no cookie database, and yt-dlp/gallery-dl
+/// only read the profile they are pointed at — pointing them at the root
+/// or at the browser default silently yields the wrong (or no) session
+/// when the user is signed in under a non-default profile.
+pub fn find_chromium_profile_dir(user_data_dir: &Path) -> Option<PathBuf> {
+    if !user_data_dir.exists() {
+        return None;
+    }
+    if chromium_cookies_db_exists(user_data_dir) {
+        return Some(user_data_dir.to_path_buf());
+    }
+
+    // Prefer the profile the browser itself last used, per "Local State".
+    let local_state = user_data_dir.join("Local State");
+    if let Ok(content) = fs::read_to_string(&local_state) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
+            if let Some(last_used) = json
+                .get("profile")
+                .and_then(|p| p.get("last_used"))
+                .and_then(|v| v.as_str())
+            {
+                let candidate = user_data_dir.join(last_used);
+                if chromium_cookies_db_exists(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    // Then the conventional order: Default, Profile 1, Profile 2, ...
+    let default_dir = user_data_dir.join("Default");
+    if chromium_cookies_db_exists(&default_dir) {
+        return Some(default_dir);
+    }
+    for n in 1..=32 {
+        let candidate = user_data_dir.join(format!("Profile {}", n));
+        if chromium_cookies_db_exists(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    // Last resort: any other subfolder holding a cookie database.
+    if let Ok(entries) = fs::read_dir(user_data_dir) {
+        let mut subdirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort();
+        for dir in subdirs {
+            if chromium_cookies_db_exists(&dir) {
+                return Some(dir);
+            }
+        }
+    }
+
+    None
+}
+
 pub fn resolve_browser_cookie_arg(browser_id: &str, profile_dir: Option<&str>) -> Option<String> {
     let trimmed = browser_id.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
@@ -895,10 +961,16 @@ pub fn resolve_browser_cookie_arg(browser_id: &str, profile_dir: Option<&str>) -
     }
     if lower == "helium" {
         if let Some(prof) = profile_dir {
+            if let Some(resolved) = find_chromium_profile_dir(Path::new(prof)) {
+                return Some(format!("chrome:{}", resolved.display()));
+            }
             return Some(format!("chrome:{}", prof));
         }
         let detected = list_detected_browsers();
         if let Some(helium) = detected.iter().find(|b| b.id == "helium" && b.available) {
+            if let Some(resolved) = find_chromium_profile_dir(Path::new(&helium.profile_dir)) {
+                return Some(format!("chrome:{}", resolved.display()));
+            }
             return Some(format!("chrome:{}", helium.profile_dir));
         }
         return Some("chrome".to_string());
@@ -912,6 +984,16 @@ pub fn resolve_browser_cookie_arg(browser_id: &str, profile_dir: Option<&str>) -
             return Some(format!("firefox:{}", prof));
         }
         return Some("firefox".to_string());
+    }
+    // Chromium-based browsers (chrome, edge, brave, opera, vivaldi, ...):
+    // the profile directory used to be silently dropped here, so the
+    // engines always read the browser's default profile. A user signed in
+    // under a non-default profile (e.g. Edge "Profile 1") then got no
+    // session at all. Resolve the real profile folder and pass it along.
+    if let Some(prof) = profile_dir {
+        if let Some(resolved) = find_chromium_profile_dir(Path::new(prof)) {
+            return Some(format!("{}:{}", lower, resolved.display()));
+        }
     }
     Some(lower)
 }
@@ -1175,6 +1257,49 @@ mod tests {
 
         let zen_arg = resolve_browser_cookie_arg("zen", Some("/home/user/.zen/profile.default"));
         assert!(zen_arg.unwrap().starts_with("firefox:"));
+    }
+
+    #[test]
+    fn test_chromium_profile_dir_resolution() {
+        let root =
+            std::env::temp_dir().join(format!("nami_chromium_test_{}", rand::random::<u32>()));
+        let _ = fs::remove_dir_all(&root);
+
+        // Layout mimicking Edge "User Data": signed-in profile is "Profile 1"
+        // (with a cookie database), "Default" exists but has no cookies.
+        let profile1 = root.join("Profile 1").join("Network");
+        fs::create_dir_all(&profile1).unwrap();
+        fs::write(profile1.join("Cookies"), b"fake").unwrap();
+        fs::create_dir_all(root.join("Default")).unwrap();
+
+        let resolved = find_chromium_profile_dir(&root);
+        assert_eq!(resolved, Some(root.join("Profile 1")));
+
+        // The browser arg must carry the resolved profile, not just "edge".
+        let arg = resolve_browser_cookie_arg("edge", Some(root.to_string_lossy().as_ref()));
+        assert_eq!(
+            arg,
+            Some(format!("edge:{}", root.join("Profile 1").display()))
+        );
+
+        // Default with its own cookie database wins over numbered profiles.
+        let default_network = root.join("Default").join("Network");
+        fs::create_dir_all(&default_network).unwrap();
+        fs::write(default_network.join("Cookies"), b"fake").unwrap();
+        assert_eq!(find_chromium_profile_dir(&root), Some(root.join("Default")));
+
+        let _ = fs::remove_dir_all(&root);
+
+        // No cookie database anywhere -> fall back to the plain browser name.
+        let empty =
+            std::env::temp_dir().join(format!("nami_chromium_empty_{}", rand::random::<u32>()));
+        fs::create_dir_all(&empty).unwrap();
+        assert_eq!(find_chromium_profile_dir(&empty), None);
+        assert_eq!(
+            resolve_browser_cookie_arg("edge", Some(empty.to_string_lossy().as_ref())),
+            Some("edge".to_string())
+        );
+        let _ = fs::remove_dir_all(&empty);
     }
 
     #[test]

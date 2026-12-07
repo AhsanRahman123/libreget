@@ -60,14 +60,48 @@ pub fn is_external_url(value: &str) -> bool {
 /// handler — either via the deep-link event or because the raw URL still
 /// carries the scheme prefix when handed to the second-instance callback.
 ///
-/// This is used to decide whether to bring the app window to the front:
-/// the native-messaging path uses metadata written by the host process to
-/// honour the extension's "Open app" toggle, but the scheme path bypasses
-/// the native host entirely, so we treat scheme arrival as the user's
-/// explicit intent.
+/// Scheme arrival alone used to be treated as the user's explicit intent
+/// to see the window. That assumption is wrong for the browser extension:
+/// when its bridge send fails, the extension itself falls back to the
+/// scheme automatically, with no user intent involved (issue #245). The
+/// extension therefore encodes the user's "Open app" choice in the scheme
+/// URL (see `scheme_open_app_flag`); scheme arrival only implies intent
+/// when no explicit choice was carried.
 pub fn arrived_via_scheme(raw_url: &str, source: &str) -> bool {
     let t = raw_url.trim_start();
     t.starts_with("libreget:") || source == "deep-link"
+}
+
+/// The extension's scheme fallback encodes the "Open app when downloading"
+/// choice as a marker segment right after the scheme:
+/// `libreget://lgopen0/<url>` (keep the app in the background) or
+/// `libreget://lgopen1/<url>` (bring it to the front). Returns the encoded
+/// choice, or None when the URL carries no marker.
+pub fn scheme_open_app_flag(raw_url: &str) -> Option<bool> {
+    let t = raw_url.trim_start();
+    let rest = t
+        .strip_prefix("libreget://")
+        .or_else(|| t.strip_prefix("libreget:"))?
+        .trim_start_matches('/');
+    if rest.starts_with("lgopen0/") {
+        Some(false)
+    } else if rest.starts_with("lgopen1/") {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Whether an external-URL arrival may raise the main window. An explicit
+/// extension "Open app" choice always wins — in particular OFF suppresses
+/// the raise on every path, including the prefill branch and scheme
+/// arrivals (issue #245). With no explicit choice, only a scheme arrival
+/// (a user clicking a libreget:// link) counts as intent to see the app.
+pub fn should_show_window(open_app_flag: Option<bool>, scheme_arrival: bool) -> bool {
+    match open_app_flag {
+        Some(choice) => choice,
+        None => scheme_arrival,
+    }
 }
 
 pub fn normalize_external_url(value: &str) -> Option<String> {
@@ -76,6 +110,11 @@ pub fn normalize_external_url(value: &str) -> Option<String> {
         .strip_prefix("libreget://")
         .or_else(|| trimmed.strip_prefix("libreget:"))?;
     let rest = rest.trim_start_matches('/');
+    // Strip the extension's Open-app marker segment, if present (#245).
+    let rest = rest
+        .strip_prefix("lgopen0/")
+        .or_else(|| rest.strip_prefix("lgopen1/"))
+        .unwrap_or(rest);
     if rest.is_empty() {
         return None;
     }
@@ -316,6 +355,9 @@ pub async fn handle_external_url(
     source: &str,
 ) -> Result<ExternalUrlAction, String> {
     let scheme_arrival = arrived_via_scheme(&url, source);
+    // The extension's scheme fallback carries the Open-app choice inside
+    // the URL itself; read it before normalisation strips the marker.
+    let scheme_flag = scheme_open_app_flag(&url);
     let url = normalize_external_url(&url).unwrap_or(url);
     if !is_external_url(&url) {
         return Err("Invalid external URL".to_string());
@@ -326,11 +368,14 @@ pub async fn handle_external_url(
         || settings.download.auto_download_on_paste)
         && has_valid_output_dir(&settings.download.default_output_dir);
 
-    let open_app_flag = crate::extension_storage::peek_extension_open_app(&url);
+    // The bridge-written metadata flag takes precedence; the scheme-carried
+    // flag is the fallback transport's equivalent.
+    let open_app_flag = crate::extension_storage::peek_extension_open_app(&url).or(scheme_flag);
+    let show_window = should_show_window(open_app_flag, scheme_arrival);
 
     let action = if can_queue_directly {
         let outcome = queue_url_with_defaults(app, url.clone(), false, None).await?;
-        if open_app_flag == Some(true) || scheme_arrival {
+        if show_window {
             crate::tray::show_window(app);
         }
         match outcome {
@@ -338,7 +383,13 @@ pub async fn handle_external_url(
             QueueUrlOutcome::AlreadyQueued => ExternalUrlAction::AlreadyQueued,
         }
     } else {
-        crate::tray::show_window(app);
+        // Prefill used to raise the window unconditionally, ignoring the
+        // extension's Open-app OFF setting entirely (issue #245). The
+        // prefill event is still delivered below, so with OFF the URL
+        // waits inside the app until the user opens it themselves.
+        if show_window {
+            crate::tray::show_window(app);
+        }
         ExternalUrlAction::Prefill
     };
 
@@ -467,6 +518,47 @@ mod tests {
             "https://www.youtube.com/watch?v=abc",
             "command-line"
         ));
+    }
+
+    #[test]
+    fn normalize_strips_open_app_marker() {
+        assert_eq!(
+            normalize_external_url("libreget://lgopen0/www.youtube.com/watch?v=abc"),
+            Some("https://www.youtube.com/watch?v=abc".to_string())
+        );
+        assert_eq!(
+            normalize_external_url("libreget://lgopen1/http://example.com/v"),
+            Some("http://example.com/v".to_string())
+        );
+    }
+
+    #[test]
+    fn scheme_open_app_flag_parses_marker() {
+        assert_eq!(
+            scheme_open_app_flag("libreget://lgopen0/www.youtube.com/watch?v=abc"),
+            Some(false)
+        );
+        assert_eq!(
+            scheme_open_app_flag("libreget://lgopen1/www.youtube.com/watch?v=abc"),
+            Some(true)
+        );
+        assert_eq!(
+            scheme_open_app_flag("libreget://www.youtube.com/watch?v=abc"),
+            None
+        );
+        assert_eq!(scheme_open_app_flag("https://example.com/v"), None);
+    }
+
+    #[test]
+    fn should_show_window_explicit_off_always_wins() {
+        // Issue #245: OFF suppresses the raise on every arrival path.
+        assert!(!should_show_window(Some(false), true));
+        assert!(!should_show_window(Some(false), false));
+        assert!(should_show_window(Some(true), false));
+        assert!(should_show_window(Some(true), true));
+        // No explicit choice: only a scheme arrival implies user intent.
+        assert!(should_show_window(None, true));
+        assert!(!should_show_window(None, false));
     }
 
     #[test]

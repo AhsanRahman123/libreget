@@ -65,9 +65,9 @@
     "section_plugins": "Plugins",
     "expand_plugins": "Expand plugins",
     "collapse_plugins": "Collapse plugins",
-    "tools": "Tools",
     "collapse_sidebar": "收合側邊欄",
-    "expand_sidebar": "展開側邊欄"
+    "expand_sidebar": "展開側邊欄",
+    "tools": "Tools"
   },
   "command_palette": {
     "open": "Search",
@@ -81,22 +81,22 @@
     "action_paste": "從剪貼簿貼上 URL"
   },
   "home": {
+    "more": "更多下載方式",
     "inspector_title": "Download options",
     "hero_title": "LibreGet",
+    "paste": "貼上",
+    "paste_empty": "剪貼簿裡沒有連結。",
+    "submit": "下載此連結",
+    "saved_count_one": "{{count}} 個檔案",
+    "saved_count_other": "{{count}} 個檔案",
+    "saved_line": "已儲存 {{files}} · {{size}}",
     "action_batch": "Many links at once",
     "action_torrent": "Open a .torrent file",
     "action_p2p": "Send a file to someone",
     "action_advanced": "Advanced options",
     "action_simple": "Back to the simple view",
     "value_line": "{{count}} files · {{size}} saved with LibreGet",
-    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies.",
-    "more": "更多下載方式",
-    "paste": "貼上",
-    "paste_empty": "剪貼簿裡沒有連結。",
-    "submit": "下載此連結",
-    "saved_count_one": "{{count}} 個檔案",
-    "saved_count_other": "{{count}} 個檔案",
-    "saved_line": "已儲存 {{files}} · {{size}}"
+    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies."
   },
   "tools": {
     "tab": "工具",
@@ -3821,9 +3821,15 @@
       "music_audio_format_desc": "Audio format used by the music hotkey and the Music plugin downloader",
       "copy_to_clipboard_on_hotkey": "使用快捷鍵下載後複製檔案到剪貼簿",
       "copy_to_clipboard_on_hotkey_desc": "下載完成後自動將檔案複製到剪貼簿，方便貼上",
+      "preferred_video_codec": "Preferred video codec",
+      "preferred_video_codec_desc": "Prefer this video codec for YouTube downloads when available",
+      "preferred_video_codec_none": "No preference",
       "filename_template": "檔名範本",
       "filename_template_desc": "下載檔案使用的 yt-dlp 輸出範本",
       "filename_template_preview": "預覽: {{preview}}",
+      "filename_templates_by_platform": "Filename templates by platform",
+      "filename_templates_by_platform_desc": "Override the filename template for specific platforms; leave empty to use the global template",
+      "filename_templates_use_global": "Using the global template",
       "remove_saved_dir": "Remove"
     },
     "update_available": "LibreGet {{version}} 可供更新",

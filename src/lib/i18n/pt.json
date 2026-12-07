@@ -65,9 +65,9 @@
     "section_plugins": "Plugins",
     "expand_plugins": "Expand plugins",
     "collapse_plugins": "Collapse plugins",
-    "tools": "Ferramentas",
     "collapse_sidebar": "Recolher barra lateral",
-    "expand_sidebar": "Expandir barra lateral"
+    "expand_sidebar": "Expandir barra lateral",
+    "tools": "Ferramentas"
   },
   "command_palette": {
     "open": "Search",
@@ -81,22 +81,22 @@
     "action_paste": "Colar URL da área de transferência"
   },
   "home": {
+    "more": "Mais formas de baixar",
     "inspector_title": "Download options",
     "hero_title": "LibreGet",
+    "paste": "Colar",
+    "paste_empty": "Sua área de transferência não tem nenhum link.",
+    "submit": "Baixar este link",
+    "saved_count_one": "{{count}} arquivo",
+    "saved_count_other": "{{count}} arquivos",
+    "saved_line": "{{files}} · {{size}} salvos",
     "action_batch": "Many links at once",
     "action_torrent": "Open a .torrent file",
     "action_p2p": "Send a file to someone",
     "action_advanced": "Advanced options",
     "action_simple": "Back to the simple view",
     "value_line": "{{count}} files · {{size}} saved with LibreGet",
-    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies.",
-    "more": "Mais formas de baixar",
-    "paste": "Colar",
-    "paste_empty": "Sua área de transferência não tem nenhum link.",
-    "submit": "Baixar este link",
-    "saved_count_one": "{{count}} arquivo",
-    "saved_count_other": "{{count}} arquivos",
-    "saved_line": "{{files}} · {{size}} salvos"
+    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies."
   },
   "tools": {
     "tab": "Ferramentas",
@@ -3821,9 +3821,15 @@
       "music_audio_format_desc": "Formato de áudio usado pelo atalho de música e pelo downloader do plugin Music",
       "copy_to_clipboard_on_hotkey": "Copiar arquivo para clipboard após download via hotkey",
       "copy_to_clipboard_on_hotkey_desc": "Copiar automaticamente o arquivo baixado para o clipboard para fácil colagem",
+      "preferred_video_codec": "Preferred video codec",
+      "preferred_video_codec_desc": "Prefer this video codec for YouTube downloads when available",
+      "preferred_video_codec_none": "No preference",
       "filename_template": "Template de nome",
       "filename_template_desc": "Template yt-dlp para nome dos arquivos baixados",
       "filename_template_preview": "Preview: {{preview}}",
+      "filename_templates_by_platform": "Filename templates by platform",
+      "filename_templates_by_platform_desc": "Override the filename template for specific platforms; leave empty to use the global template",
+      "filename_templates_use_global": "Using the global template",
       "remove_saved_dir": "Remove"
     },
     "update_available": "LibreGet {{version}} está disponível",

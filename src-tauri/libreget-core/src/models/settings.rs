@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +97,8 @@ pub struct DownloadSettings {
     pub saved_output_dirs: Vec<String>,
     pub always_ask_path: bool,
     pub video_quality: String,
+    #[serde(default = "default_preferred_video_codec")]
+    pub preferred_video_codec: String,
     pub skip_existing: bool,
     pub download_attachments: bool,
     pub download_descriptions: bool,
@@ -114,6 +117,8 @@ pub struct DownloadSettings {
         deserialize_with = "deserialize_filename_template"
     )]
     pub filename_template: String,
+    #[serde(default)]
+    pub filename_templates_by_platform: HashMap<String, String>,
     #[serde(default)]
     pub organize_by_platform: bool,
     #[serde(default)]
@@ -194,6 +199,24 @@ pub struct DownloadSettings {
     pub bilibili_preferred_codec: u32,
     #[serde(default = "default_bilibili_preferred_audio_qn")]
     pub bilibili_preferred_audio_qn: u32,
+}
+
+impl DownloadSettings {
+    /// Per-platform filename template (#246): the trimmed non-empty override
+    /// for `platform`, falling back to the global `filename_template`.
+    pub fn filename_template_for(&self, platform: &str) -> String {
+        if let Some(override_template) = self.filename_templates_by_platform.get(platform) {
+            let trimmed = override_template.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        self.filename_template.clone()
+    }
+}
+
+fn default_preferred_video_codec() -> String {
+    "none".to_string()
 }
 
 fn default_bilibili_preferred_qn() -> u32 {
@@ -502,6 +525,7 @@ impl Default for AppSettings {
                 saved_output_dirs: Vec::new(),
                 always_ask_path: false,
                 video_quality: "720p".into(),
+                preferred_video_codec: default_preferred_video_codec(),
                 skip_existing: true,
                 download_attachments: true,
                 download_descriptions: true,
@@ -511,6 +535,7 @@ impl Default for AppSettings {
                 clipboard_detection: false,
                 auto_download_on_paste: false,
                 filename_template: default_filename_template(),
+                filename_templates_by_platform: HashMap::new(),
                 organize_by_platform: false,
                 download_subtitles: false,
                 include_auto_subtitles: false,
@@ -676,5 +701,73 @@ mod backcompat_tests {
         let back: AppSettings = serde_json::from_value(round).expect("volta");
         assert!(back.accessibility.reduce_motion);
         assert!(back.accessibility.reduce_transparency);
+    }
+
+    #[test]
+    fn preferred_video_codec_ausente_vira_none_e_vp9_sobrevive_ao_round_trip() {
+        let atual = serde_json::to_value(AppSettings::default()).expect("serializa");
+        let mut anterior = atual.clone();
+        let removida = anterior
+            .get_mut("download")
+            .and_then(|d| d.as_object_mut())
+            .and_then(|d| d.remove("preferred_video_codec"));
+        assert!(removida.is_some(), "o campo tem que existir hoje");
+        let parsed: AppSettings =
+            serde_json::from_value(anterior).expect("arquivo antigo tem que abrir");
+        assert_eq!(parsed.download.preferred_video_codec, "none");
+
+        let mut s = AppSettings::default();
+        s.download.preferred_video_codec = "vp9".to_string();
+        let round = serde_json::to_value(&s).expect("serializa");
+        let back: AppSettings = serde_json::from_value(round).expect("volta");
+        assert_eq!(back.download.preferred_video_codec, "vp9");
+    }
+
+    #[test]
+    fn filename_template_for_prefere_override_da_plataforma() {
+        let mut s = AppSettings::default();
+        s.download.filename_template = "global.%(ext)s".to_string();
+        s.download
+            .filename_templates_by_platform
+            .insert("youtube".to_string(), "yt.%(ext)s".to_string());
+        assert_eq!(s.download.filename_template_for("youtube"), "yt.%(ext)s");
+    }
+
+    #[test]
+    fn filename_template_for_cai_para_global() {
+        let mut s = AppSettings::default();
+        s.download.filename_template = "global.%(ext)s".to_string();
+        s.download
+            .filename_templates_by_platform
+            .insert("youtube".to_string(), "".to_string());
+        s.download
+            .filename_templates_by_platform
+            .insert("vimeo".to_string(), "   ".to_string());
+        // Empty and whitespace-only overrides fall back to the global template.
+        assert_eq!(
+            s.download.filename_template_for("youtube"),
+            "global.%(ext)s"
+        );
+        assert_eq!(s.download.filename_template_for("vimeo"), "global.%(ext)s");
+        // Unknown platform falls back too.
+        assert_eq!(s.download.filename_template_for("tiktok"), "global.%(ext)s");
+    }
+
+    #[test]
+    fn filename_templates_by_platform_ausente_ainda_abre() {
+        let atual = serde_json::to_value(AppSettings::default()).expect("serializa");
+        let mut anterior = atual.clone();
+        let removida = anterior
+            .get_mut("download")
+            .and_then(|d| d.as_object_mut())
+            .and_then(|d| d.remove("filename_templates_by_platform"));
+        assert!(removida.is_some(), "o campo tem que existir hoje");
+        let parsed: AppSettings =
+            serde_json::from_value(anterior).expect("arquivo antigo tem que abrir");
+        assert!(parsed.download.filename_templates_by_platform.is_empty());
+        assert_eq!(
+            parsed.download.filename_template_for("youtube"),
+            parsed.download.filename_template
+        );
     }
 }

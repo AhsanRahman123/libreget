@@ -1,7 +1,7 @@
 export const LIBREGET_SCHEME = "libreget://";
 const SCHEME_TAB_LIFETIME_MS = 1500;
 
-export function buildLibregetSchemeUrl(url) {
+export function buildLibregetSchemeUrl(url, openApp) {
   if (typeof url !== "string") {
     return null;
   }
@@ -15,14 +15,21 @@ export function buildLibregetSchemeUrl(url) {
   if (trimmed.startsWith("magnet:") || trimmed.startsWith("p2p:")) {
     return `libreget:${trimmed}`;
   }
+  // When the caller knows the user's "Open app when downloading" choice,
+  // encode it as a marker segment (lgopen0/lgopen1) right after the scheme
+  // so the desktop app can honour it on this fallback path as well — the
+  // scheme transport has no other channel for it (#245). The desktop
+  // normaliser strips the marker before queueing the URL.
+  const marker =
+    typeof openApp === "boolean" ? (openApp ? "lgopen1/" : "lgopen0/") : "";
   if (trimmed.startsWith("http://")) {
-    return `${LIBREGET_SCHEME}http://${trimmed.slice(7)}`;
+    return `${LIBREGET_SCHEME}${marker}http://${trimmed.slice(7)}`;
   }
   const withoutProtocol = trimmed.replace(/^https:\/\//i, "");
   if (!withoutProtocol) {
     return null;
   }
-  return `${LIBREGET_SCHEME}${withoutProtocol}`;
+  return `${LIBREGET_SCHEME}${marker}${withoutProtocol}`;
 }
 
 // Opens the libreget:// scheme in a hidden background tab so the OS can route
@@ -35,9 +42,10 @@ export async function openLibregetScheme(
     tabs = chrome?.tabs,
     schedule = (fn, ms) => setTimeout(fn, ms),
     tabLifetimeMs = SCHEME_TAB_LIFETIME_MS,
+    openApp,
   } = {}
 ) {
-  const schemeUrl = buildLibregetSchemeUrl(url);
+  const schemeUrl = buildLibregetSchemeUrl(url, openApp);
   if (!schemeUrl) {
     return { ok: false, reason: "invalid-url" };
   }

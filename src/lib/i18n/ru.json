@@ -65,9 +65,9 @@
     "section_plugins": "Плагины",
     "expand_plugins": "Развернуть плагины",
     "collapse_plugins": "Свернуть плагины",
-    "tools": "Инструменты",
     "collapse_sidebar": "Свернуть боковую панель",
-    "expand_sidebar": "Развернуть боковую панель"
+    "expand_sidebar": "Развернуть боковую панель",
+    "tools": "Инструменты"
   },
   "command_palette": {
     "open": "Поиск",
@@ -81,22 +81,22 @@
     "action_paste": "Вставить URL из буфера обмена"
   },
   "home": {
+    "more": "Другие способы скачать",
     "inspector_title": "Параметры загрузки",
     "hero_title": "Вставьте ссылку — получите файл.",
+    "paste": "Вставить",
+    "paste_empty": "В буфере обмена нет ссылки.",
+    "submit": "Скачать по ссылке",
+    "saved_count_one": "{{count}} файл",
+    "saved_count_other": "{{count}} файлов",
+    "saved_line": "{{files}} · {{size}} сохранено",
     "action_batch": "Много ссылок сразу",
     "action_torrent": "Открыть файл .torrent",
     "action_p2p": "Отправить файл кому-то",
     "action_advanced": "Расширенные параметры",
     "action_simple": "Вернуться к простому виду",
     "value_line": "{{count}} файлов · {{size}} сохранено с LibreGet",
-    "value_first": "Первая загрузка займёт около минуты. Для приватного контента нужны только cookies вашего браузера.",
-    "more": "Другие способы скачать",
-    "paste": "Вставить",
-    "paste_empty": "В буфере обмена нет ссылки.",
-    "submit": "Скачать по ссылке",
-    "saved_count_one": "{{count}} файл",
-    "saved_count_other": "{{count}} файлов",
-    "saved_line": "{{files}} · {{size}} сохранено"
+    "value_first": "Первая загрузка займёт около минуты. Для приватного контента нужны только cookies вашего браузера."
   },
   "tools": {
     "tab": "Инструменты",
@@ -3821,9 +3821,15 @@
       "music_audio_format_desc": "Аудиоформат, используемый музыкальной горячей клавишей и загрузчиком плагина Music",
       "copy_to_clipboard_on_hotkey": "Копировать файл в буфер обмена после скачивания по горячей клавише",
       "copy_to_clipboard_on_hotkey_desc": "Автоматически копировать скачанный файл в буфер обмена для удобной вставки",
+      "preferred_video_codec": "Preferred video codec",
+      "preferred_video_codec_desc": "Prefer this video codec for YouTube downloads when available",
+      "preferred_video_codec_none": "No preference",
       "filename_template": "Шаблон имени файла",
       "filename_template_desc": "Шаблон вывода yt-dlp для скачиваемых файлов",
       "filename_template_preview": "Предпросмотр: {{preview}}",
+      "filename_templates_by_platform": "Filename templates by platform",
+      "filename_templates_by_platform_desc": "Override the filename template for specific platforms; leave empty to use the global template",
+      "filename_templates_use_global": "Using the global template",
       "remove_saved_dir": "Убрать из списка"
     },
     "update_available": "Доступен LibreGet {{version}}",

@@ -414,12 +414,25 @@ pub async fn execute_download_workflow(
         });
     }
 
-    if failures.is_empty() || total_files > 0 {
+    if failures.is_empty() {
         Ok(DownloadResult {
             success: true,
             message: format!(
                 "Download completed successfully. {} files downloaded.",
                 total_files
+            ),
+            files_count: total_files,
+            cancelled: false,
+        })
+    } else if total_files > 0 {
+        // Partial success must be reported as partial: a failed stage used to
+        // be masked as full success whenever any earlier stage got files.
+        Ok(DownloadResult {
+            success: false,
+            message: format!(
+                "Download completed with errors. {} files downloaded, but some stages failed:\n{}",
+                total_files,
+                failures.join("\n")
             ),
             files_count: total_files,
             cancelled: false,
@@ -528,8 +541,14 @@ fn run_single_stage(
 
     sync_cross_engine_archives(&final_dest);
 
-    // Dual-Engine Fallback for Videos
-    if content_type == "videos" && gdl_result.files_count == 0 && !reg.is_cancelled() {
+    // Dual-Engine Fallback for Videos.
+    // Run yt-dlp whenever gallery-dl did not fully succeed — not only when it
+    // produced exactly zero files. The old `files_count == 0` condition let a
+    // partial gallery-dl run (e.g. a handful of videos out of a whole profile)
+    // suppress the fallback and report success (issue #247). The download
+    // archives are cross-synced above and yt-dlp runs with --no-overwrites,
+    // so files gallery-dl already fetched are not downloaded again.
+    if content_type == "videos" && !gdl_result.success && !reg.is_cancelled() {
         if let Some(yt_executable) = yt_bin {
             let _ = app.emit(
                 &format!("download_{}", reg.id),
@@ -566,7 +585,19 @@ fn run_single_stage(
                 target_context,
             )?;
             sync_cross_engine_archives(&final_dest);
-            return Ok(yt_result);
+            // Merge both engines' counts: the stage result must reflect every
+            // file on disk, not only the fallback engine's share.
+            let mut merged = yt_result;
+            if gdl_result.files_count > 0 {
+                if !merged.success {
+                    merged.message = format!(
+                        "{} (note: gallery-dl had already delivered {} files before the fallback ran)",
+                        merged.message, gdl_result.files_count
+                    );
+                }
+                merged.files_count += gdl_result.files_count;
+            }
+            return Ok(merged);
         }
     }
 
@@ -823,13 +854,36 @@ fn run_process_stream(
 
     let is_up_to_date = status.code() == Some(4);
 
-    if status.success() || final_count > 0 || is_up_to_date {
+    if status.success() || is_up_to_date {
         Ok(DownloadResult {
             success: true,
             message: if is_up_to_date && final_count == 0 {
                 "Already up to date (no new files)".to_string()
             } else {
                 format!("Successfully downloaded {} files", final_count)
+            },
+            files_count: final_count,
+            cancelled: false,
+        })
+    } else if final_count > 0 {
+        // The engine exited with an error after delivering some files. That
+        // is a partial result, not a success: report it as a failure (with
+        // the files kept and counted) so callers can react — e.g. the video
+        // stage can still run its fallback engine (issue #247).
+        let err_tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
+        let err_msg = err_tail.iter().cloned().collect::<Vec<_>>().join("\n");
+        Ok(DownloadResult {
+            success: false,
+            message: if !err_msg.is_empty() {
+                format!(
+                    "Engine exited with an error after downloading {} files. Last output:\n{}",
+                    final_count, err_msg
+                )
+            } else {
+                format!(
+                    "Engine exited with an error after downloading {} files",
+                    final_count
+                )
             },
             files_count: final_count,
             cancelled: false,

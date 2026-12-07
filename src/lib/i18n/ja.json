@@ -65,9 +65,9 @@
     "section_plugins": "Plugins",
     "expand_plugins": "Expand plugins",
     "collapse_plugins": "Collapse plugins",
-    "tools": "Tools",
     "collapse_sidebar": "サイドバーを折りたたむ",
-    "expand_sidebar": "サイドバーを展開"
+    "expand_sidebar": "サイドバーを展開",
+    "tools": "Tools"
   },
   "command_palette": {
     "open": "Search",
@@ -81,22 +81,22 @@
     "action_paste": "クリップボードから URL を貼り付け"
   },
   "home": {
+    "more": "その他のダウンロード方法",
     "inspector_title": "Download options",
     "hero_title": "LibreGet",
+    "paste": "貼り付け",
+    "paste_empty": "クリップボードにリンクがありません。",
+    "submit": "このリンクをダウンロード",
+    "saved_count_one": "{{count}} 件のファイル",
+    "saved_count_other": "{{count}} 件のファイル",
+    "saved_line": "{{files}} · {{size}} 保存済み",
     "action_batch": "Many links at once",
     "action_torrent": "Open a .torrent file",
     "action_p2p": "Send a file to someone",
     "action_advanced": "Advanced options",
     "action_simple": "Back to the simple view",
     "value_line": "{{count}} files · {{size}} saved with LibreGet",
-    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies.",
-    "more": "その他のダウンロード方法",
-    "paste": "貼り付け",
-    "paste_empty": "クリップボードにリンクがありません。",
-    "submit": "このリンクをダウンロード",
-    "saved_count_one": "{{count}} 件のファイル",
-    "saved_count_other": "{{count}} 件のファイル",
-    "saved_line": "{{files}} · {{size}} 保存済み"
+    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies."
   },
   "tools": {
     "tab": "ツール",
@@ -3821,9 +3821,15 @@
       "music_audio_format_desc": "Audio format used by the music hotkey and the Music plugin downloader",
       "copy_to_clipboard_on_hotkey": "ホットキーダウンロード後にファイルをクリップボードにコピー",
       "copy_to_clipboard_on_hotkey_desc": "ダウンロードしたファイルを自動的にクリップボードにコピーして貼り付けやすくします",
+      "preferred_video_codec": "Preferred video codec",
+      "preferred_video_codec_desc": "Prefer this video codec for YouTube downloads when available",
+      "preferred_video_codec_none": "No preference",
       "filename_template": "ファイル名テンプレート",
       "filename_template_desc": "ダウンロードファイルのyt-dlp出力テンプレート",
       "filename_template_preview": "プレビュー: {{preview}}",
+      "filename_templates_by_platform": "Filename templates by platform",
+      "filename_templates_by_platform_desc": "Override the filename template for specific platforms; leave empty to use the global template",
+      "filename_templates_use_global": "Using the global template",
       "remove_saved_dir": "Remove"
     },
     "update_available": "LibreGet {{version}} が利用可能です",

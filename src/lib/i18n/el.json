@@ -65,9 +65,9 @@
     "section_plugins": "Plugins",
     "expand_plugins": "Expand plugins",
     "collapse_plugins": "Collapse plugins",
-    "tools": "Tools",
     "collapse_sidebar": "Σύμπτυξη πλαϊνής στήλης",
-    "expand_sidebar": "Ανάπτυξη πλαϊνής στήλης"
+    "expand_sidebar": "Ανάπτυξη πλαϊνής στήλης",
+    "tools": "Tools"
   },
   "command_palette": {
     "open": "Search",
@@ -81,22 +81,22 @@
     "action_paste": "Επικόλληση URL από το πρόχειρο"
   },
   "home": {
+    "more": "Περισσότεροι τρόποι λήψης",
     "inspector_title": "Download options",
     "hero_title": "LibreGet",
+    "paste": "Επικόλληση",
+    "paste_empty": "Το πρόχειρο δεν έχει σύνδεσμο.",
+    "submit": "Λήψη αυτού του συνδέσμου",
+    "saved_count_one": "{{count}} αρχείο",
+    "saved_count_other": "{{count}} αρχεία",
+    "saved_line": "{{files}} · {{size}} αποθηκεύτηκαν",
     "action_batch": "Many links at once",
     "action_torrent": "Open a .torrent file",
     "action_p2p": "Send a file to someone",
     "action_advanced": "Advanced options",
     "action_simple": "Back to the simple view",
     "value_line": "{{count}} files · {{size}} saved with LibreGet",
-    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies.",
-    "more": "Περισσότεροι τρόποι λήψης",
-    "paste": "Επικόλληση",
-    "paste_empty": "Το πρόχειρο δεν έχει σύνδεσμο.",
-    "submit": "Λήψη αυτού του συνδέσμου",
-    "saved_count_one": "{{count}} αρχείο",
-    "saved_count_other": "{{count}} αρχεία",
-    "saved_line": "{{files}} · {{size}} αποθηκεύτηκαν"
+    "value_first": "Your first download takes about a minute. Private content only needs your browser cookies."
   },
   "tools": {
     "tab": "Εργαλεία",
@@ -3821,9 +3821,15 @@
       "music_audio_format_desc": "Audio format used by the music hotkey and the Music plugin downloader",
       "copy_to_clipboard_on_hotkey": "Αντιγράψτε το αρχείο στο πρόχειρο μετά τη λήψη του πλήκτρου πρόσβασης",
       "copy_to_clipboard_on_hotkey_desc": "Αντιγράψτε αυτόματα το ληφθέν αρχείο στο πρόχειρο για εύκολη επικόλληση",
+      "preferred_video_codec": "Preferred video codec",
+      "preferred_video_codec_desc": "Prefer this video codec for YouTube downloads when available",
+      "preferred_video_codec_none": "No preference",
       "filename_template": "Πρότυπο ονόματος αρχείου",
       "filename_template_desc": "Πρότυπο εξόδου του yt-dlp για τα ληφθέντα αρχεία",
       "filename_template_preview": "Προεπισκόπηση: {{preview}}",
+      "filename_templates_by_platform": "Filename templates by platform",
+      "filename_templates_by_platform_desc": "Override the filename template for specific platforms; leave empty to use the global template",
+      "filename_templates_use_global": "Using the global template",
       "remove_saved_dir": "Remove"
     },
     "update_available": "Η έκδοση {{version}} του LibreGet είναι διαθέσιμη",

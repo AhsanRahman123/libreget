@@ -35,6 +35,7 @@ type ConcurrentFragmentsFn = Box<dyn Fn() -> u32 + Send + Sync>;
 type UserAgentFn = Box<dyn Fn() -> Option<String> + Send + Sync>;
 type SponsorBlockModeFn = Box<dyn Fn() -> String + Send + Sync>;
 type SponsorBlockCategoriesFn = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+type PreferredVideoCodecFn = Box<dyn Fn() -> String + Send + Sync>;
 type PerDomainCookieFn = Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 type ManagedCookiesOnlyFn = Box<dyn Fn() -> bool + Send + Sync>;
 type ExtraYtdlpFlagsFn = Box<dyn Fn() -> Vec<String> + Send + Sync>;
@@ -62,6 +63,7 @@ static CONCURRENT_FRAGMENTS_FN: OnceLock<ConcurrentFragmentsFn> = OnceLock::new(
 static USER_AGENT_FN: OnceLock<UserAgentFn> = OnceLock::new();
 static SPONSORBLOCK_MODE_FN: OnceLock<SponsorBlockModeFn> = OnceLock::new();
 static SPONSORBLOCK_CATEGORIES_FN: OnceLock<SponsorBlockCategoriesFn> = OnceLock::new();
+static PREFERRED_VIDEO_CODEC_FN: OnceLock<PreferredVideoCodecFn> = OnceLock::new();
 
 /// Protocolos que podem ser delegados ao aria2c. Manifesto fragmentado
 /// (`m3u8*`, `dash_frag_urls`) fica de fora por causa da CVE-2026-50574 — o
@@ -666,6 +668,17 @@ fn normalize_youtube_lang(lang: &str) -> String {
         "zh-HK" | "zh-hk" => "zh-HK".to_string(),
         other => other.to_string(),
     }
+}
+
+pub fn set_preferred_video_codec_fn(f: impl Fn() -> String + Send + Sync + 'static) {
+    let _ = PREFERRED_VIDEO_CODEC_FN.set(Box::new(f));
+}
+
+fn preferred_video_codec_setting() -> String {
+    PREFERRED_VIDEO_CODEC_FN
+        .get()
+        .map(|f| f())
+        .unwrap_or_else(|| "none".to_string())
 }
 
 pub fn set_sponsorblock_fn(f: impl Fn() -> bool + Send + Sync + 'static) {
@@ -3161,6 +3174,7 @@ fn build_download_format_args(
     quality_height: Option<u32>,
     mode: &str,
     ffmpeg_available: bool,
+    preferred_codec: &str,
 ) -> Vec<String> {
     // Xiaohongshu labels vertical video by its short edge. Filtering only
     // height would exclude 2160×3840 when the user selects 2160p.
@@ -3180,8 +3194,24 @@ fn build_download_format_args(
         ffmpeg_available,
     );
     let mut args = vec!["-f".to_string(), selector];
+    // Preferred video codec (#244): YouTube only, and an explicit
+    // per-download format pick or audio mode always wins over the setting.
+    let codec_sort = match preferred_codec.trim() {
+        "vp9" => Some("vcodec:vp9"),
+        "av1" => Some("vcodec:av1"),
+        "h264" => Some("vcodec:h264"),
+        _ => None,
+    }
+    .filter(|_| mode != "audio" && format_id.is_none() && is_youtube_url(url));
+    let mut sorts: Vec<String> = Vec::new();
     if let Some(short_edge) = short_edge {
-        args.extend(["-S".to_string(), format!("res:{short_edge}")]);
+        sorts.push(format!("res:{short_edge}"));
+    }
+    if let Some(codec_sort) = codec_sort {
+        sorts.push(codec_sort.to_string());
+    }
+    if !sorts.is_empty() {
+        args.extend(["-S".to_string(), sorts.join(",")]);
     }
     args
 }
@@ -3353,8 +3383,14 @@ pub async fn download_video(
         log_hook::emit_log(dl_id, &line);
     }
 
-    let mut base_args =
-        build_download_format_args(url, format_id, quality_height, mode, ffmpeg_available);
+    let mut base_args = build_download_format_args(
+        url,
+        format_id,
+        quality_height,
+        mode,
+        ffmpeg_available,
+        &preferred_video_codec_setting(),
+    );
     base_args.extend([
         // Um `yt-dlp.conf` do usuário não pode mudar o comportamento do app por
         // baixo dos panos; quem quer flags extras tem `extra_ytdlp_flags`.
@@ -5348,15 +5384,15 @@ mod tests {
     fn xiaohongshu_format_args_use_short_edge_and_keep_explicit_formats() {
         let note = "https://www.xiaohongshu.com/explore/0123456789abcdef01234567";
         assert_eq!(
-            build_download_format_args(note, None, Some(2160), "auto", true),
+            build_download_format_args(note, None, Some(2160), "auto", true, "none"),
             ["-f", "bv*+ba[ext=m4a]/bv*+ba/b", "-S", "res:2160"]
         );
         assert_eq!(
-            build_download_format_args(note, Some("native-4k"), Some(2160), "auto", false),
+            build_download_format_args(note, Some("native-4k"), Some(2160), "auto", false, "none"),
             ["-f", "native-4k/b[height<=2160]/b"]
         );
         assert_eq!(
-            build_download_format_args(note, None, Some(2160), "audio", true),
+            build_download_format_args(note, None, Some(2160), "audio", true, "none"),
             ["-f", "ba/b"]
         );
         assert_eq!(
@@ -5365,10 +5401,42 @@ mod tests {
                 None,
                 Some(2160),
                 "auto",
-                false
+                false,
+                "none"
             ),
             ["-f", "b[height<=2160]/b"]
         );
+    }
+
+    #[test]
+    fn preferred_video_codec_sorts_youtube_formats_only() {
+        let yt = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        // Codec sort present for a YouTube URL with "h264".
+        let args = build_download_format_args(yt, None, Some(1080), "auto", true, "h264");
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "-S" && w[1] == "vcodec:h264"),
+            "expected -S vcodec:h264 in {args:?}"
+        );
+        // "none" -> no -S at all.
+        let args = build_download_format_args(yt, None, Some(1080), "auto", true, "none");
+        assert!(!args.iter().any(|a| a == "-S"), "unexpected -S in {args:?}");
+        // Explicit format_id -> no codec -S.
+        let args = build_download_format_args(yt, Some("137"), Some(1080), "auto", true, "vp9");
+        assert!(!args.iter().any(|a| a == "-S"), "unexpected -S in {args:?}");
+        // Audio mode -> no codec -S.
+        let args = build_download_format_args(yt, None, Some(1080), "audio", true, "av1");
+        assert!(!args.iter().any(|a| a == "-S"), "unexpected -S in {args:?}");
+        // Non-YouTube URL -> no codec -S.
+        let args = build_download_format_args(
+            "https://vimeo.com/123456",
+            None,
+            Some(1080),
+            "auto",
+            true,
+            "vp9",
+        );
+        assert!(!args.iter().any(|a| a == "-S"), "unexpected -S in {args:?}");
     }
 
     #[test]

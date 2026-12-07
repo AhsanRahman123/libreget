@@ -469,7 +469,14 @@ async function handleSendToApp(msg) {
   }
   if (msg.contentType) message.contentType = msg.contentType;
   if (msg.headers) message.headers = msg.headers;
-  if (typeof msg.openApp === "boolean") message.openApp = msg.openApp;
+  // Always re-read the "Open app when downloading" toggle from storage
+  // here instead of trusting msg.openApp: the MV3 service worker is
+  // recycled when idle and wakes with the module default (true), and
+  // onStartup does not fire on such a wake, so any openApp value computed
+  // from the in-memory state (context-menu and keyboard-command handlers)
+  // can be stale-true even when the user turned the toggle OFF (#245).
+  await loadOpenAppState().catch(() => {});
+  message.openApp = isOpenAppEnabled();
   message.pageUrl = msg.referer || "";
   message.userAgent = navigator.userAgent;
 
@@ -498,8 +505,9 @@ async function handleSendToApp(msg) {
   // Fallback: libreget:// scheme handler. The desktop app is launched (or
   // brought to focus) and the URL is queued, but cookies aren't forwarded
   // — the user can pair the bridge from the extension's options page to
-  // get the full experience.
-  const schemeResult = await openLibregetScheme(url);
+  // get the full experience. The Open-app choice is carried inside the
+  // scheme URL so the desktop app can honour OFF on this path too (#245).
+  const schemeResult = await openLibregetScheme(url, { openApp: message.openApp });
   if (schemeResult?.ok) {
     return { ok: true, viaScheme: true, cookieSummary, bridgeReason: bridgeResult?.reason };
   }

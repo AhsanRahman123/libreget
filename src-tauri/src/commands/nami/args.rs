@@ -212,20 +212,20 @@ pub fn build_yt_dlp_args(options: &YtDlpArgsOptions) -> Vec<String> {
         args.push("--break-on-existing".to_string());
     }
 
+    // yt-dlp's --sleep-requests accepts a single float only; passing a range
+    // such as "0.5:1.2" makes yt-dlp abort with "invalid floating-point value"
+    // before downloading anything (issue #247). Use the midpoint of each
+    // platform's former range as a single value.
     let plat_lower = options.platform.to_lowercase();
-    if plat_lower == "tiktok" {
+    let sleep_requests: Option<&str> = match plat_lower.as_str() {
+        "tiktok" => Some("0.85"),
+        "instagram" => Some("1.5"),
+        "x" => Some("1.3"),
+        _ => None,
+    };
+    if let Some(seconds) = sleep_requests {
         args.push("--sleep-requests".to_string());
-        args.push("0.5:1.2".to_string());
-        args.push("--retry-sleep".to_string());
-        args.push("429:exp=5:30".to_string());
-    } else if plat_lower == "instagram" {
-        args.push("--sleep-requests".to_string());
-        args.push("1.0:2.0".to_string());
-        args.push("--retry-sleep".to_string());
-        args.push("429:exp=5:30".to_string());
-    } else if plat_lower == "x" {
-        args.push("--sleep-requests".to_string());
-        args.push("0.8:1.8".to_string());
+        args.push(seconds.to_string());
         args.push("--retry-sleep".to_string());
         args.push("429:exp=5:30".to_string());
     }
@@ -385,6 +385,36 @@ mod tests {
         let abort_pos = args.iter().position(|r| r == "--abort");
         assert!(abort_pos.is_some(), "gallery-dl must include --abort flag");
         assert_eq!(args[abort_pos.unwrap() + 1], "5");
+    }
+
+    #[test]
+    fn test_yt_dlp_args_sleep_requests_is_single_float() {
+        // Regression test for issue #247: --sleep-requests must be one float,
+        // never a "a:b" range, or yt-dlp aborts before downloading.
+        for (platform, expected) in [("tiktok", "0.85"), ("instagram", "1.5"), ("x", "1.3")] {
+            let dest = PathBuf::from("C:/downloads/Nami/x/creator/videos");
+            let opts = YtDlpArgsOptions {
+                dest_dir: &dest,
+                platform,
+                clean_url: "https://example.com/@creator",
+                cookie_path: None,
+                browser_cookie_arg: None,
+                proxy: None,
+                skip_replies: None,
+                break_on_existing: None,
+            };
+            let args = build_yt_dlp_args(&opts);
+            let pos = args
+                .iter()
+                .position(|r| r == "--sleep-requests")
+                .unwrap_or_else(|| panic!("{platform} must set --sleep-requests"));
+            let value = &args[pos + 1];
+            assert_eq!(value, expected, "{platform} sleep-requests value");
+            assert!(
+                value.parse::<f64>().is_ok(),
+                "{platform} sleep-requests must parse as a single float, got {value}"
+            );
+        }
     }
 
     #[test]

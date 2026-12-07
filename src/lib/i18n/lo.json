@@ -65,9 +65,9 @@
     "section_plugins": "ປລັກອິນ",
     "expand_plugins": "ຂະຫຍາຍປລັກອິນ",
     "collapse_plugins": "ຫຍໍ້ປລັກອິນ",
-    "tools": "ເຄື່ອງມື",
     "collapse_sidebar": "ຫຍໍ້ແຖບຂ້າງ",
-    "expand_sidebar": "ຂະຫຍາຍແຖບຂ້າງ"
+    "expand_sidebar": "ຂະຫຍາຍແຖບຂ້າງ",
+    "tools": "ເຄື່ອງມື"
   },
   "command_palette": {
     "open": "ຄົ້ນຫາ",
@@ -81,22 +81,22 @@
     "action_paste": "ວາງ URL ຈາກຄລິບບອດ"
   },
   "home": {
+    "more": "ວິທີດາວໂຫຼດອື່ນໆ",
     "inspector_title": "ຕົວເລືອກການດາວໂຫຼດ",
     "hero_title": "ວາງລິ້ງ. ຮັບໄຟລ໌.",
+    "paste": "ວາງ",
+    "paste_empty": "ບໍ່ມີລິ້ງໃນຄລິບບອດ.",
+    "submit": "ດາວໂຫຼດລິ້ງນີ້",
+    "saved_count_one": "{{count}} ໄຟລ໌",
+    "saved_count_other": "{{count}} ໄຟລ໌",
+    "saved_line": "ບັນທຶກແລ້ວ {{files}} · {{size}}",
     "action_batch": "ຫຼາຍລິ້ງພ້ອມກັນ",
     "action_torrent": "ເປີດໄຟລ໌ .torrent",
     "action_p2p": "ສົ່ງໄຟລ໌ໃຫ້ຄົນອື່ນ",
     "action_advanced": "ຕົວເລືອກຂັ້ນສູງ",
     "action_simple": "ກັບໄປມຸມມອງແບບງ່າຍ",
     "value_line": "{{count}} ໄຟລ໌ · {{size}} ບັນທຶກດ້ວຍ LibreGet",
-    "value_first": "ການດາວໂຫຼດຄັ້ງທຳອິດໃຊ້ເວລາປະມານໜຶ່ງນາທີ. ເນື້ອຫາສ່ວນຕົວຕ້ອງການພຽງຄຸກກີ້ຂອງບຣາວເຊີທ່ານ.",
-    "more": "ວິທີດາວໂຫຼດອື່ນໆ",
-    "paste": "ວາງ",
-    "paste_empty": "ບໍ່ມີລິ້ງໃນຄລິບບອດ.",
-    "submit": "ດາວໂຫຼດລິ້ງນີ້",
-    "saved_count_one": "{{count}} ໄຟລ໌",
-    "saved_count_other": "{{count}} ໄຟລ໌",
-    "saved_line": "ບັນທຶກແລ້ວ {{files}} · {{size}}"
+    "value_first": "ການດາວໂຫຼດຄັ້ງທຳອິດໃຊ້ເວລາປະມານໜຶ່ງນາທີ. ເນື້ອຫາສ່ວນຕົວຕ້ອງການພຽງຄຸກກີ້ຂອງບຣາວເຊີທ່ານ."
   },
   "tools": {
     "tab": "ເຄື່ອງມື",
@@ -3821,9 +3821,15 @@
       "music_audio_format_desc": "ຮູບແບບສຽງທີ່ໃຊ້ໂດຍປຸ່ມລັດເພງ ແລະ ຕົວດາວໂຫຼດຂອງປລັກອິນ Music",
       "copy_to_clipboard_on_hotkey": "ສຳເນົາໄຟລ໌ໄປຄລິບບອດຫຼັງດາວໂຫຼດດ້ວຍປຸ່ມລັດ",
       "copy_to_clipboard_on_hotkey_desc": "ສຳເນົາໄຟລ໌ທີ່ດາວໂຫຼດໄປຄລິບບອດອັດຕະໂນມັດ ເພື່ອວາງໄດ້ງ່າຍ",
+      "preferred_video_codec": "Preferred video codec",
+      "preferred_video_codec_desc": "Prefer this video codec for YouTube downloads when available",
+      "preferred_video_codec_none": "No preference",
       "filename_template": "ແມ່ແບບຊື່ໄຟລ໌",
       "filename_template_desc": "ແມ່ແບບຜົນລັບ yt-dlp ສຳລັບໄຟລ໌ທີ່ດາວໂຫຼດ",
       "filename_template_preview": "ຕົວຢ່າງ: {{preview}}",
+      "filename_templates_by_platform": "Filename templates by platform",
+      "filename_templates_by_platform_desc": "Override the filename template for specific platforms; leave empty to use the global template",
+      "filename_templates_use_global": "Using the global template",
       "remove_saved_dir": "Remove"
     },
     "update_available": "LibreGet {{version}} ພ້ອມໃຫ້ອັບເດດແລ້ວ",

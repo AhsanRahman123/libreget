@@ -32,6 +32,31 @@ test("buildLibregetSchemeUrl wraps magnet/p2p URLs without an extra slash", () =
   );
 });
 
+test("buildLibregetSchemeUrl encodes the Open-app choice as a marker segment (#245)", () => {
+  assert.equal(
+    buildLibregetSchemeUrl("https://www.youtube.com/watch?v=abc", false),
+    "libreget://lgopen0/www.youtube.com/watch?v=abc"
+  );
+  assert.equal(
+    buildLibregetSchemeUrl("https://www.youtube.com/watch?v=abc", true),
+    "libreget://lgopen1/www.youtube.com/watch?v=abc"
+  );
+  assert.equal(
+    buildLibregetSchemeUrl("http://example.com/v", false),
+    "libreget://lgopen0/http://example.com/v"
+  );
+  // No marker when the choice is unknown.
+  assert.equal(
+    buildLibregetSchemeUrl("https://www.youtube.com/watch?v=abc", undefined),
+    "libreget://www.youtube.com/watch?v=abc"
+  );
+  // Magnet URLs keep their existing form (no marker support).
+  assert.equal(
+    buildLibregetSchemeUrl("magnet:?xt=urn:btih:abc", false),
+    "libreget:magnet:?xt=urn:btih:abc"
+  );
+});
+
 test("buildLibregetSchemeUrl returns null for empty / non-string input", () => {
   assert.equal(buildLibregetSchemeUrl(""), null);
   assert.equal(buildLibregetSchemeUrl("   "), null);

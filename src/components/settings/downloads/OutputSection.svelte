@@ -7,6 +7,7 @@
     chooseFolder,
     toggleBool,
   } from "../settings-helpers";
+  import { PLATFORM_DISPLAY_NAMES } from "$lib/platform-display-names";
 
   let { embedded = false }: { embedded?: boolean } = $props();
 
@@ -54,6 +55,25 @@
       .replace("%(resolution)s", "1920x1080")
       .replace("%(fps)s", "30")
       .replace("%(duration)s", "212");
+  }
+
+  let platformTemplatesOpen = $state(false);
+  const platformTemplateTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function handlePlatformTemplateInput(key: string, e: Event) {
+    const value = (e.target as HTMLInputElement).value;
+    const existing = platformTemplateTimers.get(key);
+    if (existing) clearTimeout(existing);
+    platformTemplateTimers.set(
+      key,
+      setTimeout(async () => {
+        if (!value.trim() || value.includes("%(ext)s")) {
+          await updateSettings({
+            download: { filename_templates_by_platform: { [key]: value } },
+          });
+        }
+      }, 800),
+    );
   }
 
   function handleTemplateInput(e: Event) {
@@ -121,6 +141,41 @@
     {#if templateInput}
       <div class="template-preview">
         <span class="setting-path">{$t('settings.download.filename_template_preview', { preview: previewTemplate(templateInput) })}</span>
+      </div>
+    {/if}
+    <div class="divider"></div>
+    <div class="setting-row">
+      <div class="setting-col">
+        <span class="setting-label">{$t('settings.download.filename_templates_by_platform')}</span>
+        <span class="setting-path">{$t('settings.download.filename_templates_by_platform_desc')}</span>
+      </div>
+      <button type="button" class="ghost-btn" onclick={() => (platformTemplatesOpen = !platformTemplatesOpen)}>
+        {platformTemplatesOpen ? $t('settings.download.bilibili_naming_hide') : $t('settings.download.bilibili_naming_edit')}
+      </button>
+    </div>
+    {#if platformTemplatesOpen}
+      <div class="naming-block">
+        {#each Object.entries(PLATFORM_DISPLAY_NAMES) as [key, label] (key)}
+          {@const override = settings.download.filename_templates_by_platform?.[key] ?? ""}
+          <label class="naming-row">
+            <span class="naming-label">{label}</span>
+            <input
+              class="naming-input"
+              type="text"
+              value={override}
+              placeholder={settings.download.filename_template}
+              spellcheck="false"
+              oninput={(e) => handlePlatformTemplateInput(key, e)}
+            />
+          </label>
+          {#if override}
+            <div class="template-preview">
+              <span class="setting-path">{$t('settings.download.filename_template_preview', { preview: previewTemplate(override) })}</span>
+            </div>
+          {:else}
+            <span class="setting-path">{$t('settings.download.filename_templates_use_global')}</span>
+          {/if}
+        {/each}
       </div>
     {/if}
   </div>
