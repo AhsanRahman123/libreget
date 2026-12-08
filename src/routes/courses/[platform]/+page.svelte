@@ -432,6 +432,7 @@
     if (!dl) return "idle";
     const s = dl.status;
     if (s === "queued" || s === "paused" || s === "seeding") return "downloading";
+    if (s === "cancelled") return "error";
     return s;
   }
 

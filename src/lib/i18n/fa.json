@@ -3128,7 +3128,8 @@
       "paused": "Paused",
       "complete": "Complete",
       "error": "Error",
-      "seeding": "Seeding"
+      "seeding": "Seeding",
+      "cancelled": "Cancelled"
     },
     "section_queued": "Queued",
     "section_finished": "Finished",
@@ -3261,7 +3262,24 @@
     "leftovers_title": "آنچه این دانلود به جا گذاشته حذف شود؟",
     "leftovers_body": "این دانلود {{count}} فایل ناقص به حجم کل {{size}} به جا گذاشت. به فایل‌های کامل دست زده نمی‌شود.",
     "leftovers_keep": "حذف و نگه داشتن فایل‌ها",
-    "leftovers_delete": "حذف و پاک کردن فایل‌ها"
+    "leftovers_delete": "حذف و پاک کردن فایل‌ها",
+    "clear_confirm_completed": "Clear {{count}} completed downloads?",
+    "clear_confirm_failed": "Clear {{count}} failed downloads?",
+    "clear_confirm_all": "Clear {{count}} finished downloads?",
+    "sort_label": "Sort downloads",
+    "sort": {
+      "newest": "Newest first",
+      "oldest": "Oldest first",
+      "name": "Name",
+      "size": "Size",
+      "platform": "Platform"
+    },
+    "open_file": "Open file",
+    "batch": {
+      "progress": "File {{current}} of {{total}}",
+      "summary": "{{downloaded}} of {{total}} downloaded",
+      "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
+    }
   },
   "toast": {
     "download_preparing": "در حال آماده‌سازی دانلود…",
@@ -4400,7 +4418,13 @@
     "video_or_list_mix": "این ویدیو بخشی از یک میکس خودکار است. چه چیزی را می‌خواهید دانلود کنید؟",
     "video_or_list_video": "فقط این ویدیو",
     "video_or_list_list": "کل فهرست",
-    "video_or_list_mix_list": "میکس"
+    "video_or_list_mix_list": "میکس",
+    "estimate_total": "Estimated total: {{size}}",
+    "estimate_progress": "Estimating… {{done}} of {{total}}",
+    "batch_selected": "Download selected ({{count}})",
+    "batch_select_all": "Select all",
+    "batch_select_none": "Select none",
+    "playlist_size_estimate": "Estimated total: {{size}}"
   },
   "about": {
     "tab": {
@@ -5025,6 +5049,12 @@
         "unbookmark": "حذف از علاقه‌مندی‌ها",
         "selected": "{{n}} مورد انتخاب شد",
         "select_all_visible": "انتخاب همه",
+        "sort_label": "مرتب‌سازی",
+        "sort_newest": "جدیدترین‌ها",
+        "sort_oldest": "قدیمی‌ترین‌ها",
+        "sort_name": "نام",
+        "sort_size": "اندازه",
+        "select_mode": "انتخاب",
         "bulk_download": "دانلود",
         "bulk_bookmark": "نشان کردن",
         "clear_selection": "پاک کردن انتخاب",
@@ -5439,6 +5469,34 @@
     "browser_cookies_disabled": "غیرفعال",
     "test_extract_cookies": "آزمایش پل",
     "testing_cookies": "در حال آزمایش...",
-    "cookies_bridge_hint": "پل بدون افزونه کوکی‌های نشست را برای استوری‌ها خودکار می‌خواند."
+    "cookies_bridge_hint": "پل بدون افزونه کوکی‌های نشست را برای استوری‌ها خودکار می‌خواند.",
+    "partial_title": "این دانلود فقط تا حدی تمام شد",
+    "partial_stage_files": "{{count}} فایل دانلود شد",
+    "partial_stage_skipped": "{{count}} فایل قبلاً ذخیره شده بود، رد شد",
+    "partial_folder": "فایل‌ها در این مسیر هستند: {{folder}}",
+    "partial_wait_advised": "توصیه می‌شود پیش از ادامه صبر کنید — سایت سرعت برنامه را کم کرد. مکثی حدود یک دقیقه معمولاً کمک می‌کند.",
+    "resume_continue": "ازسرگیری / ادامه",
+    "resume_hint": "ازسرگیری از همان جایی ادامه می‌دهد که متوقف شد — فایل‌های ذخیره‌شده دوباره دانلود نمی‌شوند.",
+    "live_stage_of": "مرحله {{index}} از {{total}} · {{stage}}",
+    "live_stage": "در حال دانلود {{stage}}...",
+    "live_files_so_far": "تا اینجا {{count}} فایل",
+    "batch_partial": "{{partial}} از {{total}} پروفایل تا حدی تمام شدند — ازسرگیری توصیه می‌شود",
+    "batch_progress": "همگام‌سازی {{index}} از {{total}} · {{name}} · تا اینجا {{count}} فایل در این دسته",
+    "history_sort_label": "مرتب‌سازی تاریخچه",
+    "sort_newest": "جدیدترین اول",
+    "sort_oldest": "قدیمی‌ترین اول",
+    "sort_name": "نام",
+    "sort_size": "اندازه",
+    "sort_platform": "پلتفرم",
+    "output_dir_hint": "پوشه‌های Nami داخل این پوشه ساخته می‌شوند.",
+    "migration_found_title": "پوشه‌های Nami در مکان قدیمی پیدا شد",
+    "migration_found_body": "{{profiles}} پروفایل، {{archives}} بایگانی دانلود ({{entries}} ورودی ذخیره‌شده) پیدا شد. جابه‌جایی آن‌ها دانلودها را قابل ازسرگیری نگه می‌دارد؛ باقی گذاشتنشان آن‌ها را سر جایشان نگه می‌دارد و همچنان از تاریخچه باز می‌شوند. هیچ‌چیز هرگز حذف نمی‌شود.",
+    "migration_move": "جابه‌جایی و سپس ذخیره",
+    "migration_leave": "باقی گذاشتن، فقط ذخیره",
+    "migration_cleanup_title": "پوشه دوتایی قدیمی Nami پیدا شد",
+    "migration_cleanup_body": "یک چیدمان دوتایی قدیمی Nami\\Nami زیر این پوشه پیدا شد: {{profiles}} پروفایل، {{archives}} بایگانی دانلود ({{entries}} ورودی ذخیره‌شده). پاک‌سازی آن را در تنها پوشه Nami ادغام می‌کند. هیچ‌چیز هرگز حذف نمی‌شود.",
+    "migration_cleanup_apply": "هم‌اکنون پاک‌سازی کن",
+    "migration_dismiss": "الان نه",
+    "migration_done": "{{moved}} فایل جابه‌جا شد. {{conflicts}} تداخل به‌صورت کپی نگه داشته شد — هیچ‌چیز حذف نشد."
   }
 }

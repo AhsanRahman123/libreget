@@ -65,7 +65,7 @@ pub fn tools() -> Vec<ToolDef> {
         t("installed_apps", "Installed applications with version and size.", obj(json!({}), &[])),
         t("ai_keys", "Saved AI API accounts (names, providers, balances). Keys are never returned.", obj(json!({}), &[])),
         t("download_enqueue", "Queue a URL in the Downloads panel using the app defaults, and return the queue item. mode audio downloads audio only.", obj(json!({ "url": { "type": "string" }, "mode": { "type": "string", "enum": ["video", "audio"] } }), &["url"])),
-        t("downloads_queue", "List the Downloads queue with per-item status, progress, speed, ETA and output path.", obj(json!({ "status": { "type": "string", "enum": ["queued", "active", "paused", "seeding", "complete", "error"] }, "limit": { "type": "integer" } }), &[])),
+        t("downloads_queue", "List the Downloads queue with per-item status, progress, speed, ETA and output path.", obj(json!({ "status": { "type": "string", "enum": ["queued", "active", "paused", "seeding", "complete", "error", "cancelled"] }, "limit": { "type": "integer" } }), &[])),
         t("download_status", "One download by id: status, percent, speed, ETA, file path and the last yt-dlp command.", obj(json!({ "download_id": { "type": "integer" } }), &["download_id"])),
         t("download_cancel", "Cancel a download by id (queued, active, paused or seeding).", obj(json!({ "download_id": { "type": "integer" } }), &["download_id"])),
         t("download_pause", "Pause an active download by id.", obj(json!({ "download_id": { "type": "integer" } }), &["download_id"])),
@@ -129,11 +129,19 @@ fn status_key(status: &crate::core::queue::QueueStatus) -> &'static str {
         S::Seeding => "seeding",
         S::Complete { .. } => "complete",
         S::Error { .. } => "error",
+        S::Cancelled => "cancelled",
     }
 }
 
-pub(crate) const QUEUE_STATUS_KEYS: &[&str] =
-    &["queued", "active", "paused", "seeding", "complete", "error"];
+pub(crate) const QUEUE_STATUS_KEYS: &[&str] = &[
+    "queued",
+    "active",
+    "paused",
+    "seeding",
+    "complete",
+    "error",
+    "cancelled",
+];
 
 async fn queue_snapshot(app: &AppHandle) -> Vec<crate::core::queue::QueueItemInfo> {
     use tauri::Manager;

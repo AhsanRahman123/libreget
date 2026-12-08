@@ -3128,7 +3128,8 @@
       "paused": "已暫停",
       "complete": "已完成",
       "error": "錯誤",
-      "seeding": "做種中"
+      "seeding": "做種中",
+      "cancelled": "Cancelled"
     },
     "section_queued": "佇列中",
     "section_finished": "已完成",
@@ -3261,7 +3262,24 @@
     "leftovers_title": "要刪除這次下載留下的檔案嗎？",
     "leftovers_body": "這次下載留下了 {{count}} 個不完整的檔案，共 {{size}}。已完成的檔案不會受影響。",
     "leftovers_keep": "移除但保留檔案",
-    "leftovers_delete": "移除並刪除檔案"
+    "leftovers_delete": "移除並刪除檔案",
+    "clear_confirm_completed": "Clear {{count}} completed downloads?",
+    "clear_confirm_failed": "Clear {{count}} failed downloads?",
+    "clear_confirm_all": "Clear {{count}} finished downloads?",
+    "sort_label": "Sort downloads",
+    "sort": {
+      "newest": "Newest first",
+      "oldest": "Oldest first",
+      "name": "Name",
+      "size": "Size",
+      "platform": "Platform"
+    },
+    "open_file": "Open file",
+    "batch": {
+      "progress": "File {{current}} of {{total}}",
+      "summary": "{{downloaded}} of {{total}} downloaded",
+      "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
+    }
   },
   "toast": {
     "download_preparing": "正在準備下載...",
@@ -4400,7 +4418,13 @@
     "video_or_list_mix": "這部影片屬於自動合輯。你要下載什麼？",
     "video_or_list_video": "只要這部影片",
     "video_or_list_list": "整個清單",
-    "video_or_list_mix_list": "整個合輯"
+    "video_or_list_mix_list": "整個合輯",
+    "estimate_total": "Estimated total: {{size}}",
+    "estimate_progress": "Estimating… {{done}} of {{total}}",
+    "batch_selected": "Download selected ({{count}})",
+    "batch_select_all": "Select all",
+    "batch_select_none": "Select none",
+    "playlist_size_estimate": "Estimated total: {{size}}"
   },
   "about": {
     "tab": {
@@ -5025,6 +5049,12 @@
         "unbookmark": "從收藏夾移除",
         "selected": "已選取 {{n}} 項",
         "select_all_visible": "全選",
+        "sort_label": "排序",
+        "sort_newest": "最新優先",
+        "sort_oldest": "最舊優先",
+        "sort_name": "名稱",
+        "sort_size": "大小",
+        "select_mode": "選擇",
         "bulk_download": "下載",
         "bulk_bookmark": "收藏",
         "clear_selection": "清除選取",
@@ -5439,6 +5469,34 @@
     "browser_cookies_disabled": "已停用",
     "test_extract_cookies": "測試橋接",
     "testing_cookies": "測試中...",
-    "cookies_bridge_hint": "無擴充功能橋接會自動從您的瀏覽器讀取工作階段 Cookie，用於下載限時動態與精選。"
+    "cookies_bridge_hint": "無擴充功能橋接會自動從您的瀏覽器讀取工作階段 Cookie，用於下載限時動態與精選。",
+    "partial_title": "此下載僅部分完成",
+    "partial_stage_files": "已下載 {{count}} 個檔案",
+    "partial_stage_skipped": "{{count}} 個已儲存，已略過",
+    "partial_folder": "檔案位於：{{folder}}",
+    "partial_wait_advised": "建議等待後再繼續 — 網站讓應用程式變慢了。暫停約一分鐘通常有幫助。",
+    "resume_continue": "恢復 / 繼續",
+    "resume_hint": "恢復會從停止處繼續 — 已儲存的檔案不會重新下載。",
+    "live_stage_of": "階段 {{index}} / {{total}} · {{stage}}",
+    "live_stage": "正在下載 {{stage}}...",
+    "live_files_so_far": "目前已有 {{count}} 個檔案",
+    "batch_partial": "{{total}} 個個人資料中有 {{partial}} 個僅部分完成 — 建議恢復",
+    "batch_progress": "正在同步 {{index}} / {{total}} · {{name}} · 本批次目前已有 {{count}} 個檔案",
+    "history_sort_label": "歷史記錄排序",
+    "sort_newest": "最新優先",
+    "sort_oldest": "最早優先",
+    "sort_name": "名稱",
+    "sort_size": "大小",
+    "sort_platform": "平台",
+    "output_dir_hint": "Nami 資料夾會在此資料夾內建立。",
+    "migration_found_title": "在舊位置找到 Nami 資料夾",
+    "migration_found_body": "找到 {{profiles}} 個個人資料、{{archives}} 個下載封存（{{entries}} 筆已儲存條目）。移動它們可保持下載可恢復；保留它們則維持原地，仍可從歷史記錄開啟。任何內容都不會被刪除。",
+    "migration_move": "移動它們，然後儲存",
+    "migration_leave": "保留它們，僅儲存",
+    "migration_cleanup_title": "找到舊的雙重 Nami 資料夾",
+    "migration_cleanup_body": "在此資料夾下找到舊的雙重 Nami\\Nami 版面：{{profiles}} 個個人資料、{{archives}} 個下載封存（{{entries}} 筆已儲存條目）。清理會將其合併到單一 Nami 資料夾中。任何內容都不會被刪除。",
+    "migration_cleanup_apply": "立即清理",
+    "migration_dismiss": "暫不",
+    "migration_done": "已移動 {{moved}} 個檔案。{{conflicts}} 個衝突已保留為副本 — 沒有刪除任何內容。"
   }
 }

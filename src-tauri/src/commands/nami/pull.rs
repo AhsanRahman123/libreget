@@ -1,7 +1,7 @@
 #![allow(clippy::all)]
 #![allow(warnings)]
 
-use super::dispatcher::{self, DownloadResult};
+use super::dispatcher::{self, DownloadResult, StageResult, StageStatus};
 use super::{
     libreget_nami_dir, nami_load_app_settings, nami_load_profiles, update_profile_last_pulled,
     Profile,
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct PullResult {
     pub success: bool,
     pub profile_url: String,
@@ -20,6 +20,16 @@ pub struct PullResult {
     pub files_downloaded: u32,
     pub message: String,
     pub early_exited: bool,
+    /// Per-stage breakdown for the guided second-run UI.
+    #[serde(default)]
+    pub stages: Vec<StageResult>,
+    /// True when the pull finished but at least one stage is partial.
+    #[serde(default)]
+    pub partial: bool,
+    /// True when any stage is partial — the UI offers a resume button
+    /// that simply re-invokes the pull (the archives make it continue).
+    #[serde(default)]
+    pub resume_recommended: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -40,6 +50,10 @@ pub struct PullBatchSummary {
     pub failed: usize,
     pub total_downloaded: u32,
     pub results: Vec<PullResult>,
+    /// Profiles whose pull finished partially (subset of `failed` today,
+    /// since partial pulls report success=false).
+    #[serde(default)]
+    pub partial_count: usize,
 }
 
 pub async fn pull_single_creator(
@@ -56,7 +70,16 @@ pub async fn pull_single_creator(
             .to_string()
     })?;
 
-    let threshold = early_exit_threshold.unwrap_or(5);
+    // Full profile pulls must NOT use an early-exit abort threshold.
+    // The old default of 5 became gallery-dl `--abort 5` (and yt-dlp
+    // `--break-on-existing`): on a re-pull, the newest already-archived
+    // items are hit first, so the engine stopped after 5 consecutive
+    // skips — exit code 0, judged a success — before ever reaching older
+    // un-downloaded items further down the profile. That is a
+    // self-locking wall, so the parameter is kept only for API
+    // compatibility and deliberately ignored here; the download archives
+    // already make re-pulls skip known items without stopping.
+    let _ = early_exit_threshold;
     let ctype = content_type.unwrap_or_else(|| "all".to_string());
     let id = download_id.unwrap_or_else(|| {
         format!(
@@ -78,7 +101,7 @@ pub async fn pull_single_creator(
         id,
         app_dir,
         Some(true), // skip replies
-        Some(threshold),
+        None,       // never abort profile pulls early (see above)
     )
     .await?;
 
@@ -87,6 +110,15 @@ pub async fn pull_single_creator(
         let _ = update_profile_last_pulled(&platform, &profile_url, now);
     }
 
+    let early_exited = dl_result
+        .stages
+        .iter()
+        .any(|s| s.partial_reason.as_deref() == Some("aborted-early"));
+    let resume_recommended = dl_result
+        .stages
+        .iter()
+        .any(|s| s.status == StageStatus::Partial);
+
     Ok(PullResult {
         success: dl_result.success,
         profile_url,
@@ -94,7 +126,10 @@ pub async fn pull_single_creator(
         username,
         files_downloaded: dl_result.files_count,
         message: dl_result.message,
-        early_exited: true,
+        early_exited,
+        stages: dl_result.stages.clone(),
+        partial: dl_result.partial,
+        resume_recommended,
     })
 }
 
@@ -126,6 +161,7 @@ pub async fn pull_all_creators(
     let mut results: Vec<PullResult> = Vec::with_capacity(total);
     let mut succeeded = 0usize;
     let mut failed = 0usize;
+    let mut partial_count = 0usize;
     let mut total_downloaded = 0u32;
 
     for (idx, prof) in all_profiles.into_iter().enumerate() {
@@ -158,6 +194,9 @@ pub async fn pull_all_creators(
                 } else {
                     failed += 1;
                 }
+                if res.partial {
+                    partial_count += 1;
+                }
                 total_downloaded += res.files_downloaded;
                 results.push(res);
             }
@@ -171,6 +210,9 @@ pub async fn pull_all_creators(
                     files_downloaded: 0,
                     message: e,
                     early_exited: false,
+                    stages: Vec::new(),
+                    partial: false,
+                    resume_recommended: false,
                 });
             }
         }
@@ -187,6 +229,7 @@ pub async fn pull_all_creators(
         failed,
         total_downloaded,
         results,
+        partial_count,
     })
 }
 
@@ -194,51 +237,66 @@ pub async fn pull_all_creators(
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_pull_result_structure() {
-        let res = PullResult {
-            success: true,
+    fn make_result(success: bool, files: u32, partial: bool) -> PullResult {
+        PullResult {
+            success,
             profile_url: "https://instagram.com/creator".to_string(),
             platform: "instagram".to_string(),
             username: Some("creator".to_string()),
-            files_downloaded: 3,
-            message: "Successfully downloaded 3 files".to_string(),
-            early_exited: true,
-        };
+            files_downloaded: files,
+            message: "msg".to_string(),
+            early_exited: false,
+            stages: Vec::new(),
+            partial,
+            resume_recommended: partial,
+        }
+    }
 
+    #[test]
+    fn test_pull_result_structure() {
+        let res = make_result(true, 3, false);
         assert!(res.success);
         assert_eq!(res.files_downloaded, 3);
-        assert!(res.early_exited);
+        assert!(!res.early_exited);
+        assert!(!res.partial);
+        assert!(!res.resume_recommended);
+    }
+
+    #[test]
+    fn test_pull_result_serializes_stage_guidance() {
+        let mut res = make_result(false, 2, true);
+        res.stages = vec![StageResult {
+            stage: "videos".to_string(),
+            status: StageStatus::Partial,
+            files_downloaded: 2,
+            skipped_count: Some(5),
+            partial_reason: Some("rate-limit".to_string()),
+            output_folder: "/dl/Nami/TikTok/creator/videos".to_string(),
+            resume_recommended: true,
+        }];
+        let json = serde_json::to_value(&res).unwrap();
+        assert_eq!(json["partial"], true);
+        assert_eq!(json["resume_recommended"], true);
+        assert_eq!(json["stages"][0]["stage"], "videos");
+        assert_eq!(json["stages"][0]["status"], "partial");
+        assert_eq!(json["stages"][0]["skipped_count"], 5);
+        assert_eq!(json["stages"][0]["partial_reason"], "rate-limit");
+        assert_eq!(
+            json["stages"][0]["output_folder"],
+            "/dl/Nami/TikTok/creator/videos"
+        );
     }
 
     #[test]
     fn test_pull_batch_summary_aggregation() {
-        let items = vec![
-            PullResult {
-                success: true,
-                profile_url: "https://instagram.com/c1".to_string(),
-                platform: "instagram".to_string(),
-                username: Some("c1".to_string()),
-                files_downloaded: 4,
-                message: "OK".to_string(),
-                early_exited: true,
-            },
-            PullResult {
-                success: false,
-                profile_url: "https://tiktok.com/@c2".to_string(),
-                platform: "tiktok".to_string(),
-                username: Some("c2".to_string()),
-                files_downloaded: 0,
-                message: "Network failure".to_string(),
-                early_exited: false,
-            },
-        ];
+        let items = vec![make_result(true, 4, false), make_result(false, 0, true)];
 
         let summary = PullBatchSummary {
             total: items.len(),
             succeeded: items.iter().filter(|i| i.success).count(),
             failed: items.iter().filter(|i| !i.success).count(),
             total_downloaded: items.iter().map(|i| i.files_downloaded).sum(),
+            partial_count: items.iter().filter(|i| i.partial).count(),
             results: items,
         };
 
@@ -246,5 +304,6 @@ mod tests {
         assert_eq!(summary.succeeded, 1);
         assert_eq!(summary.failed, 1);
         assert_eq!(summary.total_downloaded, 4);
+        assert_eq!(summary.partial_count, 1);
     }
 }

@@ -3428,8 +3428,11 @@ pub async fn download_video(
     }
 
     if ffmpeg_available {
+        // `-threads 0` lets ffmpeg pick the thread count from the CPU
+        // count itself (auto-scaling) instead of the old hardcoded cap of
+        // 2, which throttled merges/conversions on multi-core machines.
         base_args.push("--postprocessor-args".to_string());
-        base_args.push("ffmpeg:-threads 2".to_string());
+        base_args.push("ffmpeg:-threads 0".to_string());
     }
 
     if let Some(ref_url) = referer {

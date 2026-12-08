@@ -1,15 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
-  type TransferRecord = {
-    id: number;
-    fileName: string;
-    sizeBytes?: number;
-    percent: number;
-    status: "downloading" | "done" | "error";
-    error?: string;
-    completedAt?: number;
-    path?: string;
-  };
+  import type { TelegramTransfer } from "$lib/stores/telegram-transfers.svelte";
 
   let {
     open = $bindable(false),
@@ -18,10 +9,17 @@
     onClearHistory,
   } = $props<{
     open: boolean;
-    active: TransferRecord[];
-    history: TransferRecord[];
+    active: TelegramTransfer[];
+    history: TelegramTransfer[];
     onClearHistory?: () => void;
   }>();
+
+  function fmtSpeed(bps: number | undefined): string {
+    if (!bps || bps <= 0) return "";
+    if (bps < 1024) return `${bps.toFixed(0)} B/s`;
+    if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
+    return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  }
 
   function close() {
     open = false;
@@ -70,11 +68,15 @@
             <p class="empty-text">{$t("telegram.transfers.no_active")}</p>
           {:else}
             <ul class="transfer-list">
-              {#each active as item (item.id)}
+              {#each active as item (item.key)}
                 <li class="transfer-item">
                   <div class="transfer-info">
                     <span class="transfer-name">{item.fileName}</span>
-                    <span class="transfer-meta">{fmtSize(item.sizeBytes)} · {Math.round(item.percent)}%</span>
+                    <span class="transfer-meta">
+                      {fmtSize(item.sizeBytes)} · {Math.round(item.percent)}%
+                      {#if fmtSpeed(item.speed)}· {fmtSpeed(item.speed)}{/if}
+                      {#if item.chatTitle}· {item.chatTitle}{/if}
+                    </span>
                   </div>
                   <div class="progress-outer">
                     <div class="progress-inner" style:width="{Math.max(2, Math.min(100, item.percent))}%"></div>
@@ -96,7 +98,7 @@
             <p class="empty-text">{$t("telegram.transfers.no_history")}</p>
           {:else}
             <ul class="transfer-list">
-              {#each history as item (item.id)}
+              {#each history as item (item.key + ":" + (item.completedAt ?? 0))}
                 <li class="transfer-item history-item">
                   <span class="status-dot" class:status-error={item.status === "error"} class:status-done={item.status === "done"}></span>
                   <div class="transfer-info">
@@ -104,6 +106,7 @@
                     <span class="transfer-meta">
                       {item.status === "done" ? $t("telegram.transfers.status_done") : $t("telegram.transfers.status_error")}
                       · {fmtSize(item.sizeBytes)}
+                      {#if item.chatTitle}· {item.chatTitle}{/if}
                       {#if item.completedAt}· {fmtTime(item.completedAt)}{/if}
                     </span>
                     {#if item.error}<span class="transfer-error">{item.error}</span>{/if}

@@ -3128,7 +3128,8 @@
       "paused": "Paused",
       "complete": "Complete",
       "error": "Error",
-      "seeding": "Seeding"
+      "seeding": "Seeding",
+      "cancelled": "Cancelled"
     },
     "section_queued": "Queued",
     "section_finished": "Finished",
@@ -3261,7 +3262,24 @@
     "leftovers_title": "Delete what this download left behind?",
     "leftovers_body": "This download left {{count}} partial file(s), {{size}} in total. Finished files are not touched.",
     "leftovers_keep": "Remove and keep the files",
-    "leftovers_delete": "Remove and delete the files"
+    "leftovers_delete": "Remove and delete the files",
+    "clear_confirm_completed": "Clear {{count}} completed downloads?",
+    "clear_confirm_failed": "Clear {{count}} failed downloads?",
+    "clear_confirm_all": "Clear {{count}} finished downloads?",
+    "sort_label": "Sort downloads",
+    "sort": {
+      "newest": "Newest first",
+      "oldest": "Oldest first",
+      "name": "Name",
+      "size": "Size",
+      "platform": "Platform"
+    },
+    "open_file": "Open file",
+    "batch": {
+      "progress": "File {{current}} of {{total}}",
+      "summary": "{{downloaded}} of {{total}} downloaded",
+      "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
+    }
   },
   "toast": {
     "download_preparing": "Preparing download...",
@@ -4400,7 +4418,13 @@
     "video_or_list_mix": "This video is part of an automatic mix. What do you want to download?",
     "video_or_list_video": "Only this video",
     "video_or_list_list": "The whole list",
-    "video_or_list_mix_list": "The mix"
+    "video_or_list_mix_list": "The mix",
+    "estimate_total": "Estimated total: {{size}}",
+    "estimate_progress": "Estimating… {{done}} of {{total}}",
+    "batch_selected": "Download selected ({{count}})",
+    "batch_select_all": "Select all",
+    "batch_select_none": "Select none",
+    "playlist_size_estimate": "Estimated total: {{size}}"
   },
   "about": {
     "tab": {
@@ -5025,6 +5049,12 @@
         "unbookmark": "Remove from favorites",
         "selected": "{{n}} selected",
         "select_all_visible": "Select all",
+        "sort_label": "Sort",
+        "sort_newest": "Newest first",
+        "sort_oldest": "Oldest first",
+        "sort_name": "Name",
+        "sort_size": "Size",
+        "select_mode": "Select",
         "bulk_download": "Download",
         "bulk_bookmark": "Favorite",
         "clear_selection": "Clear selection",
@@ -5439,6 +5469,34 @@
     "browser_cookies_disabled": "Disabled / None",
     "test_extract_cookies": "Test Bridge",
     "testing_cookies": "Testing...",
-    "cookies_bridge_hint": "Zero-extension bridge automatically reads session cookies from your browser for private stories and highlights."
+    "cookies_bridge_hint": "Zero-extension bridge automatically reads session cookies from your browser for private stories and highlights.",
+    "partial_title": "This download finished only partly",
+    "partial_stage_files": "{{count}} files downloaded",
+    "partial_stage_skipped": "{{count}} already saved, skipped",
+    "partial_folder": "Files are in: {{folder}}",
+    "partial_wait_advised": "Waiting is advised before resuming — the site slowed the app down. A pause of about a minute usually helps.",
+    "resume_continue": "Resume / continue",
+    "resume_hint": "Resuming continues where it stopped — files already saved are not downloaded again.",
+    "live_stage_of": "Stage {{index}} of {{total}} · {{stage}}",
+    "live_stage": "Downloading {{stage}}...",
+    "live_files_so_far": "{{count}} files so far",
+    "batch_partial": "{{partial}} of {{total}} profiles finished partially — resume advised",
+    "batch_progress": "Syncing {{index}} of {{total}} · {{name}} · {{count}} files so far in this batch",
+    "history_sort_label": "Sort history",
+    "sort_newest": "Newest first",
+    "sort_oldest": "Oldest first",
+    "sort_name": "Name",
+    "sort_size": "Size",
+    "sort_platform": "Platform",
+    "output_dir_hint": "Nami folders are created inside this folder.",
+    "migration_found_title": "Nami folders found in the old location",
+    "migration_found_body": "{{profiles}} profiles, {{archives}} download archives ({{entries}} saved entries) were found. Moving them keeps downloads resumable; leaving them keeps them where they are, still openable from History. Nothing is ever deleted.",
+    "migration_move": "Move them, then save",
+    "migration_leave": "Leave them, just save",
+    "migration_cleanup_title": "Old doubled Nami folder found",
+    "migration_cleanup_body": "A legacy doubled Nami\\Nami layout was found under this folder: {{profiles}} profiles, {{archives}} download archives ({{entries}} saved entries). Cleaning it up merges it into the single Nami folder. Nothing is ever deleted.",
+    "migration_cleanup_apply": "Clean up now",
+    "migration_dismiss": "Not now",
+    "migration_done": "Moved {{moved}} files. {{conflicts}} conflicts were preserved as copies — nothing was deleted."
   }
 }

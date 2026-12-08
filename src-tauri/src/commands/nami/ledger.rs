@@ -237,7 +237,32 @@ fn scan_and_index_nami_dir(conn: &Connection, base_dir: &Path) -> rusqlite::Resu
     Ok(added)
 }
 
-pub fn reconcile_disk_on(conn: &Connection) -> rusqlite::Result<ReconcileResult> {
+/// Repair a stored file_path corrupted by the old exec-output parsing
+/// bug, which produced values like
+/// `C:\...\photos\"C:\...\photos\file.jpg` (a quoted absolute path joined
+/// onto the stage folder). If the value contains a quote followed by
+/// something that looks like an absolute path, keep only that absolute
+/// tail; also strip stray surrounding quotes. Clean paths pass through
+/// unchanged.
+pub fn clean_stored_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(qpos) = trimmed.rfind('"') {
+        let tail = trimmed[qpos + 1..].trim();
+        let looks_absolute = Path::new(tail).is_absolute()
+            || tail.starts_with('/')
+            || tail.starts_with('\\')
+            || (tail.len() > 2 && tail.as_bytes()[1] == b':' && tail.as_bytes()[2] == b'\\');
+        if looks_absolute {
+            return tail.trim_end_matches('"').to_string();
+        }
+    }
+    trimmed.trim_matches('"').to_string()
+}
+
+pub fn reconcile_disk_on(
+    conn: &Connection,
+    scan_root: Option<&Path>,
+) -> rusqlite::Result<ReconcileResult> {
     init_schema_on(conn)?;
     let mut stmt = conn.prepare_cached("SELECT id, file_path FROM nami_media")?;
     let rows = stmt.query_map([], |row| {
@@ -261,47 +286,42 @@ pub fn reconcile_disk_on(conn: &Connection) -> rusqlite::Result<ReconcileResult>
         conn.execute("DELETE FROM nami_media WHERE id = ?1", params![id])?;
     }
 
-    #[cfg(not(test))]
-    {
-        let mut candidate_dirs = Vec::new();
-        if let Some(down) = dirs::download_dir() {
-            candidate_dirs.push(down.join("Nami"));
+    // Rescan ONLY the Nami root under the currently configured
+    // output_directory. The previous hardcoded candidate list
+    // (download_dir\Nami, %USERPROFILE%\Downloads\Nami) scanned stale
+    // locations after the user changed the output folder and missed the
+    // real one; it is gone entirely.
+    if let Some(root) = scan_root {
+        if root.exists() {
+            checked += scan_and_index_nami_dir(conn, root)?;
         }
-        if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-            let p = PathBuf::from(home).join("Downloads").join("Nami");
-            if !candidate_dirs.contains(&p) {
-                candidate_dirs.push(p);
-            }
-        }
-
-        let mut added = 0;
-        for dir in candidate_dirs {
-            if dir.exists() {
-                if let Ok(n) = scan_and_index_nami_dir(conn, &dir) {
-                    added += n;
-                }
-            }
-        }
-        checked += added;
     }
 
     Ok(ReconcileResult { checked, removed })
 }
 
 pub fn reconcile_disk() -> Result<ReconcileResult, String> {
-    db::with_conn(|conn| reconcile_disk_on(conn))
+    let scan_root = super::nami_load_app_settings()
+        .ok()
+        .and_then(|s| s.output_directory)
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| PathBuf::from(d).join("Nami"));
+    db::with_conn(|conn| reconcile_disk_on(conn, scan_root.as_deref()))
         .ok_or_else(|| "Failed to reconcile disk with database".to_string())
 }
 
 fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<NamiMediaRecord> {
     let size_raw: Option<i64> = row.get(6)?;
+    let raw_path: String = row.get(5)?;
     Ok(NamiMediaRecord {
         id: row.get(0)?,
         platform: row.get(1)?,
         post_id: row.get(2)?,
         author: row.get(3)?,
         url: row.get(4)?,
-        file_path: row.get(5)?,
+        // History entries must resolve to the item's true on-disk folder;
+        // repair values corrupted by the old quoted-path bug on read.
+        file_path: clean_stored_path(&raw_path),
         file_size: size_raw.map(|s| s as u64),
         sha256: row.get(7)?,
         downloaded_at: row.get(8)?,
@@ -366,6 +386,64 @@ mod tests {
         assert_eq!(paged.len(), 2);
         assert_eq!(paged[0].id, "instagram_2");
         assert_eq!(paged[1].id, "instagram_1");
+    }
+
+    #[test]
+    fn test_clean_stored_path_repairs_concatenated_paths() {
+        // The exact corruption shape: stage folder + stray quote + the
+        // full absolute path appended to itself.
+        let bad = "C:\\Users\\x\\Downloads\\Nami\\TikTok\\creator\\photos\\\"C:\\Users\\x\\Downloads\\Nami\\TikTok\\creator\\photos\\a.jpg";
+        assert_eq!(
+            clean_stored_path(bad),
+            "C:\\Users\\x\\Downloads\\Nami\\TikTok\\creator\\photos\\a.jpg"
+        );
+        // Unix-style corrupted value.
+        let bad_unix = "/dl/Nami/TikTok/creator/photos\"/dl/Nami/TikTok/creator/photos/a.jpg";
+        assert_eq!(
+            clean_stored_path(bad_unix),
+            "/dl/Nami/TikTok/creator/photos/a.jpg"
+        );
+        // Clean paths pass through untouched.
+        assert_eq!(
+            clean_stored_path("/dl/Nami/TikTok/creator/photos/a.jpg"),
+            "/dl/Nami/TikTok/creator/photos/a.jpg"
+        );
+        assert_eq!(
+            clean_stored_path("C:\\dl\\Nami\\a.jpg"),
+            "C:\\dl\\Nami\\a.jpg"
+        );
+    }
+
+    #[test]
+    fn test_reconcile_scans_only_configured_base() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema_on(&conn).unwrap();
+
+        let root = std::env::temp_dir().join(format!(
+            "nami_scan_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let media_dir = root.join("TikTok").join("creator").join("photos");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        std::fs::write(media_dir.join("pic_123.jpg"), b"x").unwrap();
+
+        // Scanning the configured Nami root indexes the file with the
+        // platform/author taken from the Nami/<Platform>/<user> shape.
+        let res = reconcile_disk_on(&conn, Some(&root)).unwrap();
+        assert_eq!(res.checked, 1);
+        assert!(has_media_on(&conn, "tiktok", "123").unwrap());
+
+        // With no configured root, nothing is scanned (no hardcoded
+        // fallback locations).
+        let conn2 = Connection::open_in_memory().unwrap();
+        init_schema_on(&conn2).unwrap();
+        let res2 = reconcile_disk_on(&conn2, None).unwrap();
+        assert_eq!(res2.checked, 0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -436,7 +514,7 @@ mod tests {
         record_media_on(&conn, &rec_present).unwrap();
         record_media_on(&conn, &rec_missing).unwrap();
 
-        let res = reconcile_disk_on(&conn).unwrap();
+        let res = reconcile_disk_on(&conn, None).unwrap();
         assert_eq!(res.checked, 2);
         assert_eq!(res.removed, 1);
 

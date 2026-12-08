@@ -111,8 +111,56 @@ pub enum QueueStatus {
     Active,
     Paused,
     Seeding,
-    Complete { success: bool },
-    Error { message: String, retryable: bool },
+    Complete {
+        success: bool,
+    },
+    Error {
+        message: String,
+        retryable: bool,
+    },
+    /// Terminal state for a user-initiated cancel. Deliberately NOT an
+    /// `Error`: the auto-retry path only looks at errors, and a killed
+    /// yt-dlp process reporting "Download cancelado" must never overwrite
+    /// this state or resurrect the download. Serializes as
+    /// `{"type":"Cancelled"}` for the frontend.
+    Cancelled,
+}
+
+/// Scope for `DownloadQueue::clear_finished`.
+/// - `Completed`: only `Complete` items.
+/// - `Failed`: only `Error` items.
+/// - `All`: every finished item — `Complete`, `Error` and `Cancelled`
+///   (Cancelled counts as finished ONLY here, never for `Failed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClearScope {
+    Completed,
+    Failed,
+    All,
+}
+
+impl ClearScope {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "completed" | "complete" => Ok(Self::Completed),
+            "failed" | "error" | "errors" => Ok(Self::Failed),
+            "all" | "finished" => Ok(Self::All),
+            other => Err(format!(
+                "Invalid clear scope '{}': expected \"completed\", \"failed\" or \"all\"",
+                other
+            )),
+        }
+    }
+
+    fn matches(&self, status: &QueueStatus) -> bool {
+        match self {
+            Self::Completed => matches!(status, QueueStatus::Complete { .. }),
+            Self::Failed => matches!(status, QueueStatus::Error { .. }),
+            Self::All => matches!(
+                status,
+                QueueStatus::Complete { .. } | QueueStatus::Error { .. } | QueueStatus::Cancelled
+            ),
+        }
+    }
 }
 
 pub fn is_retryable_error_message(message: &str) -> bool {
@@ -173,6 +221,19 @@ pub struct QueueItemInfo {
     /// Último comando yt-dlp desta tentativa (redigido), quando houve um.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandRecord>,
+    // ── Batch (playlist) aggregates ──────────────────────────────────────
+    /// 1-based index of the entry currently downloading in a batch/playlist
+    /// item ("file X of N" = `batch_index` of `batch_count`). Derived from
+    /// the item's overall percent and its entry list; `None` for
+    /// single-file downloads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_index: Option<u32>,
+    /// Total entries in the batch. `None` for single-file downloads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_count: Option<u32>,
+    /// Title of the entry currently downloading in a batch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_current_title: Option<String>,
 }
 
 pub struct QueueItem {
@@ -227,8 +288,45 @@ pub struct QueueItem {
     pub ytdlp_argv_override: Option<Vec<String>>,
 }
 
+/// Batch position for playlist items: (current 1-based index, total
+/// entries, current entry title). A playlist is ONE queue item whose
+/// downloader walks its entries sequentially and reports OVERALL percent
+/// (see `download_playlist` in the YouTube platform), so the current entry
+/// is the one the overall percent falls into. Entry titles come from
+/// `media_info.available_qualities`, whose labels are `"<n>. <title>"` for
+/// playlists. Aggregate speed is the item's `speed_bytes_per_sec` and the
+/// aggregate ETA is its `eta_seconds` — both already emitted.
+fn batch_position(item: &QueueItem) -> (Option<u32>, Option<u32>, Option<String>) {
+    let Some(info) = item.media_info.as_ref() else {
+        return (None, None, None);
+    };
+    if info.media_type != libreget_core::models::media::MediaType::Playlist {
+        return (None, None, None);
+    }
+    let count = info.available_qualities.len() as u32;
+    if count <= 1 {
+        return (None, None, None);
+    }
+    let index = if matches!(item.status, QueueStatus::Complete { .. }) || item.percent >= 100.0 {
+        count
+    } else {
+        ((item.percent.clamp(0.0, 99.999) / 100.0) * count as f64).floor() as u32 + 1
+    };
+    let index = index.clamp(1, count);
+    let title = info.available_qualities.get((index - 1) as usize).map(|q| {
+        let label = q.label.trim();
+        // Strip the "<n>. " prefix the playlist builder puts on labels.
+        match label.split_once(". ") {
+            Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) => rest.to_string(),
+            _ => label.to_string(),
+        }
+    });
+    (Some(index), Some(count), title)
+}
+
 impl QueueItem {
     pub fn to_info(&self) -> QueueItemInfo {
+        let (batch_index, batch_count, batch_current_title) = batch_position(self);
         QueueItemInfo {
             id: self.id,
             url: self.url.clone(),
@@ -266,6 +364,9 @@ impl QueueItem {
             fragment_count: self.fragment_count,
             started_at_ms: self.started_at_ms,
             command: libreget_core::core::ytdlp::get_command(self.id),
+            batch_index,
+            batch_count,
+            batch_current_title,
         }
     }
 
@@ -292,6 +393,12 @@ pub struct DownloadQueue {
     /// o item por `find(|i| i.id == id)`, o segundo item some: baixa o primeiro
     /// duas vezes e o resto do lote nunca sai.
     last_issued_id: u64,
+    /// Ids the user removed (remove command or clear-finished). The queue is
+    /// the ONE source of truth for emitted state: a tombstoned id must never
+    /// reappear, even if the history store still has a row for it and
+    /// `hydrate_from_history` runs again. Session-scoped on purpose — a
+    /// restart may legitimately show history again.
+    tombstones: std::collections::HashSet<u64>,
 }
 
 fn can_finish_active_item(status: &QueueStatus) -> bool {
@@ -306,6 +413,7 @@ impl DownloadQueue {
             stagger_delay_ms: 150,
             default_max_retries: 3,
             last_issued_id: 0,
+            tombstones: std::collections::HashSet::new(),
         }
     }
 
@@ -336,6 +444,28 @@ impl DownloadQueue {
         scheduled_at_ms: Option<u64>,
         stop_at_ms: Option<u64>,
     ) {
+        // Duplicate guard: never hold two entries for the same id, and never
+        // a second live (queued/active/paused/seeding) entry for the same
+        // URL + output dir. Callers like `download_from_url` check
+        // `has_url` first, but other add paths did not, and the user saw
+        // duplicate cards for the same link.
+        if self.items.iter().any(|i| i.id == id) {
+            return;
+        }
+        if self.items.iter().any(|i| {
+            i.url == url
+                && i.output_dir == output_dir
+                && matches!(
+                    i.status,
+                    QueueStatus::Queued
+                        | QueueStatus::Active
+                        | QueueStatus::Paused
+                        | QueueStatus::Seeding
+                )
+        }) {
+            return;
+        }
+        self.tombstones.remove(&id);
         let computed_kind = if let Some(ref mi) = media_info {
             match mi.media_type {
                 libreget_core::models::media::MediaType::Photo
@@ -419,6 +549,9 @@ impl DownloadQueue {
         let placeholder: Arc<dyn PlatformDownloader> =
             Arc::new(crate::platforms::noop::NoopDownloader::new());
         for entry in entries.iter().rev() {
+            if self.tombstones.contains(&entry.id) {
+                continue;
+            }
             if self.items.iter().any(|i| i.id == entry.id) {
                 continue;
             }
@@ -754,13 +887,23 @@ impl DownloadQueue {
         }
     }
 
+    /// Pause works in EVERY phase. When the download process already exists
+    /// it is suspended; when the item is still starting (metadata fetch /
+    /// process spawn — no process registered yet, so the old code failed
+    /// with "Download cannot be paused") the item is still marked `Paused`
+    /// immediately, and the start pipeline checks the status after the info
+    /// fetch and before spawning the download, so it parks instead of
+    /// proceeding. `pause_all` uses this same path (it previously had its
+    /// own, which is why pause-all appeared to work while per-item pause
+    /// errored).
     pub fn pause(&mut self, id: u64) -> bool {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            if item.status == QueueStatus::Active {
-                if item.platform != "magnet"
-                    && !libreget_core::core::ytdlp::pause_download_process(id)
-                {
-                    return false;
+            if matches!(item.status, QueueStatus::Active | QueueStatus::Queued) {
+                if item.status == QueueStatus::Active && item.platform != "magnet" {
+                    // Best effort: false here means "no process yet"
+                    // (starting phase), NOT "cannot pause" — the Paused
+                    // status below is what stops the start pipeline.
+                    let _ = libreget_core::core::ytdlp::pause_download_process(id);
                 }
                 item.status = QueueStatus::Paused;
                 item.speed_bytes_per_sec = 0.0;
@@ -772,50 +915,66 @@ impl DownloadQueue {
     }
 
     pub fn resume(&mut self, id: u64) -> bool {
+        let mut requeue = false;
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
             if item.status == QueueStatus::Paused {
-                if item.platform != "magnet"
-                    && !libreget_core::core::ytdlp::resume_download_process(id)
-                {
-                    return false;
+                if item.platform == "magnet" {
+                    item.status = QueueStatus::Active;
+                    return true;
                 }
-                item.status = QueueStatus::Active;
-                return true;
+                if libreget_core::core::ytdlp::resume_download_process(id) {
+                    item.status = QueueStatus::Active;
+                    return true;
+                }
+                // No live process to resume: the item was paused during the
+                // starting phase (or its process is gone). Re-queue it so
+                // `try_start_next` restarts it cleanly.
+                item.status = QueueStatus::Queued;
+                item.cancel_token = CancellationToken::new();
+                item.speed_bytes_per_sec = 0.0;
+                requeue = true;
             }
         }
-        false
+        requeue
     }
 
     pub fn pause_all(&mut self) -> Vec<(u64, Option<usize>)> {
+        let ids: Vec<u64> = self
+            .items
+            .iter()
+            .filter(|i| matches!(i.status, QueueStatus::Active | QueueStatus::Queued))
+            .map(|i| i.id)
+            .collect();
         let mut paused = Vec::new();
-        for item in self.items.iter_mut() {
-            if item.status == QueueStatus::Active {
-                if item.platform != "magnet"
-                    && !libreget_core::core::ytdlp::pause_download_process(item.id)
-                {
-                    continue;
-                }
-                item.status = QueueStatus::Paused;
-                item.speed_bytes_per_sec = 0.0;
-                item.eta_seconds = None;
-                paused.push((item.id, item.torrent_id));
+        for id in ids {
+            if self.pause(id) {
+                let tid = self
+                    .items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .and_then(|i| i.torrent_id);
+                paused.push((id, tid));
             }
         }
         paused
     }
 
     pub fn resume_all(&mut self) -> Vec<(u64, Option<usize>)> {
+        let ids: Vec<u64> = self
+            .items
+            .iter()
+            .filter(|i| i.status == QueueStatus::Paused)
+            .map(|i| i.id)
+            .collect();
         let mut resumed = Vec::new();
-        for item in self.items.iter_mut() {
-            if item.status == QueueStatus::Paused {
-                let tid = item.torrent_id;
-                if item.platform != "magnet"
-                    && !libreget_core::core::ytdlp::resume_download_process(item.id)
-                {
-                    continue;
-                }
-                item.status = QueueStatus::Active;
-                resumed.push((item.id, tid));
+        for id in ids {
+            if self.resume(id) {
+                let tid = self
+                    .items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .and_then(|i| i.torrent_id);
+                resumed.push((id, tid));
             }
         }
         resumed
@@ -892,22 +1051,19 @@ impl DownloadQueue {
     fn cancel_inner(&mut self, id: u64) -> (bool, Option<usize>) {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
             match &item.status {
-                QueueStatus::Active => {
+                QueueStatus::Active | QueueStatus::Queued => {
                     item.cancel_token.cancel();
-                    item.status = QueueStatus::Error {
-                        message: "Cancelled".to_string(),
-                        retryable: false,
-                    };
+                    item.status = QueueStatus::Cancelled;
                     item.speed_bytes_per_sec = 0.0;
+                    item.eta_seconds = None;
                     return (true, None);
                 }
                 QueueStatus::Seeding => {
                     let tid = item.torrent_id;
-                    item.status = QueueStatus::Error {
-                        message: "Cancelled".to_string(),
-                        retryable: false,
-                    };
+                    item.cancel_token.cancel();
+                    item.status = QueueStatus::Cancelled;
                     item.speed_bytes_per_sec = 0.0;
+                    item.eta_seconds = None;
                     return (true, tid);
                 }
                 QueueStatus::Paused => {
@@ -920,19 +1076,10 @@ impl DownloadQueue {
                     } else {
                         None
                     };
-                    item.status = QueueStatus::Error {
-                        message: "Cancelled".to_string(),
-                        retryable: false,
-                    };
+                    item.status = QueueStatus::Cancelled;
                     item.speed_bytes_per_sec = 0.0;
+                    item.eta_seconds = None;
                     return (true, tid);
-                }
-                QueueStatus::Queued => {
-                    item.status = QueueStatus::Error {
-                        message: "Cancelled".to_string(),
-                        retryable: false,
-                    };
-                    return (true, None);
                 }
                 _ => {}
             }
@@ -940,9 +1087,43 @@ impl DownloadQueue {
         (false, None)
     }
 
+    /// Mark an Active item Cancelled because its cancel token fired (user
+    /// cancel command, scheduled stop time, …). Used by the download
+    /// pipeline when the underlying downloader surfaces the kill as a
+    /// generic error (e.g. yt-dlp's "Download cancelado"): the cancelled
+    /// state wins and the error is dropped, never retried. Returns false
+    /// when the item is not Active (already terminal/paused).
+    pub fn mark_cancelled(&mut self, id: u64) -> bool {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            if item.status == QueueStatus::Active {
+                item.status = QueueStatus::Cancelled;
+                item.speed_bytes_per_sec = 0.0;
+                item.eta_seconds = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// True when the item was cancelled by the user (terminal Cancelled
+    /// status or a fired cancel token while still Active).
+    pub fn is_cancelled(&self, id: u64) -> bool {
+        self.items
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| i.status == QueueStatus::Cancelled || i.cancel_token.is_cancelled())
+            .unwrap_or(false)
+    }
+
+    /// Manual retry only. Auto-retry never touches `Cancelled` items (it
+    /// lives in the download pipeline and only re-queues retryable errors);
+    /// a user explicitly retrying a cancelled download is their choice.
     pub fn retry(&mut self, id: u64) -> bool {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            if matches!(item.status, QueueStatus::Error { .. }) {
+            if matches!(
+                item.status,
+                QueueStatus::Error { .. } | QueueStatus::Cancelled
+            ) {
                 item.status = QueueStatus::Queued;
                 item.cancel_token = CancellationToken::new();
                 item.percent = 0.0;
@@ -970,7 +1151,7 @@ impl DownloadQueue {
             .ok_or_else(|| "Download not found".to_string())?;
         if !matches!(
             item.status,
-            QueueStatus::Error { .. } | QueueStatus::Complete { .. }
+            QueueStatus::Error { .. } | QueueStatus::Complete { .. } | QueueStatus::Cancelled
         ) {
             return Err("Download is still running".to_string());
         }
@@ -997,6 +1178,9 @@ impl DownloadQueue {
     pub fn remove(&mut self, id: u64) -> Option<Option<usize>> {
         let result = self.remove_inner(id);
         if result.is_some() {
+            // Tombstone first: even if a later history hydration runs, this
+            // id can never reappear in emitted state this session.
+            self.tombstones.insert(id);
             crate::core::recovery::remove(id);
             crate::core::queue_history::remove(id);
             libreget_core::core::ytdlp::clear_command(id);
@@ -1027,23 +1211,37 @@ impl DownloadQueue {
         None
     }
 
-    pub fn clear_finished(&mut self) {
+    /// Remove exactly the finished items matching `scope`, tombstone them
+    /// (so history hydration cannot resurrect them), drop their history
+    /// rows, and return how many were removed.
+    pub fn clear_finished(&mut self, scope: ClearScope) -> usize {
         let to_remove: Vec<u64> = self
             .items
             .iter()
-            .filter(|i| matches!(i.status, QueueStatus::Complete { .. }))
+            .filter(|i| scope.matches(&i.status))
             .map(|i| i.id)
             .collect();
         for id in &to_remove {
+            self.tombstones.insert(*id);
             crate::core::recovery::remove(*id);
             crate::core::queue_history::remove(*id);
+            libreget_core::core::ytdlp::clear_command(*id);
         }
-        self.items
-            .retain(|i| !matches!(i.status, QueueStatus::Complete { .. }));
+        self.items.retain(|i| !scope.matches(&i.status));
+        to_remove.len()
     }
 
+    /// The one source of truth for emitted queue state: tombstoned ids are
+    /// never included and ids are unique (first occurrence wins), no matter
+    /// how the internal list got into shape.
     pub fn get_state(&self) -> Vec<QueueItemInfo> {
-        self.items.iter().map(|i| i.to_info()).collect()
+        let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        self.items
+            .iter()
+            .filter(|i| !self.tombstones.contains(&i.id))
+            .filter(|i| seen.insert(i.id))
+            .map(|i| i.to_info())
+            .collect()
     }
 
     pub fn has_url(&self, url: &str) -> bool {
@@ -1525,6 +1723,26 @@ async fn spawn_download_inner(
         q.get_state()
     };
     emit_queue_state_from_state(&app, state);
+
+    // Starting-phase gate: a pause or cancel that landed while the info was
+    // being fetched (no process existed to suspend/kill yet) parks or ends
+    // the item here, before any download process is spawned.
+    let parked_or_cancelled = {
+        let q = queue.lock().await;
+        let gate = q
+            .items
+            .iter()
+            .find(|i| i.id == item_id)
+            .map(|i| i.status.clone());
+        matches!(
+            gate,
+            Some(QueueStatus::Paused) | Some(QueueStatus::Cancelled)
+        )
+    };
+    if parked_or_cancelled {
+        try_start_next(app, queue).await;
+        return;
+    }
 
     let _ = app.emit(
         "queue-item-progress",
@@ -2026,23 +2244,51 @@ async fn spawn_download_inner(
                 raw_err
             );
 
+            // User cancel is terminal: the downloader surfaces the kill as
+            // a generic error ("Download cancelado" from the yt-dlp select,
+            // or a killed-process message). If the cancel token fired or
+            // the item is already Cancelled, that error must NOT flow into
+            // auto-retry or overwrite the state as a failure.
+            let was_cancelled = {
+                let mut q = queue.lock().await;
+                if q.is_cancelled(item_id) {
+                    q.mark_cancelled(item_id);
+                    true
+                } else {
+                    false
+                }
+            };
+            if was_cancelled {
+                let state = {
+                    let q = queue.lock().await;
+                    q.get_state()
+                };
+                emit_queue_state_from_state(&app, state);
+                try_start_next(app, queue).await;
+                return;
+            }
+
             let retry_decision = {
                 let mut q = queue.lock().await;
-                if let Some(item) = q.items.iter_mut().find(|i| i.id == item_id) {
-                    if item.downloaded_bytes > 5 * 1024 * 1024 {
-                        item.retry_count = 0;
+                match q.items.iter_mut().find(|i| i.id == item_id) {
+                    // Paused/cancelled/finished while the error was in
+                    // flight: never auto-retry a non-active item.
+                    Some(item) if item.status != QueueStatus::Active => None,
+                    Some(item) => {
+                        if item.downloaded_bytes > 5 * 1024 * 1024 {
+                            item.retry_count = 0;
+                        }
+                        let retryable = is_retryable_category(category);
+                        let attempt = item.retry_count;
+                        let max = item.max_retries;
+                        if retryable && attempt < max {
+                            item.retry_count = attempt + 1;
+                            Some((attempt + 1, max))
+                        } else {
+                            None
+                        }
                     }
-                    let retryable = is_retryable_category(category);
-                    let attempt = item.retry_count;
-                    let max = item.max_retries;
-                    if retryable && attempt < max {
-                        item.retry_count = attempt + 1;
-                        Some((attempt + 1, max))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
+                    None => None,
                 }
             };
 
@@ -2510,5 +2756,193 @@ mod id_tests {
         let b = q.next_available_id(1_700_000_005_000);
         assert_eq!(a, 1_700_000_000_000);
         assert_eq!(b, 1_700_000_005_000);
+    }
+}
+
+#[cfg(test)]
+mod fork_round2_tests {
+    use super::{ClearScope, DownloadQueue, QueueItem, QueueStatus};
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
+
+    fn item(id: u64, status: QueueStatus) -> QueueItem {
+        QueueItem {
+            id,
+            url: format!("https://example.test/v{}", id),
+            platform: "youtube".to_string(),
+            title: format!("Video {}", id),
+            status,
+            cancel_token: CancellationToken::new(),
+            output_dir: "/tmp".to_string(),
+            download_mode: None,
+            quality: None,
+            format_id: None,
+            referer: None,
+            extra_headers: None,
+            page_url: None,
+            user_agent: None,
+            percent: 0.0,
+            speed_bytes_per_sec: 0.0,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            file_path: None,
+            file_size_bytes: None,
+            file_count: None,
+            media_info: None,
+            downloader: Arc::new(crate::platforms::noop::NoopDownloader::new()),
+            ytdlp_path: None,
+            from_hotkey: false,
+            torrent_id: None,
+            kind: None,
+            external: true,
+            thumbnail_url_override: None,
+            retry_count: 0,
+            max_retries: 3,
+            resume_state: None,
+            concurrent_segments: None,
+            segment_size_bytes: None,
+            eta_seconds: None,
+            cookie_slug: None,
+            custom_ytdlp_args: None,
+            torrent_files: None,
+            scheduled_at_ms: None,
+            stop_at_ms: None,
+            phase: None,
+            current_stream: None,
+            streams_done: Vec::new(),
+            planned_formats: None,
+            fragment_index: None,
+            fragment_count: None,
+            started_at_ms: None,
+            ytdlp_argv_override: None,
+        }
+    }
+
+    fn queue_with(statuses: Vec<QueueStatus>) -> DownloadQueue {
+        let mut q = DownloadQueue::new(3);
+        for (i, s) in statuses.into_iter().enumerate() {
+            q.items.push(item(9_100_000 + i as u64, s));
+        }
+        q
+    }
+
+    #[test]
+    fn user_cancel_is_terminal_cancelled_not_error() {
+        let mut q = queue_with(vec![QueueStatus::Active]);
+        let id = q.items[0].id;
+        let (cancelled, _) = q.cancel(id);
+        assert!(cancelled);
+        assert_eq!(q.items[0].status, QueueStatus::Cancelled);
+        // Not an Error, so the error auto-retry path has nothing to pick
+        // up, and it is not queued/active either.
+        assert!(q.next_queued_ids().is_empty());
+        assert_eq!(q.active_count(), 0);
+    }
+
+    #[test]
+    fn cancelled_item_cannot_be_completed_by_killed_process_error() {
+        // The downloader returns Err("Download cancelado") after the kill;
+        // the pipeline calls mark_complete, which must not overwrite the
+        // Cancelled state (mark_complete only finishes Active items).
+        let mut q = queue_with(vec![QueueStatus::Active]);
+        let id = q.items[0].id;
+        q.cancel(id);
+        q.mark_complete(
+            id,
+            false,
+            Some("[libreget] download failed: Download cancelado".to_string()),
+            None,
+            None,
+        );
+        assert_eq!(q.items[0].status, QueueStatus::Cancelled);
+        // mark_cancelled on an already-cancelled item is a no-op success
+        // path for the pipeline guard: is_cancelled reports it.
+        assert!(q.is_cancelled(id));
+    }
+
+    #[test]
+    fn removed_item_is_tombstoned_and_never_reemitted() {
+        let mut q = queue_with(vec![QueueStatus::Complete { success: true }]);
+        let id = q.items[0].id;
+        assert!(q.remove(id).is_some());
+        assert!(q.get_state().iter().all(|i| i.id != id));
+        // Even if the item somehow lands back in the internal list (e.g. a
+        // stale history row), the tombstone keeps it out of emitted state.
+        q.items
+            .push(item(id, QueueStatus::Complete { success: true }));
+        assert!(q.get_state().iter().all(|i| i.id != id));
+    }
+
+    #[test]
+    fn get_state_never_emits_duplicate_ids() {
+        let mut q = queue_with(vec![QueueStatus::Queued]);
+        let dup = item(q.items[0].id, QueueStatus::Queued);
+        q.items.push(dup);
+        let state = q.get_state();
+        assert_eq!(state.len(), 1);
+    }
+
+    #[test]
+    fn clear_finished_scopes_remove_only_matching_and_count() {
+        let mut q = queue_with(vec![
+            QueueStatus::Complete { success: true },
+            QueueStatus::Error {
+                message: "boom".to_string(),
+                retryable: true,
+            },
+            QueueStatus::Cancelled,
+            QueueStatus::Active,
+        ]);
+        // completed: only Complete
+        assert_eq!(q.clear_finished(ClearScope::Completed), 1);
+        assert_eq!(q.items.len(), 3);
+        // failed: only Error (Cancelled is NOT failed)
+        assert_eq!(q.clear_finished(ClearScope::Failed), 1);
+        assert_eq!(q.items.len(), 2);
+        assert!(q.items.iter().any(|i| i.status == QueueStatus::Cancelled));
+        // all: Cancelled counts as finished here; Active survives.
+        assert_eq!(q.clear_finished(ClearScope::All), 1);
+        assert_eq!(q.items.len(), 1);
+        assert_eq!(q.items[0].status, QueueStatus::Active);
+        assert!(q
+            .get_state()
+            .iter()
+            .all(|i| i.status == QueueStatus::Active));
+    }
+
+    #[test]
+    fn clear_scope_parse_rejects_garbage() {
+        assert_eq!(
+            ClearScope::parse("completed").unwrap(),
+            ClearScope::Completed
+        );
+        assert_eq!(ClearScope::parse("failed").unwrap(), ClearScope::Failed);
+        assert_eq!(ClearScope::parse("all").unwrap(), ClearScope::All);
+        assert!(ClearScope::parse("everything-else").is_err());
+    }
+
+    #[test]
+    fn pause_during_starting_phase_parks_item_as_paused() {
+        // Active but no yt-dlp process registered (metadata fetch / spawn
+        // phase): pause_download_process has nothing to suspend, yet the
+        // pause must still be recorded immediately as Paused.
+        let mut q = queue_with(vec![QueueStatus::Active]);
+        let id = q.items[0].id;
+        assert!(q.pause(id), "pause in starting phase must succeed");
+        assert_eq!(q.items[0].status, QueueStatus::Paused);
+        // Paused items are never picked up by the starter.
+        assert!(q.next_queued_ids().is_empty());
+        // Resume with no live process re-queues it for a clean restart.
+        assert!(q.resume(id));
+        assert_eq!(q.items[0].status, QueueStatus::Queued);
+        assert_eq!(q.next_queued_ids(), vec![id]);
+    }
+
+    #[test]
+    fn pause_all_uses_same_starting_phase_behaviour() {
+        let mut q = queue_with(vec![QueueStatus::Active, QueueStatus::Active]);
+        let paused = q.pause_all();
+        assert_eq!(paused.len(), 2);
+        assert!(q.items.iter().all(|i| i.status == QueueStatus::Paused));
     }
 }

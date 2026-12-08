@@ -128,6 +128,27 @@ test("declares scripting permission so deep search can register content scripts"
   assert.ok(manifest.permissions.includes("scripting"));
 });
 
+test("declares notifications permission for the download-started notification", async () => {
+  const manifest = await readManifest();
+
+  assert.ok(manifest.permissions.includes("notifications"));
+});
+
+test("declares facebook host permission so the floating button can run there", async () => {
+  const manifest = await readManifest();
+
+  assert.ok(manifest.host_permissions.includes("*://*.facebook.com/*"));
+});
+
+test("the firefox manifest carries the floating-button and notification permissions", async () => {
+  const firefox = JSON.parse(
+    await readFile(new URL("../../firefox/manifest.json", import.meta.url), "utf8")
+  );
+
+  assert.ok(firefox.permissions.includes("notifications"));
+  assert.ok(firefox.host_permissions.includes("*://*.facebook.com/*"));
+});
+
 test("the firefox manifest keeps the permissions deep search depends on", async () => {
   const firefox = JSON.parse(
     await readFile(new URL("../../firefox/manifest.json", import.meta.url), "utf8")

@@ -3128,7 +3128,8 @@
       "paused": "Pausada",
       "complete": "Completa",
       "error": "Error",
-      "seeding": "Compartiendo"
+      "seeding": "Compartiendo",
+      "cancelled": "Cancelled"
     },
     "section_queued": "En cola",
     "section_finished": "Terminadas",
@@ -3261,7 +3262,24 @@
     "leftovers_title": "¿Eliminar lo que dejó esta descarga?",
     "leftovers_body": "Esta descarga dejó {{count}} archivo(s) parcial(es), {{size}} en total. Los archivos terminados no se tocan.",
     "leftovers_keep": "Quitar y conservar los archivos",
-    "leftovers_delete": "Quitar y eliminar los archivos"
+    "leftovers_delete": "Quitar y eliminar los archivos",
+    "clear_confirm_completed": "Clear {{count}} completed downloads?",
+    "clear_confirm_failed": "Clear {{count}} failed downloads?",
+    "clear_confirm_all": "Clear {{count}} finished downloads?",
+    "sort_label": "Sort downloads",
+    "sort": {
+      "newest": "Newest first",
+      "oldest": "Oldest first",
+      "name": "Name",
+      "size": "Size",
+      "platform": "Platform"
+    },
+    "open_file": "Open file",
+    "batch": {
+      "progress": "File {{current}} of {{total}}",
+      "summary": "{{downloaded}} of {{total}} downloaded",
+      "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
+    }
   },
   "toast": {
     "download_preparing": "Preparando descarga...",
@@ -4400,7 +4418,13 @@
     "video_or_list_mix": "Este vídeo forma parte de un mix automático. ¿Qué quieres descargar?",
     "video_or_list_video": "Solo este vídeo",
     "video_or_list_list": "La lista completa",
-    "video_or_list_mix_list": "El mix"
+    "video_or_list_mix_list": "El mix",
+    "estimate_total": "Estimated total: {{size}}",
+    "estimate_progress": "Estimating… {{done}} of {{total}}",
+    "batch_selected": "Download selected ({{count}})",
+    "batch_select_all": "Select all",
+    "batch_select_none": "Select none",
+    "playlist_size_estimate": "Estimated total: {{size}}"
   },
   "about": {
     "tab": {
@@ -5025,6 +5049,12 @@
         "unbookmark": "Quitar de favoritos",
         "selected": "{{n}} seleccionados",
         "select_all_visible": "Seleccionar todo",
+        "sort_label": "Ordenar",
+        "sort_newest": "Más recientes",
+        "sort_oldest": "Más antiguos",
+        "sort_name": "Nombre",
+        "sort_size": "Tamaño",
+        "select_mode": "Seleccionar",
         "bulk_download": "Descargar",
         "bulk_bookmark": "Favorito",
         "clear_selection": "Limpiar selección",
@@ -5439,6 +5469,34 @@
     "browser_cookies_disabled": "Desactivado",
     "test_extract_cookies": "Probar puente",
     "testing_cookies": "Probando...",
-    "cookies_bridge_hint": "El puente sin extensiones lee automáticamente las cookies de sesión del navegador."
+    "cookies_bridge_hint": "El puente sin extensiones lee automáticamente las cookies de sesión del navegador.",
+    "partial_title": "Esta descarga terminó solo parcialmente",
+    "partial_stage_files": "{{count}} archivos descargados",
+    "partial_stage_skipped": "{{count}} ya guardados, omitidos",
+    "partial_folder": "Los archivos están en: {{folder}}",
+    "partial_wait_advised": "Se recomienda esperar antes de reanudar: el sitio ralentizó la aplicación. Una pausa de aproximadamente un minuto suele ayudar.",
+    "resume_continue": "Reanudar / continuar",
+    "resume_hint": "Al reanudar se continúa donde se detuvo: los archivos ya guardados no se descargan de nuevo.",
+    "live_stage_of": "Etapa {{index}} de {{total}} · {{stage}}",
+    "live_stage": "Descargando {{stage}}...",
+    "live_files_so_far": "{{count}} archivos hasta ahora",
+    "batch_partial": "{{partial}} de {{total}} perfiles terminaron parcialmente: se recomienda reanudar",
+    "batch_progress": "Sincronizando {{index}} de {{total}} · {{name}} · {{count}} archivos hasta ahora en este lote",
+    "history_sort_label": "Ordenar historial",
+    "sort_newest": "Más recientes primero",
+    "sort_oldest": "Más antiguos primero",
+    "sort_name": "Nombre",
+    "sort_size": "Tamaño",
+    "sort_platform": "Plataforma",
+    "output_dir_hint": "Las carpetas de Nami se crean dentro de esta carpeta.",
+    "migration_found_title": "Carpetas de Nami encontradas en la ubicación anterior",
+    "migration_found_body": "Se encontraron {{profiles}} perfiles y {{archives}} archivos de descarga ({{entries}} entradas guardadas). Moverlos mantiene las descargas reanudables; dejarlos los mantiene donde están, aún accesibles desde el Historial. Nunca se elimina nada.",
+    "migration_move": "Moverlos y luego guardar",
+    "migration_leave": "Dejarlos, solo guardar",
+    "migration_cleanup_title": "Carpeta Nami duplicada antigua encontrada",
+    "migration_cleanup_body": "Se encontró una estructura duplicada antigua Nami\\Nami en esta carpeta: {{profiles}} perfiles, {{archives}} archivos de descarga ({{entries}} entradas guardadas). Limpiarla la fusiona en la única carpeta Nami. Nunca se elimina nada.",
+    "migration_cleanup_apply": "Limpiar ahora",
+    "migration_dismiss": "Ahora no",
+    "migration_done": "Se movieron {{moved}} archivos. {{conflicts}} conflictos se conservaron como copias: no se eliminó nada."
   }
 }

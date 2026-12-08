@@ -106,6 +106,44 @@
           <p id="status" class="status" role="status" aria-live="polite"></p>
         </form>
 
+        <!-- Floating download button -->
+        <section id="floating-button-settings" class="floating-settings">
+          <h2 class="floating-title">Floating download button</h2>
+          <p class="body">
+            A small Download button pinned to the corner of the main video on
+            supported sites (YouTube, TikTok, Instagram, Facebook, X and the
+            other sites LibreGet detects). One click sends the page to
+            LibreGet, exactly like the right-click menu.
+          </p>
+
+          <label class="field checkbox-field">
+            <span class="label checkbox-label">
+              <input id="floating-button-enabled" type="checkbox" checked />
+              Show the floating button on videos
+            </span>
+          </label>
+
+          <label class="field">
+            <span class="label">Button position on the video</span>
+            <select id="floating-button-position">
+              <option value="top-right">Top right</option>
+              <option value="top-left">Top left</option>
+              <option value="bottom-right">Bottom right</option>
+              <option value="bottom-left">Bottom left</option>
+            </select>
+          </label>
+
+          <div class="field">
+            <span class="label">Never show on these sites</span>
+            <ul id="floating-button-sites" class="floating-sites"></ul>
+            <p class="hint" id="floating-button-sites-empty">
+              No sites blocked. Use the button's ▾ menu → “Never on …” to add one.
+            </p>
+          </div>
+
+          <p id="floating-button-status" class="status" role="status" aria-live="polite"></p>
+        </section>
+
         <!-- Capture rules -->
         <details id="capture-rules" class="install-help">
           <summary>Advanced: capture rules</summary>

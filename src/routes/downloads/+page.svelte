@@ -14,13 +14,24 @@
     getFinishedCount,
     getSpeedHistory,
     removeDownload,
-    markGenericComplete,
+    clearFinished as clearFinishedLocal,
+    markGenericPaused,
+    markGenericCancelled,
     type CourseDownloadItem,
     type GenericDownloadItem,
     type QueueKind,
     type StreamInfo,
   } from "$lib/stores/download-store.svelte";
   import { getDownloadStats } from "$lib/stores/download-stats.svelte";
+  import {
+    clearScopeForFilter,
+    countForClearScope,
+    loadDownloadSort,
+    saveDownloadSort,
+    sortDownloads,
+    type DownloadSortMode,
+  } from "$lib/download-sort";
+  import BatchSummary from "$components/downloads/BatchSummary.svelte";
   import PlatformIcon from "$components/icons/PlatformIcon.svelte";
   import QueueKindBadge from "$components/common/QueueKindBadge.svelte";
   import Mascot from "$components/mascot/Mascot.svelte";
@@ -152,6 +163,15 @@
     [...downloads.values()].filter((d): d is GenericDownloadItem => d.kind === "generic")
   );
 
+  // One sort control for every section/tab (ITEM 6), persisted like the
+  // Telegram media sort (localStorage key).
+  let downloadSort = $state<DownloadSortMode>(loadDownloadSort());
+
+  function setDownloadSort(mode: DownloadSortMode) {
+    downloadSort = mode;
+    saveDownloadSort(mode);
+  }
+
   let grouped = $derived.by(() => {
     const active: GenericDownloadItem[] = [];
     const paused: GenericDownloadItem[] = [];
@@ -166,18 +186,20 @@
       else {
         finished.push(d);
         if (d.status === "error") errored.push(d);
-        else if (d.status === "complete") completed.push(d);
+        // Cancelled belongs to the finished/Completed section (with its
+        // "Cancelled" badge), never to Failed (ITEM 13iii).
+        else if (d.status === "complete" || d.status === "cancelled") completed.push(d);
       }
     }
 
-    const byRecency = (a: GenericDownloadItem, b: GenericDownloadItem) =>
-      (b.lastUpdateAt || b.startedAt || b.id) - (a.lastUpdateAt || a.startedAt || a.id);
-
-    finished.sort(byRecency);
-    completed.sort(byRecency);
-    errored.sort(byRecency);
-
-    return { active, paused, queued, finished, errored, completed };
+    return {
+      active: sortDownloads(active, downloadSort),
+      paused: sortDownloads(paused, downloadSort),
+      queued: sortDownloads(queued, downloadSort),
+      finished: sortDownloads(finished, downloadSort),
+      errored: sortDownloads(errored, downloadSort),
+      completed: sortDownloads(completed, downloadSort),
+    };
   });
 
   type StatusFilter = "all" | "active" | "queued" | "completed" | "failed";
@@ -204,14 +226,9 @@
     return grouped.finished;
   });
 
-  const FINISHED_PAGE_SIZE = 20;
-  let finishedVisibleCount = $state(FINISHED_PAGE_SIZE);
-
-  let visibleFinished = $derived(
-    finishedFiltered.length <= finishedVisibleCount
-      ? finishedFiltered
-      : finishedFiltered.slice(0, finishedVisibleCount)
-  );
+  // ITEM 6: the old 20-item paging hid just-finished downloads behind a
+  // "show more" button; the finished list renders in full, sorted.
+  let visibleFinished = $derived(finishedFiltered);
 
   let hasDownloads = $derived(courseList.length > 0 || genericList.length > 0);
   let finishedCount = $derived(getFinishedCount());
@@ -227,7 +244,10 @@
   }
 
   async function cancelGenericDownload(id: number) {
-    markGenericComplete(id, false, "Download cancelled");
+    // Optimistic ack (ITEM 13ii): the item shows Cancelled in the same tick;
+    // the store treats Cancelled as terminal, so the killed process's late
+    // error can never flip it to Error afterwards.
+    markGenericCancelled(id);
     try {
       await invoke("cancel_generic_download", { downloadId: id });
     } catch {
@@ -241,6 +261,9 @@
   }
 
   async function pauseDownload(id: number) {
+    // Optimistic ack (ITEM 13ii): show Paused in the same tick. The backend
+    // now accepts pause in every phase, starting/connecting included.
+    markGenericPaused(id);
     try {
       await invoke("pause_download", { downloadId: id });
     } catch (e: any) {
@@ -326,18 +349,30 @@
   }
 
   async function clearFinished() {
-    if (!confirm($t("downloads.clear_confirm"))) return;
+    // Section-wise clear (ITEM 13i): the scope follows the ACTIVE filter and
+    // the confirm dialog names the scope and the exact count from the
+    // current store list.
+    const scope = clearScopeForFilter(statusFilter);
+    const count = countForClearScope([...getDownloads().values()], scope);
+    if (count === 0) return;
+    const confirmKey =
+      scope === "failed"
+        ? "downloads.clear_confirm_failed"
+        : scope === "completed"
+          ? "downloads.clear_confirm_completed"
+          : "downloads.clear_confirm_all";
+    if (!confirm($t(confirmKey, { count }))) return;
     try {
-      await invoke("clear_finished_downloads");
+      await invoke("clear_finished_downloads", { scope });
     } catch (e: any) {
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
+      return;
     }
-    for (const [id, item] of getDownloads()) {
-      if (item.status === "complete" || item.status === "error") {
-        removeDownload(id);
-      }
-    }
+    // The backend emits fresh queue state after clearing (the re-sync);
+    // mirror the SAME scope locally for items the queue does not track
+    // (courses) — never remove anything outside the scope.
+    clearFinishedLocal(scope);
   }
 
   async function pauseAll() {
@@ -361,6 +396,18 @@
   async function revealFile(path: string) {
     try {
       await invoke("reveal_file", { path });
+    } catch (e: any) {
+      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+      showToast("error", msg);
+    }
+  }
+
+  // Play/Open (ITEM 14): opens the file itself with the OS default app,
+  // reusing the existing `open_path_default` backend command (the same one
+  // Settings and the Nami history store use), beside the folder reveal.
+  async function openFile(path: string) {
+    try {
+      await invoke("open_path_default", { path });
     } catch (e: any) {
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
@@ -426,6 +473,22 @@
   });
   let historyEntries = $state<HistoryEntry[]>([]);
   let historyLoading = $state(false);
+
+  // The same sort control applies to the History tab (ITEM 6): history
+  // entries adapt to the shared comparator (completed_at → recency).
+  let sortedHistory = $derived(
+    sortDownloads(
+      historyEntries.map((e) => ({
+        ...e,
+        name: e.title || e.url,
+        totalBytes: e.file_size_bytes ?? e.total_bytes,
+        downloadedBytes: e.file_size_bytes ?? 0,
+        completedAt: e.completed_at * 1000,
+        lastUpdateAt: e.completed_at * 1000,
+      })),
+      downloadSort,
+    ),
+  );
 
   async function openFileFolder(filePath: string) {
     try {
@@ -609,7 +672,7 @@
             class:active={statusFilter === pill.value}
             role="tab"
             aria-selected={statusFilter === pill.value}
-            onclick={() => { statusFilter = pill.value as StatusFilter; finishedVisibleCount = FINISHED_PAGE_SIZE; }}
+            onclick={() => { statusFilter = pill.value as StatusFilter; }}
           >
             <span>{$t(pill.labelKey)}</span>
             <span class="filter-count">{pill.count}</span>
@@ -617,6 +680,20 @@
         {/each}
       </div>
       <div class="bulk-actions">
+        <label class="speed-limit-field">
+          <span class="speed-limit-label">{$t('downloads.sort_label')}</span>
+          <select
+            class="speed-limit-selector"
+            value={downloadSort}
+            onchange={(e) => setDownloadSort(e.currentTarget.value as DownloadSortMode)}
+          >
+            <option value="newest">{$t('downloads.sort.newest')}</option>
+            <option value="oldest">{$t('downloads.sort.oldest')}</option>
+            <option value="name">{$t('downloads.sort.name')}</option>
+            <option value="size">{$t('downloads.sort.size')}</option>
+            <option value="platform">{$t('downloads.sort.platform')}</option>
+          </select>
+        </label>
         {#if dlStats.totalDownloads > 0}
           <span class="downloads-stats">{$t('downloads.stats_line', { count: String(dlStats.totalDownloads), size: formatBytes(dlStats.totalBytes) })}</span>
         {/if}
@@ -687,14 +764,6 @@
         {#each visibleFinished as item (item.id)}
           {@render genericItem(item)}
         {/each}
-        {#if finishedFiltered.length > finishedVisibleCount}
-          <button
-            class="button show-more-btn"
-            onclick={() => { finishedVisibleCount += FINISHED_PAGE_SIZE; }}
-          >
-            {$t('downloads.show_more', { count: finishedFiltered.length - finishedVisibleCount })}
-          </button>
-        {/if}
       {/if}
     </div>
     {:else if viewMode === "history"}
@@ -704,6 +773,20 @@
           <div class="history-hero-text">
             <h2 class="history-hero-title">{$t('downloads.view_history')}</h2>
           </div>
+          <label class="speed-limit-field">
+            <span class="speed-limit-label">{$t('downloads.sort_label')}</span>
+            <select
+              class="speed-limit-selector"
+              value={downloadSort}
+              onchange={(e) => setDownloadSort(e.currentTarget.value as DownloadSortMode)}
+            >
+              <option value="newest">{$t('downloads.sort.newest')}</option>
+              <option value="oldest">{$t('downloads.sort.oldest')}</option>
+              <option value="name">{$t('downloads.sort.name')}</option>
+              <option value="size">{$t('downloads.sort.size')}</option>
+              <option value="platform">{$t('downloads.sort.platform')}</option>
+            </select>
+          </label>
         </div>
         {#if historyLoading}
           <p class="history-empty">{$t('downloads.history_loading')}</p>
@@ -714,7 +797,7 @@
           </div>
         {:else}
           <ul class="history-list">
-            {#each historyEntries as entry (entry.id)}
+            {#each sortedHistory as entry (entry.id)}
               <li class="history-item" data-success={entry.success}>
                 <div class="history-item-head">
                   {#if entry.thumbnail_url}
@@ -744,6 +827,16 @@
                 <div class="history-item-actions">
 
                   {#if entry.success && entry.file_path}
+                    <button
+                      class="action-icon-btn"
+                      onclick={() => openFile(entry.file_path!)}
+                      aria-label={$t('downloads.open_file')}
+                      title={$t('downloads.open_file')}
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="6 3 20 12 6 21 6 3" />
+                      </svg>
+                    </button>
                     <button
                       class="action-icon-btn"
                       onclick={() => revealFile(entry.file_path!)}
@@ -944,8 +1037,36 @@
                   </svg>
                 {/if}
               </button>
+            {:else if item.status === "cancelled"}
+              <button
+                class="action-icon-btn"
+                class:confirm-remove={pendingRemove === item.id}
+                onclick={() => removeItem(item.id)}
+                aria-label={pendingRemove === item.id ? $t('downloads.confirm_remove') : $t('common.close')}
+                title={pendingRemove === item.id ? $t('downloads.confirm_remove') : undefined}
+              >
+                {#if pendingRemove === item.id}
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M5 12l5 5L20 7" />
+                  </svg>
+                {:else}
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18 6L6 18M6 6l12 12" />
+                  </svg>
+                {/if}
+              </button>
             {:else if item.status === "complete" && item.filePath}
 
+              <button
+                class="action-icon-btn"
+                onclick={() => openFile(item.filePath!)}
+                aria-label={$t('downloads.open_file')}
+                title={$t('downloads.open_file')}
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="6 3 20 12 6 21 6 3" />
+                </svg>
+              </button>
               <button
                 class="action-icon-btn"
                 onclick={() => revealFile(item.filePath!)}
@@ -990,6 +1111,16 @@
               </button>
             {:else if item.status === "complete"}
               {#if item.filePath}
+                <button
+                  class="action-icon-btn"
+                  onclick={() => openFile(item.filePath!)}
+                  aria-label={$t('downloads.open_file')}
+                  title={$t('downloads.open_file')}
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="6 3 20 12 6 21 6 3" />
+                  </svg>
+                </button>
                 <button
                   class="action-icon-btn"
                   onclick={() => openFileFolder(item.filePath!)}
@@ -1090,6 +1221,10 @@
           {/if}
         </div>
 
+        {#if item.status === "complete" && (item.batchCount ?? 0) > 1}
+          <BatchSummary id={item.id} fileCount={item.fileCount} batchCount={item.batchCount} />
+        {/if}
+
         {#if item.status === "downloading"}
           <DownloadPhases
             phase={item.phase}
@@ -1101,6 +1236,23 @@
             command={item.command}
             downloadMode={item.downloadMode}
           />
+          {#if (item.batchCount ?? 0) > 1}
+            <div class="item-stats">
+              <span>{$t('downloads.batch.progress', { current: item.batchIndex ?? 1, total: item.batchCount })}</span>
+              {#if item.batchCurrentTitle}
+                <span class="stats-sep">&middot;</span>
+                <span title={item.batchCurrentTitle}>{item.batchCurrentTitle}</span>
+              {/if}
+              {#if item.speed > 0}
+                <span class="stats-sep">&middot;</span>
+                <span class="stat-speed">{formatSpeed(item.speed)}</span>
+                {#if formatEta(item.etaSeconds)}
+                  <span class="stats-sep">&middot;</span>
+                  <span class="eta-pill">ETA {formatEta(item.etaSeconds)}</span>
+                {/if}
+              {/if}
+            </div>
+          {/if}
           {#if isTransferPhase(item.phase)}
             <div class="item-stats">
               {#if (item.fileCount ?? 0) > 0}
@@ -1168,7 +1320,7 @@
         {/if}
 
         {#if item.status !== "queued"}
-          <DownloadLog id={item.id} status={item.status} />
+          <DownloadLog id={item.id} status={item.status} suppressRawStatus={(item.batchCount ?? 0) > 1} />
           <DownloadCommand id={item.id} command={item.command} status={item.status} />
         {/if}
       </div>

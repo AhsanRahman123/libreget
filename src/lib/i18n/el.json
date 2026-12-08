@@ -3128,7 +3128,8 @@
       "paused": "Σε παύση",
       "complete": "Ολοκληρωμένη",
       "error": "Σφάλμα",
-      "seeding": "Διαμοιρασμός"
+      "seeding": "Διαμοιρασμός",
+      "cancelled": "Cancelled"
     },
     "section_queued": "Στην ουρά",
     "section_finished": "Ολοκληρωμένη",
@@ -3261,7 +3262,24 @@
     "leftovers_title": "Διαγραφή όσων άφησε πίσω αυτή η λήψη;",
     "leftovers_body": "Αυτή η λήψη άφησε {{count}} μερικό(ά) αρχείο(α), {{size}} συνολικά. Τα ολοκληρωμένα αρχεία δεν αγγίζονται.",
     "leftovers_keep": "Αφαίρεση και διατήρηση των αρχείων",
-    "leftovers_delete": "Αφαίρεση και διαγραφή των αρχείων"
+    "leftovers_delete": "Αφαίρεση και διαγραφή των αρχείων",
+    "clear_confirm_completed": "Clear {{count}} completed downloads?",
+    "clear_confirm_failed": "Clear {{count}} failed downloads?",
+    "clear_confirm_all": "Clear {{count}} finished downloads?",
+    "sort_label": "Sort downloads",
+    "sort": {
+      "newest": "Newest first",
+      "oldest": "Oldest first",
+      "name": "Name",
+      "size": "Size",
+      "platform": "Platform"
+    },
+    "open_file": "Open file",
+    "batch": {
+      "progress": "File {{current}} of {{total}}",
+      "summary": "{{downloaded}} of {{total}} downloaded",
+      "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
+    }
   },
   "toast": {
     "download_preparing": "Προετοιμασία λήψης...",
@@ -4400,7 +4418,13 @@
     "video_or_list_mix": "Αυτό το βίντεο ανήκει σε αυτόματο μείγμα. Τι θέλετε να κατεβάσετε;",
     "video_or_list_video": "Μόνο αυτό το βίντεο",
     "video_or_list_list": "Ολόκληρη τη λίστα",
-    "video_or_list_mix_list": "Το μείγμα"
+    "video_or_list_mix_list": "Το μείγμα",
+    "estimate_total": "Estimated total: {{size}}",
+    "estimate_progress": "Estimating… {{done}} of {{total}}",
+    "batch_selected": "Download selected ({{count}})",
+    "batch_select_all": "Select all",
+    "batch_select_none": "Select none",
+    "playlist_size_estimate": "Estimated total: {{size}}"
   },
   "about": {
     "tab": {
@@ -5025,6 +5049,12 @@
         "unbookmark": "Αφαίρεση από τα αγαπημένα",
         "selected": "{{n}} επιλεγμένα",
         "select_all_visible": "Επιλογή όλων",
+        "sort_label": "Ταξινόμηση",
+        "sort_newest": "Νεότερα πρώτα",
+        "sort_oldest": "Παλαιότερα πρώτα",
+        "sort_name": "Όνομα",
+        "sort_size": "Μέγεθος",
+        "select_mode": "Επιλογή",
         "bulk_download": "Λήψη",
         "bulk_bookmark": "Αγαπημένο",
         "clear_selection": "Εκκαθάριση επιλογής",
@@ -5439,6 +5469,34 @@
     "browser_cookies_disabled": "Απενεργοποιημένο",
     "test_extract_cookies": "Δοκιμή Γέφυρας",
     "testing_cookies": "Δοκιμή...",
-    "cookies_bridge_hint": "Αυτόματη ανάγνωση cookies σύνδεσης από το πρόγραμμα περιήγησης χωρίς επεκτάσεις."
+    "cookies_bridge_hint": "Αυτόματη ανάγνωση cookies σύνδεσης από το πρόγραμμα περιήγησης χωρίς επεκτάσεις.",
+    "partial_title": "Αυτή η λήψη ολοκληρώθηκε μόνο εν μέρει",
+    "partial_stage_files": "Λήφθηκαν {{count}} αρχεία",
+    "partial_stage_skipped": "{{count}} ήδη αποθηκευμένα, παραλείφθηκαν",
+    "partial_folder": "Τα αρχεία βρίσκονται στο: {{folder}}",
+    "partial_wait_advised": "Συνιστάται να περιμένετε πριν συνεχίσετε — ο ιστότοπος επιβράδυνε την εφαρμογή. Μια παύση περίπου ενός λεπτού συνήθως βοηθά.",
+    "resume_continue": "Συνέχιση / συνέχεια",
+    "resume_hint": "Η συνέχιση συνεχίζει από εκεί που σταμάτησε — τα ήδη αποθηκευμένα αρχεία δεν λαμβάνονται ξανά.",
+    "live_stage_of": "Στάδιο {{index}} από {{total}} · {{stage}}",
+    "live_stage": "Λήψη {{stage}}...",
+    "live_files_so_far": "{{count}} αρχεία μέχρι στιγμής",
+    "batch_partial": "{{partial}} από {{total}} προφίλ ολοκληρώθηκαν εν μέρει — συνιστάται συνέχιση",
+    "batch_progress": "Συγχρονισμός {{index}} από {{total}} · {{name}} · {{count}} αρχεία μέχρι στιγμής σε αυτήν την παρτίδα",
+    "history_sort_label": "Ταξινόμηση ιστορικού",
+    "sort_newest": "Νεότερα πρώτα",
+    "sort_oldest": "Παλαιότερα πρώτα",
+    "sort_name": "Όνομα",
+    "sort_size": "Μέγεθος",
+    "sort_platform": "Πλατφόρμα",
+    "output_dir_hint": "Οι φάκελοι Nami δημιουργούνται μέσα σε αυτόν τον φάκελο.",
+    "migration_found_title": "Βρέθηκαν φάκελοι Nami στην παλιά θέση",
+    "migration_found_body": "Βρέθηκαν {{profiles}} προφίλ, {{archives}} αρχεία λήψεων ({{entries}} αποθηκευμένες καταχωρίσεις). Η μετακίνησή τους διατηρεί τις λήψεις συνεχίσιμες· αν τα αφήσετε, μένουν εκεί που είναι, ανοιγόμενα ακόμη από το Ιστορικό. Τίποτα δεν διαγράφεται ποτέ.",
+    "migration_move": "Μετακίνησή τους και μετά αποθήκευση",
+    "migration_leave": "Άφησέ τους, μόνο αποθήκευση",
+    "migration_cleanup_title": "Βρέθηκε παλιός διπλός φάκελος Nami",
+    "migration_cleanup_body": "Βρέθηκε μια παλιά διπλή διάταξη Nami\\Nami κάτω από αυτόν τον φάκελο: {{profiles}} προφίλ, {{archives}} αρχεία λήψεων ({{entries}} αποθηκευμένες καταχωρίσεις). Ο καθαρισμός τη συγχωνεύει στον μοναδικό φάκελο Nami. Τίποτα δεν διαγράφεται ποτέ.",
+    "migration_cleanup_apply": "Καθαρισμός τώρα",
+    "migration_dismiss": "Όχι τώρα",
+    "migration_done": "Μετακινήθηκαν {{moved}} αρχεία. {{conflicts}} διενέξεις διατηρήθηκαν ως αντίγραφα — τίποτα δεν διαγράφηκε."
   }
 }

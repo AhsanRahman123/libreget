@@ -23,10 +23,20 @@ pub fn load_settings(app: &AppHandle) -> AppSettings {
         Err(_) => return AppSettings::default(),
     };
 
-    match store.get(STORE_KEY) {
+    let mut settings = match store.get(STORE_KEY) {
         Some(val) => serde_json::from_value::<AppSettings>(val.clone()).unwrap_or_default(),
         None => AppSettings::default(),
+    };
+
+    // Fork round-2 one-time lean-defaults migration: apply here too (not only
+    // in the settings commands) so every consumer — queue spawns included —
+    // sees migrated values. Persisting immediately sets the marker, so a
+    // user's later changes are never re-overridden.
+    if settings.apply_lean_defaults_migration() {
+        let _ = save_settings(app, &settings);
     }
+
+    settings
 }
 
 pub fn load_settings_standalone() -> AppSettings {
@@ -47,7 +57,14 @@ pub fn load_settings_standalone() -> AppSettings {
     };
 
     match json.get(STORE_KEY) {
-        Some(val) => serde_json::from_value::<AppSettings>(val.clone()).unwrap_or_default(),
+        Some(val) => {
+            let mut settings =
+                serde_json::from_value::<AppSettings>(val.clone()).unwrap_or_default();
+            // In-memory only: standalone readers don't write the store; the
+            // AppHandle load path above persists the migration marker.
+            settings.apply_lean_defaults_migration();
+            settings
+        }
         None => AppSettings::default(),
     }
 }

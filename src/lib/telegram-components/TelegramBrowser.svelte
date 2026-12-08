@@ -12,6 +12,11 @@
   import Skeleton from "./Skeleton.svelte";
   import KeymapHint from "./KeymapHint.svelte";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import {
+    initTelegramTransfers,
+    startTelegramTransfer,
+    registerTelegramBatch,
+  } from "$lib/stores/telegram-transfers.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import ChatContextMenu from "./ChatContextMenu.svelte";
   import TgIcon from "./TgIcon.svelte";
@@ -67,6 +72,11 @@
     avatarColor,
     avatarGradient,
     bookmarkMatchesSmartFolder,
+    telegramMediaMatchesFilter,
+    sortTelegramMedia,
+    loadTelegramMediaSort,
+    saveTelegramMediaSort,
+    type TelegramMediaSort,
     type TelegramChat,
     type TelegramChatType,
     type TelegramMediaItem,
@@ -742,14 +752,40 @@
     return idx > 0 ? chatKey(visibleChats[idx]) : null;
   });
 
+  // ITEM 6: one sort control for all media lists; choice persisted in
+  // localStorage (same key/pattern as the Telegram page's media list).
+  let mediaSort = $state<TelegramMediaSort>(loadTelegramMediaSort());
+  function setMediaSort(sort: TelegramMediaSort) {
+    mediaSort = sort;
+    saveTelegramMediaSort(sort);
+  }
+
+  // ITEM 6: discoverable multi-select — a visible Select toggle reveals
+  // checkboxes; Ctrl/Shift click and Ctrl+A keep working as before.
+  let selectionMode = $state(false);
+  function toggleSelectionMode() {
+    selectionMode = !selectionMode;
+    if (!selectionMode) clearSelection();
+  }
+
   const visibleMediaItems = $derived.by(() => {
-    if (mediaSearchServer) return mediaItems;
+    let base = mediaItems;
+    // ITEM 11 safety net: even if a page arrived unfiltered (e.g. mixed
+    // "all" fetch), the Photos/Videos tabs only show items that classify
+    // as photo/video — including documents uploaded as files.
+    if (mediaFilter === "photo" || mediaFilter === "video") {
+      base = base.filter((it) => telegramMediaMatchesFilter(it, mediaFilter));
+    }
+    if (mediaSearchServer) return sortTelegramMedia(base, mediaSort);
     const term = mediaSearch.trim().toLowerCase();
-    if (!term) return mediaItems;
-    return mediaItems.filter(
-      (it) =>
-        it.file_name.toLowerCase().includes(term) ||
-        (it.caption?.toLowerCase().includes(term) ?? false),
+    if (!term) return sortTelegramMedia(base, mediaSort);
+    return sortTelegramMedia(
+      base.filter(
+        (it) =>
+          it.file_name.toLowerCase().includes(term) ||
+          (it.caption?.toLowerCase().includes(term) ?? false),
+      ),
+      mediaSort,
     );
   });
 
@@ -1512,7 +1548,22 @@
         limit: PAGE_SIZE,
       };
       if (mediaFilter !== "all") args.mediaType = mediaFilter;
-      const items = await telegramSearchMedia(args);
+      let items = await telegramSearchMedia(args);
+      // ITEM 11: on the Photos/Videos tabs, also search documents and keep
+      // only the ones that classify as photo/video (TeleDrive-style uploads
+      // are documents, invisible to the photo/video server filters).
+      if (mediaFilter === "photo" || mediaFilter === "video") {
+        try {
+          const docs = await telegramSearchMedia({ ...args, mediaType: "document" });
+          const seen = new Set(items.map((it) => it.message_id));
+          items = [...items, ...docs.filter((it) => !seen.has(it.message_id))];
+        } catch {
+          /* document search is best-effort; primary results still apply */
+        }
+        items = items
+          .filter((it) => telegramMediaMatchesFilter(it, mediaFilter))
+          .sort((a, b) => b.date - a.date);
+      }
       mediaItems = items;
       mediaHasMore = false;
       mediaSearchServer = true;
@@ -1529,6 +1580,18 @@
     void loadMedia(true);
   }
 
+  function fetchMediaPage(args: Parameters<typeof telegramListMedia>[0]): Promise<TelegramMediaItem[]> {
+    const fetchPromise = telegramListMedia(args);
+    const timeoutMs = 25_000;
+    const timeoutPromise = new Promise<TelegramMediaItem[]>((_, reject) =>
+      setTimeout(
+        () => reject(new Error(`telegram_list_media timeout (${timeoutMs}ms) — provavelmente FLOOD_WAIT, tente novamente em alguns segundos`)),
+        timeoutMs,
+      ),
+    );
+    return Promise.race([fetchPromise, timeoutPromise]);
+  }
+
   async function loadMedia(reset: boolean) {
     if (!selectedChat) return;
     mediaLoading = true;
@@ -1543,18 +1606,34 @@
         limit: PAGE_SIZE,
       };
       if (mediaFilter !== "all") args.mediaType = mediaFilter;
-      const fetchPromise = telegramListMedia(args);
-      const timeoutMs = 25_000;
-      const timeoutPromise = new Promise<TelegramMediaItem[]>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`telegram_list_media timeout (${timeoutMs}ms) — provavelmente FLOOD_WAIT, tente novamente em alguns segundos`)),
-          timeoutMs,
-        ),
-      );
-      const items = await Promise.race([fetchPromise, timeoutPromise]);
+      let items = await fetchMediaPage(args);
+      let rawPageSize = items.length;
+      // ITEM 11: the Photos/Videos server filters only match true
+      // photo/video messages. Documents uploaded as files (e.g. everything
+      // TeleDrive sends) are fetched alongside and kept only when they
+      // classify as photo/video by MIME type / filename extension. The
+      // document (Files) tab is untouched and keeps showing everything.
+      if (mediaFilter === "photo" || mediaFilter === "video") {
+        try {
+          const docs = await fetchMediaPage({ ...args, mediaType: "document" });
+          rawPageSize = Math.max(rawPageSize, docs.length);
+          const seen = new Set(items.map((it) => it.message_id));
+          items = [...items, ...docs.filter((it) => !seen.has(it.message_id))];
+        } catch {
+          /* document fetch is best-effort; primary results still apply */
+        }
+        items = items
+          .filter((it) => telegramMediaMatchesFilter(it, mediaFilter))
+          .sort((a, b) => b.date - a.date);
+      }
       console.log(`[TG] loadMedia ok in ${(performance.now() - t0).toFixed(0)}ms, returned ${items.length} items`);
-      mediaItems = reset ? items : [...mediaItems, ...items];
-      mediaHasMore = items.length >= PAGE_SIZE;
+      if (reset) {
+        mediaItems = items;
+      } else {
+        const existingIds = new Set(mediaItems.map((it) => it.message_id));
+        mediaItems = [...mediaItems, ...items.filter((it) => !existingIds.has(it.message_id))];
+      }
+      mediaHasMore = rawPageSize >= PAGE_SIZE;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.warn(`[TG] loadMedia failed in ${(performance.now() - t0).toFixed(0)}ms:`, msg);
@@ -1862,7 +1941,7 @@
       selectedIds = next;
       return;
     }
-    if (ev.ctrlKey || ev.metaKey || selectedIds.size > 0) {
+    if (ev.ctrlKey || ev.metaKey || selectedIds.size > 0 || selectionMode) {
       const next = new Set(selectedIds);
       if (next.has(item.message_id)) next.delete(item.message_id);
       else next.add(item.message_id);
@@ -1895,11 +1974,17 @@
           file_name: x.file_name,
           file_size: x.file_size,
         }));
-      await enqueueTelegramDownloadBatch({
+      const batch = await enqueueTelegramDownloadBatch({
         chat: selectedChat,
         items,
         outputDir: effectiveOutputDir,
       });
+      // ITEM 10: bulk downloads go through the same tracked path.
+      registerTelegramBatch(
+        batch.batchId,
+        { chatId: selectedChat.id, chatTitle: selectedChat.title },
+        items,
+      );
       onDownloadEnqueued();
       clearSelection();
     } catch (e) {
@@ -2176,7 +2261,7 @@
     next.add(item.message_id);
     pendingDownloads = next;
     try {
-      await enqueueTelegramDownload({
+      const enqueued = await enqueueTelegramDownload({
         chatId: selectedChat.id,
         chatType: selectedChat.chat_type,
         chatTitle: selectedChat.title,
@@ -2184,6 +2269,16 @@
         fileName: item.file_name,
         fileSize: item.file_size,
         outputDir: effectiveOutputDir,
+      });
+      // ITEM 10: register with the shared transfer store so progress is
+      // tracked app-wide, not just while this browser stays mounted.
+      startTelegramTransfer({
+        id: enqueued.telegramId,
+        fileName: item.file_name,
+        sizeBytes: item.file_size > 0 ? item.file_size : undefined,
+        chatId: selectedChat.id,
+        chatTitle: selectedChat.title,
+        messageId: item.message_id,
       });
       onDownloadEnqueued();
     } catch (e) {
@@ -2220,6 +2315,7 @@
   }
 
   onMount(() => {
+    void initTelegramTransfers();
     void loadChats();
     void loadBookmarks();
     void loadSelf();
@@ -2895,6 +2991,29 @@
           {$t("study.library.telegram.search_server")}
         </button>
       {/if}
+      <label class="sort-control">
+        <span>{$t("study.library.telegram.sort_label")}</span>
+        <select
+          class="sort-select"
+          value={mediaSort}
+          onchange={(e) => setMediaSort((e.currentTarget as HTMLSelectElement).value as TelegramMediaSort)}
+          aria-label={$t("study.library.telegram.sort_label")}
+        >
+          <option value="newest">{$t("study.library.telegram.sort_newest")}</option>
+          <option value="oldest">{$t("study.library.telegram.sort_oldest")}</option>
+          <option value="name">{$t("study.library.telegram.sort_name")}</option>
+          <option value="size">{$t("study.library.telegram.sort_size")}</option>
+        </select>
+      </label>
+      <button
+        type="button"
+        class="ghost-btn small select-toggle"
+        class:active={selectionMode}
+        onclick={toggleSelectionMode}
+        aria-pressed={selectionMode}
+      >
+        ☑ {$t("study.library.telegram.select_mode")}
+      </button>
     </div>
 
     {#if mediaError}
@@ -2950,7 +3069,11 @@
             onmouseenter={() => { if (variant === "gif") hoveringGifId = it.message_id; }}
             onmouseleave={() => { if (hoveringGifId === it.message_id) hoveringGifId = null; }}
           >
-            {#if selectedIds.has(it.message_id)}
+            {#if selectionMode}
+              <span class="select-checkbox" class:checked={selectedIds.has(it.message_id)} aria-hidden="true">
+                {#if selectedIds.has(it.message_id)}✓{/if}
+              </span>
+            {:else if selectedIds.has(it.message_id)}
               <span class="select-mark" aria-hidden="true">✓</span>
             {/if}
             {#if pb && pb.finished}
@@ -3204,7 +3327,7 @@
       </div>
     {/if}
 
-    {#if selectedIds.size > 0}
+    {#if selectionMode || selectedIds.size > 0}
       <div class="selection-bar" role="region" aria-label="bulk actions">
         <span class="count mono">
           {$t("study.library.telegram.selected", { n: selectedIds.size })}
@@ -3221,7 +3344,7 @@
           type="button"
           class="bar-btn primary"
           onclick={bulkDownload}
-          disabled={bulkBusy}
+          disabled={bulkBusy || selectedIds.size === 0}
         >
           ↓ {$t("study.library.telegram.bulk_download")}
         </button>
@@ -3229,7 +3352,7 @@
           type="button"
           class="bar-btn"
           onclick={bulkBookmark}
-          disabled={bulkBusy}
+          disabled={bulkBusy || selectedIds.size === 0}
         >
           ★ {$t("study.library.telegram.bulk_bookmark")}
         </button>
@@ -3237,7 +3360,7 @@
           type="button"
           class="bar-btn"
           onclick={() => openForwardModal("copy")}
-          disabled={bulkBusy}
+          disabled={bulkBusy || selectedIds.size === 0}
         >
           ⎘ {$t("study.library.telegram.bulk_copy")}
         </button>
@@ -3245,7 +3368,7 @@
           type="button"
           class="bar-btn"
           onclick={() => openForwardModal("move")}
-          disabled={bulkBusy || !allowRemoteDelete}
+          disabled={bulkBusy || selectedIds.size === 0 || !allowRemoteDelete}
           title={!allowRemoteDelete
             ? $t("study.library.telegram.move_needs_delete_perm")
             : undefined}
@@ -3257,7 +3380,7 @@
             type="button"
             class="bar-btn danger"
             onclick={() => (deleteConfirmOpen = true)}
-            disabled={bulkBusy}
+            disabled={bulkBusy || selectedIds.size === 0}
           >
             🗑 {$t("study.library.telegram.bulk_delete")}
           </button>
@@ -3265,7 +3388,7 @@
         <button
           type="button"
           class="bar-btn ghost"
-          onclick={clearSelection}
+          onclick={() => { clearSelection(); selectionMode = false; }}
           disabled={bulkBusy}
           aria-label={$t("study.library.telegram.clear_selection")}
         >
@@ -4809,6 +4932,50 @@
     font-weight: 700;
     z-index: 1;
     pointer-events: none;
+  }
+  .select-checkbox {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border: 2px solid var(--on-accent, #fff);
+    background: rgba(0, 0, 0, 0.35);
+    color: var(--on-accent, #fff);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 700;
+    z-index: 2;
+    pointer-events: none;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  }
+  .select-checkbox.checked {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .sort-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--gray);
+    margin-left: auto;
+  }
+  .sort-select {
+    font: inherit;
+    font-size: 12px;
+    padding: 4px 6px;
+    border-radius: var(--border-radius, 6px);
+    background: var(--button);
+    color: var(--secondary);
+    border: 1px solid var(--content-border, transparent);
+  }
+  .select-toggle.active {
+    background: var(--accent);
+    color: var(--on-accent);
   }
   .resume-badge {
     position: absolute;

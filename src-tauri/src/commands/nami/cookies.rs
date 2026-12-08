@@ -998,6 +998,52 @@ pub fn resolve_browser_cookie_arg(browser_id: &str, profile_dir: Option<&str>) -
     Some(lower)
 }
 
+/// Strict variant of [`resolve_browser_cookie_arg`] for the Nami
+/// gallery-dl/yt-dlp download path: for Chromium browsers it returns a
+/// `browser:<profile path>` argument ONLY when a real profile folder
+/// containing a cookie database was resolved on disk.
+///
+/// Why: the lenient resolver falls back to a bare browser name ("chrome").
+/// gallery-dl then searches that browser's *default* User Data location;
+/// when the user's session lives in another browser or a non-default
+/// profile it fails the whole stage with "Unable to find chrome cookies
+/// database in ...\Google\Chrome\User Data" — and, worse, a bare name can
+/// silently read the wrong profile's session. Returning None here lets the
+/// caller run without browser cookies (or a manual cookie file) instead of
+/// hard-failing on the wrong browser.
+pub fn resolve_profile_cookie_arg(browser_id: &str, profile_dir: Option<&str>) -> Option<String> {
+    let trimmed = browser_id.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "auto" {
+        let def = detect_system_default_browser()?;
+        let browsers = list_detected_browsers();
+        let matched = browsers.iter().find(|b| b.id == def && b.available);
+        return resolve_profile_cookie_arg(&def, matched.map(|b| b.profile_dir.as_str()));
+    }
+    if lower == "zen" || lower == "firefox" || lower == "librewolf" {
+        // Gecko browsers are extracted to a Netscape file by
+        // resolve_active_cookies before this point; if we are called
+        // directly, still require a real profile folder.
+        let prof = profile_dir?;
+        let gecko = find_gecko_profile_dir(Path::new(prof))?;
+        return Some(format!("firefox:{}", gecko.display()));
+    }
+    if lower == "helium" {
+        let prof = profile_dir?;
+        let resolved = find_chromium_profile_dir(Path::new(prof))?;
+        return Some(format!("chrome:{}", resolved.display()));
+    }
+    // Chromium family (chrome, edge, brave, opera, vivaldi, chromium, ...):
+    // require the detected User Data root and resolve the actual profile
+    // folder inside it (Default / Profile N / Local State last_used).
+    let prof = profile_dir?;
+    let resolved = find_chromium_profile_dir(Path::new(prof))?;
+    Some(format!("{}:{}", lower, resolved.display()))
+}
+
 pub fn get_platform_cookie_domains(platform: &str) -> Vec<&'static str> {
     match platform.to_lowercase().as_str() {
         "instagram" => vec!["%instagram.com%"],
@@ -1080,10 +1126,18 @@ pub fn resolve_active_cookies(
         }
     }
 
-    let browser_arg = resolve_browser_cookie_arg(
-        &target_browser,
-        matched_browser.map(|b| b.profile_dir.as_str()),
-    );
+    // Chromium family: only hand the engines a browser argument when the
+    // selected browser is actually installed AND a real profile folder
+    // with a cookie database resolves inside its User Data root. A bare
+    // browser name makes gallery-dl search the default location of
+    // possibly the wrong browser and fail the whole download with
+    // "Unable to find chrome cookies database in ...\User Data".
+    let browser_arg = match matched_browser {
+        Some(b) if b.available => {
+            resolve_profile_cookie_arg(&target_browser, Some(b.profile_dir.as_str()))
+        }
+        _ => None,
+    };
     ResolvedCookies {
         sandbox: None,
         browser_arg,
@@ -1300,6 +1354,37 @@ mod tests {
             Some("edge".to_string())
         );
         let _ = fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn test_resolve_profile_cookie_arg_requires_real_profile() {
+        let root = std::env::temp_dir().join(format!("nami_strict_test_{}", rand::random::<u32>()));
+        let _ = fs::remove_dir_all(&root);
+
+        // No cookie database anywhere -> None (never a bare browser name).
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(
+            resolve_profile_cookie_arg("edge", Some(root.to_string_lossy().as_ref())),
+            None
+        );
+        assert_eq!(resolve_profile_cookie_arg("chrome", None), None);
+        assert_eq!(resolve_profile_cookie_arg("none", None), None);
+
+        // Edge "Profile 1" holds the cookie DB -> edge:<that profile>.
+        let profile1 = root.join("Profile 1").join("Network");
+        fs::create_dir_all(&profile1).unwrap();
+        fs::write(profile1.join("Cookies"), b"fake").unwrap();
+        assert_eq!(
+            resolve_profile_cookie_arg("edge", Some(root.to_string_lossy().as_ref())),
+            Some(format!("edge:{}", root.join("Profile 1").display()))
+        );
+        // Same resolution for Chrome.
+        assert_eq!(
+            resolve_profile_cookie_arg("chrome", Some(root.to_string_lossy().as_ref())),
+            Some(format!("chrome:{}", root.join("Profile 1").display()))
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

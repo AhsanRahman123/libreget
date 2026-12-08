@@ -2,14 +2,29 @@ use crate::hotkey;
 use crate::models::settings::AppSettings;
 use crate::storage::config;
 
+/// Load settings and run the one-time lean-defaults migration
+/// (`fork_migrations.lean_defaults_v1`). Existing installs get
+/// embed_metadata=false / subtitles on / auto-captions on exactly once
+/// and the migrated values are persisted immediately; after that the
+/// marker makes every later load a no-op, so user changes stick.
+fn load_settings_migrated(app: &tauri::AppHandle) -> AppSettings {
+    let mut settings = config::load_settings(app);
+    if settings.apply_lean_defaults_migration() {
+        if let Err(e) = config::save_settings(app, &settings) {
+            tracing::warn!("[settings] lean-defaults migration save failed: {}", e);
+        }
+    }
+    settings
+}
+
 #[tauri::command]
 pub fn get_settings(app: tauri::AppHandle) -> Result<AppSettings, String> {
-    Ok(config::load_settings(&app))
+    Ok(load_settings_migrated(&app))
 }
 
 #[tauri::command]
 pub fn update_settings(app: tauri::AppHandle, partial: String) -> Result<AppSettings, String> {
-    let mut current = config::load_settings(&app);
+    let mut current = load_settings_migrated(&app);
     let old_hotkey_enabled = current.download.hotkey_enabled;
     let old_hotkey_binding = current.download.hotkey_binding.clone();
     let old_clip_hotkey_enabled = current.download.clip_hotkey_enabled;

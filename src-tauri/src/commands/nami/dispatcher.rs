@@ -18,12 +18,137 @@ use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StageStatus {
+    Complete,
+    Partial,
+    Failed,
+}
+
+/// Per-stage outcome of a download workflow, for the guided "second run"
+/// UI: the frontend renders one row per stage and offers a resume button
+/// (a plain re-pull; the download archives make it continue where it
+/// stopped) whenever `resume_recommended` is true.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct StageResult {
+    /// Stage key: "photos" | "videos" | "stories" | "highlights".
+    pub stage: String,
+    pub status: StageStatus,
+    #[serde(default)]
+    pub files_downloaded: u32,
+    /// Files the engine reported as already present/archived, when the
+    /// engine emits a countable signal; None when it does not.
+    #[serde(default)]
+    pub skipped_count: Option<u32>,
+    /// Machine-readable reason when status is Partial:
+    /// "rate-limit" | "timeout" | "aborted-early" | "engine-error".
+    #[serde(default)]
+    pub partial_reason: Option<String>,
+    /// Folder this stage downloaded into.
+    #[serde(default)]
+    pub output_folder: String,
+    #[serde(default)]
+    pub resume_recommended: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct DownloadResult {
     pub success: bool,
     pub message: String,
     pub files_count: u32,
     pub cancelled: bool,
+    /// Per-stage breakdown (empty for results built outside the workflow).
+    #[serde(default)]
+    pub stages: Vec<StageResult>,
+    /// True when the workflow finished but at least one stage is partial.
+    #[serde(default)]
+    pub partial: bool,
+    /// Internal aggregation aid: reason the (last) engine run was partial.
+    #[serde(default)]
+    pub partial_reason: Option<String>,
+    /// Internal aggregation aid: skipped files counted during the run.
+    #[serde(default)]
+    pub skipped_count: Option<u32>,
+}
+
+impl DownloadResult {
+    pub fn new(success: bool, message: String, files_count: u32, cancelled: bool) -> Self {
+        Self {
+            success,
+            message,
+            files_count,
+            cancelled,
+            stages: Vec::new(),
+            partial: false,
+            partial_reason: None,
+            skipped_count: None,
+        }
+    }
+}
+
+/// Build the on-disk folder for one Nami stage. The configured
+/// output_directory is the true base; the `Nami/<Platform>/<user>/<media>`
+/// structure is appended exactly once. (The old default output_directory
+/// was itself `Downloads\Nami`, which produced a doubled `Nami\Nami`.)
+pub fn nami_stage_dir(
+    output_dir: &Path,
+    platform_name: &str,
+    username: &str,
+    media_folder: &str,
+) -> PathBuf {
+    output_dir
+        .join("Nami")
+        .join(sanitize_path_component(platform_name))
+        .join(sanitize_path_component(username))
+        .join(media_folder)
+}
+
+/// Resolve the path gallery-dl's `--exec echo FILE_OK:{_path}` reports.
+/// On Windows the echoed path can arrive wrapped in double quotes
+/// (`"C:\...photos\file.jpg"`); feeding that to PathBuf::join made it a
+/// relative path and produced corrupted entries like
+/// `...photos\"C:\...photos\file.jpg` (a full path appended to the stage
+/// folder). Strip surrounding quotes first, then treat absolute paths as
+/// absolute.
+pub fn resolve_exec_output_path(raw_target: &str, dest_dir: &Path) -> PathBuf {
+    let cleaned = raw_target.trim().trim_matches('"').trim();
+    let candidate = PathBuf::from(cleaned);
+    if candidate.is_absolute() {
+        candidate
+    } else {
+        dest_dir.join(candidate)
+    }
+}
+
+/// Classify engine output lines for honest partial reporting.
+/// Returns Some(reason) for the first recognised interruption signal.
+pub fn classify_partial_signal(line: &str) -> Option<&'static str> {
+    let lower = line.to_lowercase();
+    if lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("rate-limit")
+        || lower.contains("too many requests")
+    {
+        Some("rate-limit")
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        Some("timeout")
+    } else if lower.contains("break-on-existing")
+        || lower.contains("stopextraction")
+        || lower.contains("extraction aborted")
+    {
+        Some("aborted-early")
+    } else {
+        None
+    }
+}
+
+/// yt-dlp announces skipped files with these phrases; gallery-dl gives no
+/// equally reliable per-file skip line, so skips are only counted here.
+pub fn is_skip_line(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    lower.contains("already been downloaded")
+        || lower.contains("already been recorded in the download archive")
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -329,15 +454,14 @@ pub async fn execute_download_workflow(
     let stage_total = sub_types.len() as u32;
     let mut total_files = 0u32;
     let mut failures: Vec<String> = Vec::new();
+    let mut stage_results: Vec<StageResult> = Vec::new();
 
     for (idx, sub_type) in sub_types.into_iter().enumerate() {
         if reg.is_cancelled() {
-            return Ok(DownloadResult {
-                success: false,
-                message: "Download cancelled".to_string(),
-                files_count: total_files,
-                cancelled: true,
-            });
+            let mut r =
+                DownloadResult::new(false, "Download cancelled".to_string(), total_files, true);
+            r.stages = stage_results;
+            return Ok(r);
         }
 
         let stage_index = idx as u32 + 1;
@@ -379,13 +503,16 @@ pub async fn execute_download_workflow(
         ) {
             Ok(result) => {
                 total_files += result.files_count;
+                stage_results.extend(result.stages.iter().cloned());
                 if result.cancelled || reg.is_cancelled() {
-                    return Ok(DownloadResult {
-                        success: false,
-                        message: "Download cancelled".to_string(),
-                        files_count: total_files,
-                        cancelled: true,
-                    });
+                    let mut r = DownloadResult::new(
+                        false,
+                        "Download cancelled".to_string(),
+                        total_files,
+                        true,
+                    );
+                    r.stages = stage_results;
+                    return Ok(r);
                 }
                 if !result.success {
                     failures.push(format!("{}: {}", sub_type, result.message));
@@ -393,57 +520,121 @@ pub async fn execute_download_workflow(
             }
             Err(e) => {
                 if reg.is_cancelled() {
-                    return Ok(DownloadResult {
-                        success: false,
-                        message: "Download cancelled".to_string(),
-                        files_count: total_files,
-                        cancelled: true,
-                    });
+                    let mut r = DownloadResult::new(
+                        false,
+                        "Download cancelled".to_string(),
+                        total_files,
+                        true,
+                    );
+                    r.stages = stage_results;
+                    return Ok(r);
                 }
                 failures.push(format!("{}: {}", sub_type, e));
+                let username =
+                    extract_username_generic(&url).unwrap_or_else(|| "unknown_user".to_string());
+                stage_results.push(StageResult {
+                    stage: sub_type.to_string(),
+                    status: StageStatus::Failed,
+                    files_downloaded: 0,
+                    skipped_count: None,
+                    partial_reason: Some("engine-error".to_string()),
+                    output_folder: nami_stage_dir(
+                        Path::new(&output_dir),
+                        platform_name,
+                        &username,
+                        stage_media_folder(sub_type),
+                    )
+                    .to_string_lossy()
+                    .to_string(),
+                    resume_recommended: true,
+                });
             }
         }
     }
 
     if reg.is_cancelled() {
-        return Ok(DownloadResult {
-            success: false,
-            message: "Download cancelled".to_string(),
-            files_count: total_files,
-            cancelled: true,
-        });
+        let mut r = DownloadResult::new(false, "Download cancelled".to_string(), total_files, true);
+        r.stages = stage_results;
+        return Ok(r);
     }
 
-    if failures.is_empty() {
-        Ok(DownloadResult {
-            success: true,
-            message: format!(
+    let any_partial = stage_results
+        .iter()
+        .any(|s| s.status == StageStatus::Partial);
+    if failures.is_empty() && !any_partial {
+        let mut r = DownloadResult::new(
+            true,
+            format!(
                 "Download completed successfully. {} files downloaded.",
                 total_files
             ),
-            files_count: total_files,
-            cancelled: false,
-        })
-    } else if total_files > 0 {
+            total_files,
+            false,
+        );
+        r.stages = stage_results;
+        Ok(r)
+    } else if total_files > 0 || any_partial {
         // Partial success must be reported as partial: a failed stage used to
         // be masked as full success whenever any earlier stage got files.
-        Ok(DownloadResult {
-            success: false,
-            message: format!(
-                "Download completed with errors. {} files downloaded, but some stages failed:\n{}",
+        let mut r = DownloadResult::new(
+            false,
+            format!(
+                "Download completed with errors. {} files downloaded, but some stages did not complete:\n{}",
                 total_files,
                 failures.join("\n")
             ),
-            files_count: total_files,
-            cancelled: false,
-        })
+            total_files,
+            false,
+        );
+        r.partial = true;
+        r.stages = stage_results;
+        Ok(r)
     } else {
-        Ok(DownloadResult {
-            success: false,
-            message: failures.join("\n"),
-            files_count: total_files,
-            cancelled: false,
-        })
+        let mut r = DownloadResult::new(false, failures.join("\n"), total_files, false);
+        r.partial = any_partial;
+        r.stages = stage_results;
+        Ok(r)
+    }
+}
+
+pub fn stage_media_folder(content_type: &str) -> &'static str {
+    match content_type {
+        "photos" => "photos",
+        "videos" => "videos",
+        "stories" => "stories",
+        "highlights" => "highlights",
+        _ => "all",
+    }
+}
+
+fn stage_result_from_process(
+    content_type: &str,
+    result: &DownloadResult,
+    output_folder: &Path,
+) -> StageResult {
+    let reason = result
+        .partial_reason
+        .clone()
+        .unwrap_or_else(|| "engine-error".to_string());
+    // A stage is Partial when it delivered files but did not finish, or
+    // when an interruption signal (rate limit / timeout / early abort)
+    // stopped it; a bare engine error with nothing delivered is Failed.
+    let interrupted = matches!(reason.as_str(), "rate-limit" | "timeout" | "aborted-early");
+    let (status, reason) = if result.success {
+        (StageStatus::Complete, None)
+    } else if result.files_count > 0 || interrupted {
+        (StageStatus::Partial, Some(reason))
+    } else {
+        (StageStatus::Failed, Some(reason))
+    };
+    StageResult {
+        stage: content_type.to_string(),
+        status: status.clone(),
+        files_downloaded: result.files_count,
+        skipped_count: result.skipped_count,
+        partial_reason: reason,
+        output_folder: output_folder.to_string_lossy().to_string(),
+        resume_recommended: status == StageStatus::Partial,
     }
 }
 
@@ -465,28 +656,23 @@ fn run_single_stage(
     early_exit_threshold: Option<u32>,
 ) -> Result<DownloadResult, String> {
     if reg.is_cancelled() {
-        return Ok(DownloadResult {
-            success: false,
-            message: "Download cancelled".to_string(),
-            files_count: 0,
-            cancelled: true,
-        });
+        return Ok(DownloadResult::new(
+            false,
+            "Download cancelled".to_string(),
+            0,
+            true,
+        ));
     }
 
     let username = extract_username_generic(url).unwrap_or_else(|| "unknown_user".to_string());
-    let media_folder = match content_type {
-        "photos" => "photos",
-        "videos" => "videos",
-        "stories" => "stories",
-        "highlights" => "highlights",
-        _ => "all",
-    };
+    let media_folder = stage_media_folder(content_type);
 
-    let final_dest = PathBuf::from(output_dir)
-        .join("Nami")
-        .join(sanitize_path_component(platform_name))
-        .join(sanitize_path_component(&username))
-        .join(media_folder);
+    let final_dest = nami_stage_dir(
+        Path::new(output_dir),
+        platform_name,
+        &username,
+        media_folder,
+    );
 
     fs::create_dir_all(&final_dest).map_err(|e| {
         format!(
@@ -597,11 +783,30 @@ fn run_single_stage(
                 }
                 merged.files_count += gdl_result.files_count;
             }
+            merged.skipped_count = match (gdl_result.skipped_count, merged.skipped_count) {
+                (Some(a), Some(b)) => Some(a + b),
+                (Some(a), None) => Some(a),
+                (None, b) => b,
+            };
+            if merged.partial_reason.is_none() {
+                merged.partial_reason = gdl_result.partial_reason.clone();
+            }
+            merged.stages = vec![stage_result_from_process(
+                content_type,
+                &merged,
+                &final_dest,
+            )];
             return Ok(merged);
         }
     }
 
-    Ok(gdl_result)
+    let mut result = gdl_result;
+    result.stages = vec![stage_result_from_process(
+        content_type,
+        &result,
+        &final_dest,
+    )];
+    Ok(result)
 }
 
 fn run_process_stream(
@@ -646,11 +851,15 @@ fn run_process_stream(
     let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
     let stderr = child.stderr.take().ok_or("Failed to capture stderr")?;
     let files_downloaded = Arc::new(AtomicU32::new(0));
+    let skipped_downloaded = Arc::new(AtomicU32::new(0));
+    let partial_signal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let stdout_handle = {
         let app = app.clone();
         let download_id = reg.id.clone();
         let files_downloaded = files_downloaded.clone();
+        let skipped_downloaded = skipped_downloaded.clone();
+        let signal = partial_signal.clone();
         let stage_label = stage_label.to_string();
         let numeric_queue_id: Option<u64> = download_id
             .chars()
@@ -676,16 +885,21 @@ fn run_process_stream(
                     }
                 }
 
+                if is_skip_line(&line) {
+                    skipped_downloaded.fetch_add(1, Ordering::SeqCst);
+                }
+                if let Some(reason) = classify_partial_signal(&line) {
+                    let mut slot = signal.lock().unwrap_or_else(|p| p.into_inner());
+                    if slot.is_none() {
+                        *slot = Some(reason.to_string());
+                    }
+                }
+
                 if let Some(pos) = line.find("FILE_OK:") {
                     let raw_target = line[pos + "FILE_OK:".len()..].trim();
                     let count = files_downloaded.fetch_add(1, Ordering::SeqCst) + 1;
                     if let Some((ref dest, ref plat, ref author, ref page_url)) = target_context {
-                        let candidate = PathBuf::from(raw_target);
-                        let full_path = if candidate.is_absolute() {
-                            candidate
-                        } else {
-                            dest.join(&candidate)
-                        };
+                        let full_path = resolve_exec_output_path(raw_target, dest);
                         let file_name = full_path
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -713,10 +927,11 @@ fn run_process_stream(
                         };
                         let _ = crate::commands::nami::ledger::record_media(&record);
                     }
-                    let short_name = Path::new(raw_target)
+                    let cleaned_target = raw_target.trim().trim_matches('"').trim();
+                    let short_name = Path::new(cleaned_target)
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or(raw_target);
+                        .unwrap_or(cleaned_target);
                     let _ = app.emit(
                         &format!("download_{}", download_id),
                         DownloadProgress {
@@ -731,6 +946,7 @@ fn run_process_stream(
                     let count = files_downloaded.fetch_add(1, Ordering::SeqCst) + 1;
                     if let Some(dest_pos) = line.find("Destination:") {
                         let raw_dest = line[dest_pos + "Destination:".len()..].trim();
+                        let raw_dest = raw_dest.trim_matches('"');
                         let full_path = PathBuf::from(raw_dest);
                         let filename = full_path
                             .file_name()
@@ -781,6 +997,8 @@ fn run_process_stream(
         let app = app.clone();
         let download_id = reg.id.clone();
         let files_downloaded = files_downloaded.clone();
+        let skipped_downloaded = skipped_downloaded.clone();
+        let signal = partial_signal.clone();
         let stderr_tail = stderr_tail.clone();
         let stage_label = stage_label.to_string();
         let numeric_queue_id: Option<u64> = download_id
@@ -797,6 +1015,15 @@ fn run_process_stream(
                     continue;
                 }
                 crate::core::flight_recorder::record(trimmed);
+                if is_skip_line(trimmed) {
+                    skipped_downloaded.fetch_add(1, Ordering::SeqCst);
+                }
+                if let Some(reason) = classify_partial_signal(trimmed) {
+                    let mut slot = signal.lock().unwrap_or_else(|p| p.into_inner());
+                    if slot.is_none() {
+                        *slot = Some(reason.to_string());
+                    }
+                }
                 if let Some(qid) = numeric_queue_id {
                     let should_emit = crate::core::download_log::push_line(qid, trimmed);
                     if should_emit {
@@ -842,29 +1069,59 @@ fn run_process_stream(
     let _ = stderr_handle.join();
 
     let final_count = files_downloaded.load(Ordering::SeqCst);
+    let skipped = skipped_downloaded.load(Ordering::SeqCst);
+    let skipped_count = if skipped > 0 { Some(skipped) } else { None };
+    let signal = partial_signal
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
 
     if reg.is_cancelled() {
-        return Ok(DownloadResult {
-            success: false,
-            message: "Download cancelled".to_string(),
-            files_count: final_count,
-            cancelled: true,
-        });
+        let mut r = DownloadResult::new(false, "Download cancelled".to_string(), final_count, true);
+        r.skipped_count = skipped_count;
+        return Ok(r);
     }
 
     let is_up_to_date = status.code() == Some(4);
 
     if status.success() || is_up_to_date {
-        Ok(DownloadResult {
-            success: true,
-            message: if is_up_to_date && final_count == 0 {
+        // Honest partial reporting for early-abort endings: gallery-dl's
+        // skip-abort (StopExtraction) and yt-dlp's --break-on-existing end
+        // with exit code 0 even though the engine stopped before reaching
+        // the rest of the profile. When an explicit abort marker was seen
+        // in the output, the run is partial, not a success. NOTE:
+        // gallery-dl's skip-abort usually prints NO marker at all (it just
+        // stops, exit 0) — that case cannot be detected from the stream,
+        // which is why profile pulls no longer pass --abort at all
+        // (see pull.rs); detection here is best-effort for the explicit
+        // marker lines only, never inferred from a clean exit.
+        if signal.as_deref() == Some("aborted-early") {
+            let mut r = DownloadResult::new(
+                false,
+                format!(
+                    "Engine stopped early after {} files (already-archived items triggered an early abort); the rest of the profile was not reached.",
+                    final_count
+                ),
+                final_count,
+                false,
+            );
+            r.partial = true;
+            r.partial_reason = signal.clone();
+            r.skipped_count = skipped_count;
+            return Ok(r);
+        }
+        let mut r = DownloadResult::new(
+            true,
+            if is_up_to_date && final_count == 0 {
                 "Already up to date (no new files)".to_string()
             } else {
                 format!("Successfully downloaded {} files", final_count)
             },
-            files_count: final_count,
-            cancelled: false,
-        })
+            final_count,
+            false,
+        );
+        r.skipped_count = skipped_count;
+        Ok(r)
     } else if final_count > 0 {
         // The engine exited with an error after delivering some files. That
         // is a partial result, not a success: report it as a failure (with
@@ -872,9 +1129,9 @@ fn run_process_stream(
         // stage can still run its fallback engine (issue #247).
         let err_tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
         let err_msg = err_tail.iter().cloned().collect::<Vec<_>>().join("\n");
-        Ok(DownloadResult {
-            success: false,
-            message: if !err_msg.is_empty() {
+        let mut r = DownloadResult::new(
+            false,
+            if !err_msg.is_empty() {
                 format!(
                     "Engine exited with an error after downloading {} files. Last output:\n{}",
                     final_count, err_msg
@@ -885,21 +1142,126 @@ fn run_process_stream(
                     final_count
                 )
             },
-            files_count: final_count,
-            cancelled: false,
-        })
+            final_count,
+            false,
+        );
+        r.partial = true;
+        r.partial_reason = Some(signal.unwrap_or_else(|| "engine-error".to_string()));
+        r.skipped_count = skipped_count;
+        Ok(r)
     } else {
         let err_tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
         let err_msg = err_tail.iter().cloned().collect::<Vec<_>>().join("\n");
-        Ok(DownloadResult {
-            success: false,
-            message: if !err_msg.is_empty() {
+        let mut r = DownloadResult::new(
+            false,
+            if !err_msg.is_empty() {
                 err_msg
             } else {
                 "Download engine exited with error".to_string()
             },
-            files_count: final_count,
-            cancelled: false,
-        })
+            final_count,
+            false,
+        );
+        r.partial_reason = Some(signal.unwrap_or_else(|| "engine-error".to_string()));
+        r.skipped_count = skipped_count;
+        Ok(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_nami_stage_dir_single_nami_for_default_and_custom_bases() {
+        // Default base is the plain Downloads folder.
+        let default_base = PathBuf::from("/home/user/Downloads");
+        let p = nami_stage_dir(&default_base, "TikTok", "creator", "videos");
+        assert_eq!(
+            p,
+            PathBuf::from("/home/user/Downloads/Nami/TikTok/creator/videos")
+        );
+        assert_eq!(
+            p.components().filter(|c| c.as_os_str() == "Nami").count(),
+            1,
+            "structure must contain exactly one Nami component"
+        );
+
+        // Custom base: same single-Nami shape under it.
+        let custom_base = PathBuf::from("/data/media");
+        let p2 = nami_stage_dir(&custom_base, "Instagram", "some.user", "photos");
+        assert_eq!(
+            p2,
+            PathBuf::from("/data/media/Nami/Instagram/some.user/photos")
+        );
+    }
+
+    #[test]
+    fn test_resolve_exec_output_path_strips_quotes() {
+        let dest = PathBuf::from("/dl/Nami/TikTok/creator/photos");
+        // Quoted absolute path (the corruption source — on Windows it
+        // arrives as "C:\...photos\a.jpg"): the quotes must be stripped so
+        // the path stays absolute instead of being joined onto the stage
+        // folder, which produced `...photos\"C:\...photos\a.jpg`.
+        let quoted = resolve_exec_output_path("\"/dl/Nami/TikTok/creator/photos/a.jpg\"", &dest);
+        assert_eq!(
+            quoted,
+            PathBuf::from("/dl/Nami/TikTok/creator/photos/a.jpg")
+        );
+        #[cfg(windows)]
+        {
+            let win =
+                resolve_exec_output_path("\"C:\\dl\\Nami\\TikTok\\creator\\photos\\a.jpg\"", &dest);
+            assert_eq!(
+                win,
+                PathBuf::from("C:\\dl\\Nami\\TikTok\\creator\\photos\\a.jpg")
+            );
+        }
+        // Plain absolute path passes through.
+        let abs = resolve_exec_output_path("/dl/Nami/TikTok/creator/photos/a.jpg", &dest);
+        assert_eq!(abs, PathBuf::from("/dl/Nami/TikTok/creator/photos/a.jpg"));
+        // Relative path resolves against the stage folder.
+        let rel = resolve_exec_output_path("a.jpg", &dest);
+        assert_eq!(rel, dest.join("a.jpg"));
+    }
+
+    #[test]
+    fn test_partial_signal_classification() {
+        assert_eq!(
+            classify_partial_signal("HTTP Error 429: Too Many Requests"),
+            Some("rate-limit")
+        );
+        assert_eq!(
+            classify_partial_signal("Connection timed out, retrying"),
+            Some("timeout")
+        );
+        assert_eq!(
+            classify_partial_signal("[download] Encountered a file that is already recorded in the archive, stopping due to --break-on-existing"),
+            Some("aborted-early")
+        );
+        assert_eq!(classify_partial_signal("Downloaded: a.jpg"), None);
+        assert!(is_skip_line("[download] a.mp4 has already been downloaded"));
+        assert!(!is_skip_line("[download] Destination: a.mp4"));
+    }
+
+    #[test]
+    fn test_stage_result_partial_classification() {
+        let folder = PathBuf::from("/dl/Nami/TikTok/creator/videos");
+        let mut r = DownloadResult::new(false, "boom".to_string(), 3, false);
+        r.partial_reason = Some("rate-limit".to_string());
+        let s = stage_result_from_process("videos", &r, &folder);
+        assert_eq!(s.status, StageStatus::Partial);
+        assert!(s.resume_recommended);
+        assert_eq!(s.partial_reason.as_deref(), Some("rate-limit"));
+        assert_eq!(s.output_folder, folder.to_string_lossy().to_string());
+
+        let failed = DownloadResult::new(false, "boom".to_string(), 0, false);
+        let s2 = stage_result_from_process("videos", &failed, &folder);
+        assert_eq!(s2.status, StageStatus::Failed);
+        assert!(!s2.resume_recommended);
+
+        let ok = DownloadResult::new(true, "ok".to_string(), 5, false);
+        let s3 = stage_result_from_process("videos", &ok, &folder);
+        assert_eq!(s3.status, StageStatus::Complete);
     }
 }

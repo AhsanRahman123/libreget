@@ -22,6 +22,13 @@ pub struct AppSettings {
     pub portable_mode: bool,
     #[serde(default)]
     pub legal_acknowledged: bool,
+    /// One-time fork migrations. Absent in every pre-fork settings file,
+    /// so existing installs deserialize with all flags `false` and each
+    /// migration runs exactly once; fresh installs start from
+    /// `AppSettings::default()`, which marks them done (the defaults
+    /// already ARE the migrated values).
+    #[serde(default)]
+    pub fork_migrations: ForkMigrations,
     #[serde(default)]
     pub last_download_options: LastDownloadOptions,
     #[serde(default)]
@@ -32,6 +39,33 @@ pub struct AppSettings {
     pub bridge: BridgeSettings,
     #[serde(default)]
     pub accessibility: AccessibilitySettings,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ForkMigrations {
+    /// Lean download defaults (embed_metadata=false, subtitles on,
+    /// auto-generated captions on) applied once to existing installs.
+    #[serde(default)]
+    pub lean_defaults_v1: bool,
+}
+
+impl AppSettings {
+    /// One-time migration to the lean download defaults. Runs only when
+    /// the `lean_defaults_v1` marker is absent/false: forces
+    /// `embed_metadata=false`, `download_subtitles=true` and
+    /// `include_auto_subtitles=true`, then sets the marker. Returns true
+    /// when it changed anything (caller should persist). Later user
+    /// changes are never re-overridden because the marker stays set.
+    pub fn apply_lean_defaults_migration(&mut self) -> bool {
+        if self.fork_migrations.lean_defaults_v1 {
+            return false;
+        }
+        self.download.embed_metadata = false;
+        self.download.download_subtitles = true;
+        self.download.include_auto_subtitles = true;
+        self.fork_migrations.lean_defaults_v1 = true;
+        true
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -102,7 +136,10 @@ pub struct DownloadSettings {
     pub skip_existing: bool,
     pub download_attachments: bool,
     pub download_descriptions: bool,
-    #[serde(default = "default_true")]
+    /// Lean default: metadata embedding is OFF (it costs an extra ffmpeg
+    /// pass per file); a missing field in an old settings file must also
+    /// deserialize to `false`, hence no `default_true` here.
+    #[serde(default)]
     pub embed_metadata: bool,
     #[serde(default = "default_true")]
     pub embed_thumbnail: bool,
@@ -121,9 +158,12 @@ pub struct DownloadSettings {
     pub filename_templates_by_platform: HashMap<String, String>,
     #[serde(default)]
     pub organize_by_platform: bool,
-    #[serde(default)]
+    /// Lean default: subtitles download ON by default.
+    #[serde(default = "default_true")]
     pub download_subtitles: bool,
-    #[serde(default)]
+    /// Lean default: auto-generated captions included as a fallback
+    /// (frontend label "Include auto-generated subtitles").
+    #[serde(default = "default_true")]
     pub include_auto_subtitles: bool,
     #[serde(default = "default_caption_locale")]
     pub caption_locale: String,
@@ -529,7 +569,7 @@ impl Default for AppSettings {
                 skip_existing: true,
                 download_attachments: true,
                 download_descriptions: true,
-                embed_metadata: true,
+                embed_metadata: false,
                 embed_thumbnail: true,
                 write_nfo_sidecar: false,
                 clipboard_detection: false,
@@ -537,8 +577,8 @@ impl Default for AppSettings {
                 filename_template: default_filename_template(),
                 filename_templates_by_platform: HashMap::new(),
                 organize_by_platform: false,
-                download_subtitles: false,
-                include_auto_subtitles: false,
+                download_subtitles: true,
+                include_auto_subtitles: true,
                 caption_locale: default_caption_locale(),
                 keep_vtt: false,
                 translate_metadata: false,
@@ -599,6 +639,11 @@ impl Default for AppSettings {
             telegram: TelegramSettings::default(),
             proxy: ProxySettings::default(),
             onboarding_completed: false,
+            // Fresh installs already get the lean defaults above, so the
+            // one-time migration is marked done from the start.
+            fork_migrations: ForkMigrations {
+                lean_defaults_v1: true,
+            },
             start_with_system: false,
             start_minimized: false,
             portable_mode: false,
@@ -721,6 +766,58 @@ mod backcompat_tests {
         let round = serde_json::to_value(&s).expect("serializa");
         let back: AppSettings = serde_json::from_value(round).expect("volta");
         assert_eq!(back.download.preferred_video_codec, "vp9");
+    }
+
+    #[test]
+    fn lean_defaults_are_the_fresh_install_defaults() {
+        let s = AppSettings::default();
+        assert!(!s.download.embed_metadata, "embed_metadata defaults OFF");
+        assert!(s.download.embed_thumbnail, "embed_thumbnail stays ON");
+        assert!(s.download.download_subtitles, "subtitles default ON");
+        assert!(
+            s.download.include_auto_subtitles,
+            "auto-generated captions default ON"
+        );
+        assert!(
+            s.fork_migrations.lean_defaults_v1,
+            "fresh installs are born migrated"
+        );
+    }
+
+    #[test]
+    fn lean_migration_applies_once_and_respects_later_changes() {
+        // Simulate an existing install: serialized WITHOUT the
+        // fork_migrations key (pre-fork file) and with the old defaults.
+        let mut old = serde_json::to_value(AppSettings::default()).expect("serializa");
+        let obj = old.as_object_mut().expect("objeto");
+        obj.remove("fork_migrations");
+        let dl = obj
+            .get_mut("download")
+            .and_then(|d| d.as_object_mut())
+            .expect("download");
+        dl.insert("embed_metadata".into(), serde_json::json!(true));
+        dl.insert("download_subtitles".into(), serde_json::json!(false));
+        dl.insert("include_auto_subtitles".into(), serde_json::json!(false));
+        let mut parsed: AppSettings =
+            serde_json::from_value(old).expect("arquivo antigo tem que abrir");
+        assert!(!parsed.fork_migrations.lean_defaults_v1);
+
+        assert!(parsed.apply_lean_defaults_migration(), "first run applies");
+        assert!(!parsed.download.embed_metadata);
+        assert!(parsed.download.download_subtitles);
+        assert!(parsed.download.include_auto_subtitles);
+        assert!(parsed.fork_migrations.lean_defaults_v1);
+
+        // The user later turns subtitles back off: the migration must NOT
+        // re-override, because the marker is set.
+        parsed.download.download_subtitles = false;
+        parsed.download.embed_metadata = true;
+        assert!(
+            !parsed.apply_lean_defaults_migration(),
+            "second run is a no-op"
+        );
+        assert!(!parsed.download.download_subtitles);
+        assert!(parsed.download.embed_metadata);
     }
 
     #[test]

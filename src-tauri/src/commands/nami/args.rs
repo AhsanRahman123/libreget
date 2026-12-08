@@ -71,6 +71,13 @@ pub fn build_gallery_dl_args(options: &GalleryDlArgsOptions) -> Vec<String> {
         "echo FILE_OK:{_path}".to_string(),
     ];
 
+    // --abort N makes gallery-dl stop after N consecutive already-archived
+    // items. It must ONLY be emitted when a caller explicitly asks for it
+    // (Some). Full profile pulls pass None: on a re-pull the newest items
+    // are already archived, so an abort threshold makes gallery-dl exit 0
+    // after the first few skips and never reach older un-downloaded items
+    // further down the profile — a self-locking wall (and the exit-0 ending
+    // made the stage look like a complete success).
     if let Some(threshold) = options.abort_after_duplicates {
         if threshold > 0 {
             args.push("--abort".to_string());
@@ -100,6 +107,22 @@ pub fn build_gallery_dl_args(options: &GalleryDlArgsOptions) -> Vec<String> {
             } else if options.platform.eq_ignore_ascii_case("instagram") {
                 args.push("-o".to_string());
                 args.push("videos=false".to_string());
+                // NOTE on the gallery-dl KeyError
+                // 'PolarisProfilePostsTabContentQuery_connection' /
+                // 'PolarisProfileReelsTabContentQuery_connection':
+                // gallery-dl's Instagram extractor has exactly one way to
+                // list profile posts/reels — the GraphQL Polaris queries
+                // above (user_feed / user_reels in extractor/instagram.py).
+                // The KeyError is raised inside gallery-dl when the GraphQL
+                // response has no such connection key, which is what
+                // Instagram returns when the request carries no valid
+                // session (cookies missing/not applied). There is no
+                // extractor option that selects a different query path, so
+                // no config change here can avoid it; the fixable cause on
+                // our side is cookie resolution (see cookies.rs
+                // resolve_profile_cookie_arg). Confirming any remaining
+                // occurrence needs a live logged-in session, which is out
+                // of scope for automated testing.
                 args.push("-o".to_string());
                 args.push("include=posts,reels".to_string());
             }
@@ -227,7 +250,14 @@ pub fn build_yt_dlp_args(options: &YtDlpArgsOptions) -> Vec<String> {
         args.push("--sleep-requests".to_string());
         args.push(seconds.to_string());
         args.push("--retry-sleep".to_string());
-        args.push("429:exp=5:30".to_string());
+        // yt-dlp's --retry-sleep takes a sleep TYPE prefix, not an HTTP
+        // status code: "429:exp=5:30" is rejected instantly with
+        // "invalid http retry sleep expression". The valid form is
+        // "http:exp=5:30" (exponential backoff for HTTP retries, which
+        // includes 429 responses). Verified against yt-dlp 2026.12.06:
+        // `python3 -m yt_dlp --retry-sleep http:exp=5:30 --simulate <url>`
+        // parses, while the 429: form errors out before any download.
+        args.push("http:exp=5:30".to_string());
     }
 
     if let Some(proxy) = options.proxy {
@@ -331,7 +361,11 @@ mod tests {
         assert!(args.contains(&"--impersonate".to_string()));
         assert!(args.contains(&"chrome".to_string()));
         assert!(args.contains(&"--retry-sleep".to_string()));
-        assert!(args.contains(&"429:exp=5:30".to_string()));
+        assert!(args.contains(&"http:exp=5:30".to_string()));
+        assert!(
+            !args.iter().any(|a| a.starts_with("429:")),
+            "yt-dlp rejects a status-code prefix in --retry-sleep"
+        );
 
         let dash_dash_pos = args.iter().position(|r| r == "--").unwrap();
         assert_eq!(dash_dash_pos, args.len() - 2);
@@ -362,6 +396,32 @@ mod tests {
             "gallery-dl must include format=best for TikTok to prevent silent DASH streams"
         );
         assert_eq!(args[format_pos.unwrap() - 1], "-o");
+    }
+
+    #[test]
+    fn test_gallery_dl_args_no_abort_without_explicit_threshold() {
+        // Profile pulls pass None: no --abort may be emitted, otherwise a
+        // re-pull stops at the already-archived newest items and never
+        // reaches older un-downloaded ones.
+        let dest = PathBuf::from("C:/downloads/Nami/tiktok/creator/videos");
+        let opts = GalleryDlArgsOptions {
+            dest_dir: &dest,
+            content_type: "videos",
+            platform: "tiktok",
+            clean_url: "https://www.tiktok.com/@creator",
+            username: "creator",
+            cookie_path: None,
+            browser_cookie_arg: None,
+            custom_ua: None,
+            proxy: None,
+            skip_replies: None,
+            abort_after_duplicates: None,
+        };
+        let args = build_gallery_dl_args(&opts);
+        assert!(
+            !args.contains(&"--abort".to_string()),
+            "profile pulls must not emit --abort"
+        );
     }
 
     #[test]

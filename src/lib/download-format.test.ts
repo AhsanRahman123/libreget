@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatEta, formatSpeed } from './download-format';
+import {
+  batchSummary,
+  extractUnavailableEntries,
+  formatBytes,
+  formatEta,
+  formatSpeed,
+  isRawSegmentStatusText,
+} from './download-format';
 
 describe('download-format utilities', () => {
   describe('formatBytes', () => {
@@ -37,6 +44,36 @@ describe('download-format utilities', () => {
 
     it('formats MB/s speed', () => {
       expect(formatSpeed(2.5 * 1024 * 1024)).toBe('2.5 MB/s');
+    });
+  });
+
+  describe('batch helpers (ITEM 8)', () => {
+    it('detects raw dashsegments status text', () => {
+      expect(isRawSegmentStatusText('[dashsegments] downloading segment 3')).toBe(true);
+      expect(isRawSegmentStatusText('Downloading video')).toBe(false);
+      expect(isRawSegmentStatusText(null)).toBe(false);
+    });
+
+    it('summarises a batch outcome from file_count vs batch_count', () => {
+      expect(batchSummary({ fileCount: 34, batchCount: 37 })).toEqual({
+        downloaded: 34,
+        total: 37,
+        missing: 3,
+        unavailable: [],
+      });
+      expect(batchSummary({ fileCount: 1, batchCount: 1 })).toBeNull();
+      expect(batchSummary({ fileCount: 5 })).toBeNull();
+    });
+
+    it('names unavailable entries only when the log identifies them', () => {
+      const lines = [
+        '[download] Downloading item 12 of 37',
+        'ERROR: [youtube] abc123: Video unavailable',
+        '[download] Downloading item 13 of 37',
+      ];
+      expect(extractUnavailableEntries(lines)).toEqual(['ERROR: [youtube] abc123: Video unavailable']);
+      const summary = batchSummary({ fileCount: 36, batchCount: 37 }, lines);
+      expect(summary?.unavailable).toEqual(['ERROR: [youtube] abc123: Video unavailable']);
     });
   });
 

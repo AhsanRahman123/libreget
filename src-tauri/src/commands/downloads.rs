@@ -1261,6 +1261,9 @@ pub async fn resume_download(
     }
     if let Some(s) = state_to_emit {
         emit_queue_state_from_state(&app, s);
+        // A download paused during its starting phase has no live process
+        // to resume; resume() re-queued it, so give the starter a chance
+        // to pick it up (this is a no-op for process-resumed items).
         queue::try_start_next(app, state.download_queue.clone()).await;
         Ok("Download resumed".to_string())
     } else {
@@ -1614,18 +1617,28 @@ pub async fn reorder_queue(
     Ok(changed)
 }
 
+/// Clear finished downloads for one section/tab.
+/// Contract: `clear_finished_downloads(scope: String) -> Result<u32, String>`
+/// - `scope` is `"completed"` (only Complete), `"failed"` (only Error —
+///   Cancelled does NOT count as failed) or `"all"` (Complete + Error +
+///   Cancelled).
+/// - Returns the number of downloads removed.
+/// Removed ids are tombstoned in the queue, so they never reappear in
+/// emitted queue state this session.
 #[tauri::command]
 pub async fn clear_finished_downloads(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
-    let state_to_emit = {
+    scope: String,
+) -> Result<u32, String> {
+    let scope = queue::ClearScope::parse(&scope)?;
+    let (removed, state_to_emit) = {
         let mut q = state.download_queue.lock().await;
-        q.clear_finished();
-        q.get_state()
+        let removed = q.clear_finished(scope);
+        (removed as u32, q.get_state())
     };
     emit_queue_state_from_state(&app, state_to_emit);
-    Ok("Finished downloads cleared".to_string())
+    Ok(removed)
 }
 
 #[cfg(not(target_os = "android"))]

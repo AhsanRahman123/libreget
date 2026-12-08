@@ -3128,7 +3128,8 @@
       "paused": "На паузе",
       "complete": "Завершено",
       "error": "Ошибка",
-      "seeding": "Раздача"
+      "seeding": "Раздача",
+      "cancelled": "Cancelled"
     },
     "section_queued": "В очереди",
     "section_finished": "Завершённые",
@@ -3261,7 +3262,24 @@
     "leftovers_title": "Удалить то, что осталось от этой загрузки?",
     "leftovers_body": "Эта загрузка оставила незавершённые файлы ({{count}}), всего {{size}}. Готовые файлы не затрагиваются.",
     "leftovers_keep": "Убрать, но оставить файлы",
-    "leftovers_delete": "Убрать и удалить файлы"
+    "leftovers_delete": "Убрать и удалить файлы",
+    "clear_confirm_completed": "Clear {{count}} completed downloads?",
+    "clear_confirm_failed": "Clear {{count}} failed downloads?",
+    "clear_confirm_all": "Clear {{count}} finished downloads?",
+    "sort_label": "Sort downloads",
+    "sort": {
+      "newest": "Newest first",
+      "oldest": "Oldest first",
+      "name": "Name",
+      "size": "Size",
+      "platform": "Platform"
+    },
+    "open_file": "Open file",
+    "batch": {
+      "progress": "File {{current}} of {{total}}",
+      "summary": "{{downloaded}} of {{total}} downloaded",
+      "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
+    }
   },
   "toast": {
     "download_preparing": "Подготовка к скачиванию…",
@@ -4400,7 +4418,13 @@
     "video_or_list_mix": "Это видео входит в автоматический микс. Что скачать?",
     "video_or_list_video": "Только это видео",
     "video_or_list_list": "Весь список",
-    "video_or_list_mix_list": "Микс"
+    "video_or_list_mix_list": "Микс",
+    "estimate_total": "Estimated total: {{size}}",
+    "estimate_progress": "Estimating… {{done}} of {{total}}",
+    "batch_selected": "Download selected ({{count}})",
+    "batch_select_all": "Select all",
+    "batch_select_none": "Select none",
+    "playlist_size_estimate": "Estimated total: {{size}}"
   },
   "about": {
     "tab": {
@@ -5025,6 +5049,12 @@
         "unbookmark": "Удалить из избранного",
         "selected": "{{n}} выбрано",
         "select_all_visible": "Выбрать все",
+        "sort_label": "Сортировка",
+        "sort_newest": "Сначала новые",
+        "sort_oldest": "Сначала старые",
+        "sort_name": "По имени",
+        "sort_size": "По размеру",
+        "select_mode": "Выбрать",
         "bulk_download": "Скачать",
         "bulk_bookmark": "В избранное",
         "clear_selection": "Снять выделение",
@@ -5439,6 +5469,34 @@
     "browser_cookies_disabled": "Отключено",
     "test_extract_cookies": "Проверить cookie-мост",
     "testing_cookies": "Проверка...",
-    "cookies_bridge_hint": "Cookie-мост без расширений автоматически читает сессионные cookies из браузера для историй и актуального."
+    "cookies_bridge_hint": "Cookie-мост без расширений автоматически читает сессионные cookies из браузера для историй и актуального.",
+    "partial_title": "Эта загрузка завершилась лишь частично",
+    "partial_stage_files": "Скачано файлов: {{count}}",
+    "partial_stage_skipped": "{{count}} уже сохранено, пропущено",
+    "partial_folder": "Файлы находятся в: {{folder}}",
+    "partial_wait_advised": "Перед продолжением рекомендуется подождать — сайт замедлил работу приложения. Пауза примерно в минуту обычно помогает.",
+    "resume_continue": "Возобновить / продолжить",
+    "resume_hint": "Возобновление продолжает с места остановки — уже сохранённые файлы не скачиваются заново.",
+    "live_stage_of": "Этап {{index}} из {{total}} · {{stage}}",
+    "live_stage": "Загрузка: {{stage}}...",
+    "live_files_so_far": "Файлов на данный момент: {{count}}",
+    "batch_partial": "{{partial}} из {{total}} профилей завершились частично — рекомендуется возобновить",
+    "batch_progress": "Синхронизация {{index}} из {{total}} · {{name}} · файлов в этом пакете на данный момент: {{count}}",
+    "history_sort_label": "Сортировка истории",
+    "sort_newest": "Сначала новые",
+    "sort_oldest": "Сначала старые",
+    "sort_name": "Имя",
+    "sort_size": "Размер",
+    "sort_platform": "Платформа",
+    "output_dir_hint": "Папки Nami создаются внутри этой папки.",
+    "migration_found_title": "Папки Nami найдены в старом месте",
+    "migration_found_body": "Найдено профилей: {{profiles}}, архивов загрузок: {{archives}} (сохранённых записей: {{entries}}). Перемещение сохраняет возможность возобновления загрузок; если оставить их, они останутся на месте и по-прежнему будут открываться из Истории. Ничего никогда не удаляется.",
+    "migration_move": "Переместить, затем сохранить",
+    "migration_leave": "Оставить, просто сохранить",
+    "migration_cleanup_title": "Найдена старая удвоенная папка Nami",
+    "migration_cleanup_body": "В этой папке найдена устаревшая удвоенная структура Nami\\Nami: профилей: {{profiles}}, архивов загрузок: {{archives}} (сохранённых записей: {{entries}}). Очистка объединит её в единственную папку Nami. Ничего никогда не удаляется.",
+    "migration_cleanup_apply": "Очистить сейчас",
+    "migration_dismiss": "Не сейчас",
+    "migration_done": "Перемещено файлов: {{moved}}. Конфликтов сохранено в виде копий: {{conflicts}} — ничего не удалено."
   }
 }

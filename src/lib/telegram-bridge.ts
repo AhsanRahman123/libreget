@@ -44,6 +44,8 @@ export type TelegramMediaItem = {
   file_name: string;
   file_size: number;
   media_type: string;
+  /** MIME type when the backend provides one (documents-as-files carry it). */
+  mime_type?: string | null;
   date: number;
   webpage?: TelegramWebpageInfo;
   caption?: string;
@@ -51,6 +53,119 @@ export type TelegramMediaItem = {
 };
 
 export type TelegramQrStart = { svg: string; expires: number };
+
+/**
+ * Document-media classification (ITEM 11).
+ *
+ * Chats fed by tools like TeleDrive contain media uploaded *as documents*
+ * (media_type "document"), so the Photos/Videos tabs — which ask the
+ * backend for true photo/video messages only — never show them. A document
+ * is classified by its MIME type first (image/* → photo, video/* → video),
+ * then by filename extension when no MIME type is available.
+ */
+export type TelegramMediaClass = "photo" | "video" | "audio" | "document";
+
+export const TELEGRAM_PHOTO_EXTS = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp"]);
+export const TELEGRAM_VIDEO_EXTS = new Set(["mp4", "mkv", "mov", "webm", "avi"]);
+export const TELEGRAM_AUDIO_EXTS = new Set(["mp3", "m4a", "flac", "ogg", "opus", "wav", "aac"]);
+
+export function telegramFileExtension(fileName: string | undefined | null): string {
+  if (!fileName) return "";
+  const dot = fileName.lastIndexOf(".");
+  if (dot < 0 || dot === fileName.length - 1) return "";
+  return fileName.slice(dot + 1).toLowerCase();
+}
+
+export type ClassifiableTelegramMedia = {
+  media_type?: string | null;
+  file_name?: string | null;
+  mime_type?: string | null;
+  mimeType?: string | null;
+};
+
+/** Classify one media item into the tab it belongs to. Pure — unit-tested. */
+export function classifyTelegramMedia(item: ClassifiableTelegramMedia): TelegramMediaClass {
+  const mt = (item.media_type ?? "").toLowerCase();
+  if (mt === "photo" || mt === "gif" || mt === "chat_photos") return "photo";
+  if (mt === "video" || mt === "round_video" || mt === "photo_video") return "video";
+  if (mt === "audio" || mt === "round_voice") return "audio";
+  if (mt !== "document") return "document";
+
+  // Document uploaded as a file: MIME type wins, extension is the fallback.
+  const mime = (item.mime_type ?? item.mimeType ?? "").toLowerCase();
+  if (mime.startsWith("image/")) return "photo";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+
+  const ext = telegramFileExtension(item.file_name);
+  if (TELEGRAM_PHOTO_EXTS.has(ext)) return "photo";
+  if (TELEGRAM_VIDEO_EXTS.has(ext)) return "video";
+  if (TELEGRAM_AUDIO_EXTS.has(ext)) return "audio";
+  return "document";
+}
+
+/** True when an item belongs in the given media tab/filter. */
+export function telegramMediaMatchesFilter(
+  item: ClassifiableTelegramMedia,
+  filter: string,
+): boolean {
+  if (!filter || filter === "all") return true;
+  const mt = (item.media_type ?? "").toLowerCase();
+  if (mt === filter) return true;
+  // Only documents get re-classified; every other native type stays in its
+  // own tab, and the document (Files) tab keeps showing everything.
+  if (mt !== "document") return false;
+  if (filter === "document") return true;
+  return classifyTelegramMedia(item) === filter;
+}
+
+/** Media list sorting (ITEM 6). Pure — unit-tested. */
+export type TelegramMediaSort = "newest" | "oldest" | "name" | "size";
+
+export const TELEGRAM_MEDIA_SORT_KEY = "tg-media-sort";
+
+export function sortTelegramMedia<T extends { file_name: string; file_size: number; date: number }>(
+  items: readonly T[],
+  sort: TelegramMediaSort,
+): T[] {
+  const out = [...items];
+  switch (sort) {
+    case "oldest":
+      out.sort((a, b) => a.date - b.date);
+      break;
+    case "name":
+      out.sort((a, b) => a.file_name.localeCompare(b.file_name));
+      break;
+    case "size":
+      out.sort((a, b) => b.file_size - a.file_size);
+      break;
+    case "newest":
+    default:
+      out.sort((a, b) => b.date - a.date);
+      break;
+  }
+  return out;
+}
+
+export function loadTelegramMediaSort(): TelegramMediaSort {
+  if (typeof localStorage === "undefined") return "newest";
+  try {
+    const raw = localStorage.getItem(TELEGRAM_MEDIA_SORT_KEY);
+    if (raw === "oldest" || raw === "name" || raw === "size" || raw === "newest") return raw;
+  } catch {
+    /* noop */
+  }
+  return "newest";
+}
+
+export function saveTelegramMediaSort(sort: TelegramMediaSort): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(TELEGRAM_MEDIA_SORT_KEY, sort);
+  } catch {
+    /* noop */
+  }
+}
 
 export type TelegramSelf = {
   user_id: number;

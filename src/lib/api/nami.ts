@@ -52,11 +52,29 @@ export interface Profile {
   last_pulled_at?: number | null;
 }
 
+export type StageStatus = 'complete' | 'partial' | 'failed';
+
+export type PartialReason = 'rate-limit' | 'timeout' | 'aborted-early' | 'engine-error';
+
+export interface StageResult {
+  stage: string;
+  status: StageStatus;
+  files_downloaded: number;
+  skipped_count: number | null;
+  partial_reason: PartialReason | null;
+  output_folder: string;
+  resume_recommended: boolean;
+}
+
 export interface DownloadResult {
   success: boolean;
   message: string;
   files_count: number;
   cancelled: boolean;
+  /** Per-stage breakdown; the backend always sends this (serde default). */
+  stages?: StageResult[];
+  /** True when the download finished but at least one stage is partial. */
+  partial?: boolean;
 }
 
 export interface DownloadProgress {
@@ -240,6 +258,12 @@ export interface PullResult {
   files_downloaded: number;
   message: string;
   early_exited: boolean;
+  /** Per-stage breakdown; the backend always sends this (serde default). */
+  stages?: StageResult[];
+  /** True when the pull finished but at least one stage is partial. */
+  partial?: boolean;
+  /** True when a resume (a plain re-pull; archives continue it) is advised. */
+  resume_recommended?: boolean;
 }
 
 export interface PullBatchProgress {
@@ -258,20 +282,27 @@ export interface PullBatchSummary {
   failed: number;
   total_downloaded: number;
   results: PullResult[];
+  /** Profiles whose pull finished partially; the backend always sends this. */
+  partial_count?: number;
 }
 
+/**
+ * Profile pulls ignore the early-exit threshold on the backend (it is kept
+ * only for API compatibility), so the frontend no longer defaults it to 5:
+ * callers pass nothing and the command receives null.
+ */
 export async function pullCreator(
   profileUrl: string,
   platform: string,
   contentType = 'all',
-  earlyExitThreshold = 5,
+  earlyExitThreshold?: number | null,
   downloadId?: string
 ): Promise<PullResult> {
   return await invoke<PullResult>('nami_pull_creator', {
     profileUrl,
     platform,
     contentType,
-    earlyExitThreshold,
+    earlyExitThreshold: earlyExitThreshold ?? null,
     downloadId: downloadId ?? null,
   });
 }
@@ -279,11 +310,50 @@ export async function pullCreator(
 export async function pullAllCreators(
   platform?: string | null,
   contentType = 'all',
-  earlyExitThreshold = 5
+  earlyExitThreshold?: number | null
 ): Promise<PullBatchSummary> {
   return await invoke<PullBatchSummary>('nami_pull_all_creators', {
     platform: platform ?? null,
     contentType,
-    earlyExitThreshold,
+    earlyExitThreshold: earlyExitThreshold ?? null,
+  });
+}
+
+export async function listenToPullBatchProgress(
+  callback: (progress: PullBatchProgress) => void
+): Promise<UnlistenFn> {
+  return await listen<PullBatchProgress>('nami_pull_batch_progress', (event) => {
+    callback(event.payload);
+  });
+}
+
+export interface NamiMigrationReport {
+  old_base: string;
+  new_base: string;
+  dry_run: boolean;
+  profiles_found: number;
+  archives_found: number;
+  archive_entries_counted: number;
+  files_moved: number;
+  conflicts: number;
+  notes: string[];
+}
+
+/**
+ * Move Nami profile folders (with their download archives) from an old
+ * output base to a new one, merging a legacy doubled `Nami\Nami` layout
+ * into the single `Nami` layout. `oldDir === newDir` performs the in-place
+ * doubled-layout cleanup. Dry-run by default: nothing is moved unless
+ * `dryRun` is explicitly false. Nothing is ever deleted.
+ */
+export async function migrateOutputDirectory(
+  oldDir: string,
+  newDir: string,
+  dryRun = true
+): Promise<NamiMigrationReport> {
+  return await invoke<NamiMigrationReport>('nami_migrate_output_directory', {
+    oldDir,
+    newDir,
+    dryRun,
   });
 }

@@ -5,8 +5,8 @@
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
 
-  type Props = { id: number; status?: string };
-  let { id, status = "downloading" }: Props = $props();
+  type Props = { id: number; status?: string; suppressRawStatus?: boolean };
+  let { id, status = "downloading", suppressRawStatus = false }: Props = $props();
 
   let expanded = $state(false);
   let lines = $state<string[]>([]);
@@ -23,6 +23,9 @@
 
   function isNoise(line: string): boolean {
     const l = line.trim();
+    // Batch items (ITEM 8): the raw "[dashsegments]…" line is an internal
+    // yt-dlp status, never a user-facing status line.
+    if (suppressRawStatus && /dashsegments/i.test(l)) return true;
     return !l || l.startsWith("download:") || l.startsWith("[download]") && /\d+(\.\d+)?%/.test(l);
   }
 

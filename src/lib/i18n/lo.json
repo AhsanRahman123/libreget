@@ -3128,7 +3128,8 @@
       "paused": "ຢຸດຊົ່ວຄາວ",
       "complete": "ສຳເລັດ",
       "error": "ຂໍ້ຜິດພາດ",
-      "seeding": "ກຳລັງແບ່ງປັນ"
+      "seeding": "ກຳລັງແບ່ງປັນ",
+      "cancelled": "Cancelled"
     },
     "section_queued": "ຢູ່ໃນຄິວ",
     "section_finished": "ສຳເລັດແລ້ວ",
@@ -3261,7 +3262,24 @@
     "leftovers_title": "ລຶບສິ່ງທີ່ການດາວໂຫຼດນີ້ປະໄວ້ບໍ?",
     "leftovers_body": "ການດາວໂຫຼດນີ້ເຫຼືອໄຟລ໌ບໍ່ຄົບ {{count}} ໄຟລ໌, ລວມ {{size}}. ໄຟລ໌ທີ່ສຳເລັດແລ້ວຈະບໍ່ຖືກແຕະຕ້ອງ.",
     "leftovers_keep": "ເອົາອອກ ແລະ ເກັບໄຟລ໌ໄວ້",
-    "leftovers_delete": "ເອົາອອກ ແລະ ລຶບໄຟລ໌"
+    "leftovers_delete": "ເອົາອອກ ແລະ ລຶບໄຟລ໌",
+    "clear_confirm_completed": "Clear {{count}} completed downloads?",
+    "clear_confirm_failed": "Clear {{count}} failed downloads?",
+    "clear_confirm_all": "Clear {{count}} finished downloads?",
+    "sort_label": "Sort downloads",
+    "sort": {
+      "newest": "Newest first",
+      "oldest": "Oldest first",
+      "name": "Name",
+      "size": "Size",
+      "platform": "Platform"
+    },
+    "open_file": "Open file",
+    "batch": {
+      "progress": "File {{current}} of {{total}}",
+      "summary": "{{downloaded}} of {{total}} downloaded",
+      "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
+    }
   },
   "toast": {
     "download_preparing": "ກຳລັງກຽມດາວໂຫຼດ...",
@@ -4400,7 +4418,13 @@
     "video_or_list_mix": "ວິດີໂອນີ້ເປັນສ່ວນໜຶ່ງຂອງມິກອັດຕະໂນມັດ. ທ່ານຕ້ອງການດາວໂຫຼດຫຍັງ?",
     "video_or_list_video": "ສະເພາະວິດີໂອນີ້",
     "video_or_list_list": "ລາຍການທັງໝົດ",
-    "video_or_list_mix_list": "ມິກ"
+    "video_or_list_mix_list": "ມິກ",
+    "estimate_total": "Estimated total: {{size}}",
+    "estimate_progress": "Estimating… {{done}} of {{total}}",
+    "batch_selected": "Download selected ({{count}})",
+    "batch_select_all": "Select all",
+    "batch_select_none": "Select none",
+    "playlist_size_estimate": "Estimated total: {{size}}"
   },
   "about": {
     "tab": {
@@ -5025,6 +5049,12 @@
         "unbookmark": "ລຶບອອກຈາກລາຍການທີ່ມັກ",
         "selected": "ເລືອກ {{n}} ລາຍການ",
         "select_all_visible": "ເລືອກທັງໝົດ",
+        "sort_label": "ຈັດລຽງ",
+        "sort_newest": "ໃໝ່ສຸດກ່ອນ",
+        "sort_oldest": "ເກົ່າສຸດກ່ອນ",
+        "sort_name": "ຊື່",
+        "sort_size": "ຂະໜາດ",
+        "select_mode": "ເລືອກ",
         "bulk_download": "ດາວໂຫຼດ",
         "bulk_bookmark": "ລາຍການທີ່ມັກ",
         "clear_selection": "ລ້າງການເລືອກ",
@@ -5439,6 +5469,34 @@
     "browser_cookies_disabled": "ປິດໃຊ້ງານ",
     "test_extract_cookies": "ທົດສອບການເຊື່ອມຕໍ່",
     "testing_cookies": "ກຳລັງທົດສອບ...",
-    "cookies_bridge_hint": "ລະບົບຈະອ່ານຄຸກກີ້ເຊດຊັນຈາກບຣາວເຊີຂອງທ່ານໂດຍອັດຕະໂນມັດ."
+    "cookies_bridge_hint": "ລະບົບຈະອ່ານຄຸກກີ້ເຊດຊັນຈາກບຣາວເຊີຂອງທ່ານໂດຍອັດຕະໂນມັດ.",
+    "partial_title": "ການດາວໂຫຼດນີ້ສຳເລັດພຽງບາງສ່ວນ",
+    "partial_stage_files": "ດາວໂຫຼດແລ້ວ {{count}} ໄຟລ໌",
+    "partial_stage_skipped": "{{count}} ໄຟລ໌ບັນທຶກໄວ້ແລ້ວ, ຂ້າມໄປ",
+    "partial_folder": "ໄຟລ໌ຢູ່ທີ່: {{folder}}",
+    "partial_wait_advised": "ແນະນຳໃຫ້ລໍຖ້າກ່ອນສືບຕໍ່ — ເວັບໄຊເຮັດໃຫ້ແອັບຊ້າລົງ. ການພັກປະມານໜຶ່ງນາທີມັກຈະຊ່ວຍໄດ້.",
+    "resume_continue": "ສືບຕໍ່ / ດຳເນີນຕໍ່",
+    "resume_hint": "ການສືບຕໍ່ຈະເຮັດຕໍ່ຈາກບ່ອນທີ່ມັນຢຸດ — ໄຟລ໌ທີ່ບັນທຶກໄວ້ແລ້ວຈະບໍ່ຖືກດາວໂຫຼດໃໝ່.",
+    "live_stage_of": "ຂັ້ນຕອນ {{index}} ຈາກ {{total}} · {{stage}}",
+    "live_stage": "ກຳລັງດາວໂຫຼດ {{stage}}...",
+    "live_files_so_far": "ມາຮອດດຽວນີ້ {{count}} ໄຟລ໌",
+    "batch_partial": "{{partial}} ຈາກ {{total}} ໂປຣໄຟລ໌ສຳເລັດພຽງບາງສ່ວນ — ແນະນຳໃຫ້ສືບຕໍ່",
+    "batch_progress": "ກຳລັງຊິ້ງ {{index}} ຈາກ {{total}} · {{name}} · ມາຮອດດຽວນີ້ {{count}} ໄຟລ໌ໃນຊຸດນີ້",
+    "history_sort_label": "ຈັດຮຽງປະຫວັດ",
+    "sort_newest": "ໃໝ່ສຸດກ່ອນ",
+    "sort_oldest": "ເກົ່າສຸດກ່ອນ",
+    "sort_name": "ຊື່",
+    "sort_size": "ຂະໜາດ",
+    "sort_platform": "ແພລດຟອມ",
+    "output_dir_hint": "ໂຟນເດີ Nami ຈະຖືກສ້າງພາຍໃນໂຟນເດີນີ້.",
+    "migration_found_title": "ພົບໂຟນເດີ Nami ຢູ່ຕຳແໜ່ງເກົ່າ",
+    "migration_found_body": "ພົບ {{profiles}} ໂປຣໄຟລ໌, {{archives}} ບ່ອນເກັບການດາວໂຫຼດ ({{entries}} ລາຍການທີ່ບັນທຶກໄວ້). ການຍ້າຍພວກມັນຮັກສາໃຫ້ດາວໂຫຼດສືບຕໍ່ໄດ້; ການປະໄວ້ຈະເກັບພວກມັນໄວ້ບ່ອນເດີມ, ຍັງເປີດໄດ້ຈາກປະຫວັດ. ບໍ່ມີຫຍັງຖືກລຶບເລີຍ.",
+    "migration_move": "ຍ້າຍພວກມັນ, ແລ້ວບັນທຶກ",
+    "migration_leave": "ປະໄວ້, ບັນທຶກເທົ່ານັ້ນ",
+    "migration_cleanup_title": "ພົບໂຟນເດີ Nami ຊ້ອນເກົ່າ",
+    "migration_cleanup_body": "ພົບໂຄງສ້າງຊ້ອນເກົ່າ Nami\\Nami ຢູ່ໃຕ້ໂຟນເດີນີ້: {{profiles}} ໂປຣໄຟລ໌, {{archives}} ບ່ອນເກັບການດາວໂຫຼດ ({{entries}} ລາຍການທີ່ບັນທຶກໄວ້). ການທຳຄວາມສະອາດຈະລວມມັນເຂົ້າໃນໂຟນເດີ Nami ດຽວ. ບໍ່ມີຫຍັງຖືກລຶບເລີຍ.",
+    "migration_cleanup_apply": "ທຳຄວາມສະອາດດຽວນີ້",
+    "migration_dismiss": "ບໍ່ແມ່ນດຽວນີ້",
+    "migration_done": "ຍ້າຍແລ້ວ {{moved}} ໄຟລ໌. {{conflicts}} ການຂັດແຍ້ງຖືກເກັບໄວ້ເປັນສຳເນົາ — ບໍ່ມີຫຍັງຖືກລຶບ."
   }
 }

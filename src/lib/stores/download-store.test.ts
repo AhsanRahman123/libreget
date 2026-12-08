@@ -37,6 +37,62 @@ afterAll(() => {
   vi.unstubAllGlobals();
 });
 
+describe("cancelled status (ITEM 13)", () => {
+  const cancelledItem = (id: number) => ({ ...queueItem(id), status: { type: "Cancelled" as const } });
+  const errorItem = (id: number) => ({
+    ...queueItem(id),
+    status: { type: "Error" as const, data: { message: "boom" } },
+  });
+
+  it("maps the backend Cancelled status to frontend 'cancelled'", () => {
+    const id = 910;
+    store.syncQueueState([cancelledItem(id)]);
+    expect(store.getDownloads().get(id)?.status).toBe("cancelled");
+    expect(store.getCounts().finished).toBe(1);
+  });
+
+  it("cancelled is terminal: a stale Error event never flips it", () => {
+    const id = 911;
+    store.syncQueueState([queueItem(id)]);
+    store.markGenericCancelled(id);
+    expect(store.getDownloads().get(id)?.status).toBe("cancelled");
+
+    store.syncQueueState([errorItem(id)]);
+    expect(store.getDownloads().get(id)?.status).toBe("cancelled");
+    expect(store.getDownloads().get(id)?.error).toBeUndefined();
+
+    store.upsertGenericProgress(id, "Example video", "youtube", 80, 10, 80, 100, "downloading");
+    expect(store.getDownloads().get(id)?.status).toBe("cancelled");
+
+    store.markGenericComplete(id, false, "late error");
+    expect(store.getDownloads().get(id)?.status).toBe("cancelled");
+  });
+
+  it("optimistic pause updates the local item immediately", () => {
+    const id = 912;
+    store.syncQueueState([queueItem(id)]);
+    store.markGenericPaused(id);
+    expect(store.getDownloads().get(id)?.status).toBe("paused");
+  });
+
+  it("clearFinished honours scope; cancelled is not failed", () => {
+    store.syncQueueState([
+      { ...queueItem(920), status: { type: "Complete" as const } },
+      errorItem(921),
+      cancelledItem(922),
+    ]);
+    store.clearFinished("failed");
+    expect(store.getDownloads().has(921)).toBe(false);
+    expect(store.getDownloads().has(920)).toBe(true);
+    expect(store.getDownloads().has(922)).toBe(true);
+    store.clearFinished("completed");
+    expect(store.getDownloads().has(920)).toBe(false);
+    expect(store.getDownloads().has(922)).toBe(true);
+    store.clearFinished("all");
+    expect(store.getDownloads().has(922)).toBe(false);
+  });
+});
+
 describe("generic download progress", () => {
   it("does not recreate an item removed by an authoritative queue update", () => {
     const id = 901;

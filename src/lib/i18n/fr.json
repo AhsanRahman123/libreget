@@ -3128,7 +3128,8 @@
       "paused": "En pause",
       "complete": "Terminé",
       "error": "Erreur",
-      "seeding": "En partage"
+      "seeding": "En partage",
+      "cancelled": "Cancelled"
     },
     "section_queued": "En file d'attente",
     "section_finished": "Terminés",
@@ -3261,7 +3262,24 @@
     "leftovers_title": "Supprimer ce que ce téléchargement a laissé ?",
     "leftovers_body": "Ce téléchargement a laissé {{count}} fichier(s) partiel(s), {{size}} au total. Les fichiers terminés ne sont pas touchés.",
     "leftovers_keep": "Retirer et garder les fichiers",
-    "leftovers_delete": "Retirer et supprimer les fichiers"
+    "leftovers_delete": "Retirer et supprimer les fichiers",
+    "clear_confirm_completed": "Clear {{count}} completed downloads?",
+    "clear_confirm_failed": "Clear {{count}} failed downloads?",
+    "clear_confirm_all": "Clear {{count}} finished downloads?",
+    "sort_label": "Sort downloads",
+    "sort": {
+      "newest": "Newest first",
+      "oldest": "Oldest first",
+      "name": "Name",
+      "size": "Size",
+      "platform": "Platform"
+    },
+    "open_file": "Open file",
+    "batch": {
+      "progress": "File {{current}} of {{total}}",
+      "summary": "{{downloaded}} of {{total}} downloaded",
+      "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
+    }
   },
   "toast": {
     "download_preparing": "Préparation du téléchargement...",
@@ -4400,7 +4418,13 @@
     "video_or_list_mix": "Cette vidéo fait partie d'un mix automatique. Que voulez-vous télécharger ?",
     "video_or_list_video": "Uniquement cette vidéo",
     "video_or_list_list": "Toute la liste",
-    "video_or_list_mix_list": "Le mix"
+    "video_or_list_mix_list": "Le mix",
+    "estimate_total": "Estimated total: {{size}}",
+    "estimate_progress": "Estimating… {{done}} of {{total}}",
+    "batch_selected": "Download selected ({{count}})",
+    "batch_select_all": "Select all",
+    "batch_select_none": "Select none",
+    "playlist_size_estimate": "Estimated total: {{size}}"
   },
   "about": {
     "tab": {
@@ -5025,6 +5049,12 @@
         "unbookmark": "Retirer des favoris",
         "selected": "{{n}} sélectionné(s)",
         "select_all_visible": "Tout sélectionner",
+        "sort_label": "Trier",
+        "sort_newest": "Plus récents",
+        "sort_oldest": "Plus anciens",
+        "sort_name": "Nom",
+        "sort_size": "Taille",
+        "select_mode": "Sélectionner",
         "bulk_download": "Télécharger",
         "bulk_bookmark": "Favori",
         "clear_selection": "Effacer la sélection",
@@ -5439,6 +5469,34 @@
     "browser_cookies_disabled": "Désactivé",
     "test_extract_cookies": "Tester le pont",
     "testing_cookies": "Test en cours...",
-    "cookies_bridge_hint": "La passerelle sans extension lit automatiquement les cookies de session depuis votre navigateur."
+    "cookies_bridge_hint": "La passerelle sans extension lit automatiquement les cookies de session depuis votre navigateur.",
+    "partial_title": "Ce téléchargement ne s'est terminé que partiellement",
+    "partial_stage_files": "{{count}} fichiers téléchargés",
+    "partial_stage_skipped": "{{count}} déjà enregistrés, ignorés",
+    "partial_folder": "Les fichiers sont dans : {{folder}}",
+    "partial_wait_advised": "Il est conseillé d'attendre avant de reprendre — le site a ralenti l'application. Une pause d'environ une minute aide généralement.",
+    "resume_continue": "Reprendre / continuer",
+    "resume_hint": "La reprise continue là où elle s'était arrêtée — les fichiers déjà enregistrés ne sont pas téléchargés à nouveau.",
+    "live_stage_of": "Étape {{index}} sur {{total}} · {{stage}}",
+    "live_stage": "Téléchargement de {{stage}}...",
+    "live_files_so_far": "{{count}} fichiers jusqu'à présent",
+    "batch_partial": "{{partial}} profils sur {{total}} se sont terminés partiellement — reprise conseillée",
+    "batch_progress": "Synchronisation {{index}} sur {{total}} · {{name}} · {{count}} fichiers jusqu'à présent dans ce lot",
+    "history_sort_label": "Trier l'historique",
+    "sort_newest": "Les plus récents d'abord",
+    "sort_oldest": "Les plus anciens d'abord",
+    "sort_name": "Nom",
+    "sort_size": "Taille",
+    "sort_platform": "Plateforme",
+    "output_dir_hint": "Les dossiers Nami sont créés dans ce dossier.",
+    "migration_found_title": "Dossiers Nami trouvés à l'ancien emplacement",
+    "migration_found_body": "{{profiles}} profils, {{archives}} archives de téléchargement ({{entries}} entrées enregistrées) ont été trouvés. Les déplacer garde les téléchargements reprenables ; les laisser les garde où ils sont, toujours ouvrables depuis l'Historique. Rien n'est jamais supprimé.",
+    "migration_move": "Les déplacer, puis enregistrer",
+    "migration_leave": "Les laisser, juste enregistrer",
+    "migration_cleanup_title": "Ancien dossier Nami doublé trouvé",
+    "migration_cleanup_body": "Une ancienne structure doublée Nami\\Nami a été trouvée dans ce dossier : {{profiles}} profils, {{archives}} archives de téléchargement ({{entries}} entrées enregistrées). La nettoyer la fusionne dans l'unique dossier Nami. Rien n'est jamais supprimé.",
+    "migration_cleanup_apply": "Nettoyer maintenant",
+    "migration_dismiss": "Pas maintenant",
+    "migration_done": "{{moved}} fichiers déplacés. {{conflicts}} conflits ont été conservés comme copies — rien n'a été supprimé."
   }
 }

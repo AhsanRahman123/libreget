@@ -1,4 +1,4 @@
-export type DownloadStatus = "queued" | "downloading" | "paused" | "complete" | "error" | "seeding";
+export type DownloadStatus = "queued" | "downloading" | "paused" | "complete" | "error" | "cancelled" | "seeding";
 
 export type QueueKind =
   | "video"
@@ -19,6 +19,8 @@ type BaseItem = {
   error?: string;
   startedAt: number;
   lastUpdateAt: number;
+  /** When the item reached a terminal state (complete/error/cancelled), if known. */
+  completedAt?: number;
   queueKind?: QueueKind;
   external?: boolean;
 };
@@ -84,6 +86,9 @@ export type GenericDownloadItem = BaseItem & {
   fragmentCount?: number | null;
   startedAtMs?: number | null;
   command?: CommandRecord | null;
+  batchIndex?: number | null;
+  batchCount?: number | null;
+  batchCurrentTitle?: string | null;
 };
 
 export type GenericProgressExtra = {
@@ -161,6 +166,7 @@ export function getCounts(): DownloadCounts {
       case "queued": queued++; break;
       case "paused": paused++; break;
       case "complete":
+      case "cancelled":
       case "error": finished++; break;
     }
   }
@@ -254,10 +260,24 @@ export function markComplete(courseName: string, success: boolean, error?: strin
   }
 }
 
-export function clearFinished() {
+/**
+ * Remove only the items a backend clear scope covers, from the local store.
+ * The Downloads page clears through the `clear_finished_downloads` backend
+ * command (which is authoritative); this mirrors its scope locally for
+ * non-queue items (courses) the backend does not track:
+ * "completed" → complete only, "failed" → error only (cancelled is NOT
+ * failed), "all" → complete + error + cancelled.
+ */
+export function clearFinished(scope: "completed" | "failed" | "all" = "all") {
   let changed = false;
   for (const [id, item] of downloads) {
-    if (item.status === "complete") {
+    const inScope =
+      scope === "all"
+        ? item.status === "complete" || item.status === "error" || item.status === "cancelled"
+        : scope === "completed"
+          ? item.status === "complete"
+          : item.status === "error";
+    if (inScope) {
       downloads.delete(id);
       clearSpeedHistory(id);
       changed = true;
@@ -271,7 +291,7 @@ export function clearFinished() {
 export function getFinishedCount(): number {
   let n = 0;
   for (const item of downloads.values()) {
-    if (item.status === "complete") n++;
+    if (item.status === "complete" || item.status === "error" || item.status === "cancelled") n++;
   }
   return n;
 }
@@ -305,6 +325,9 @@ type QueueItemInfo = {
   fragment_count?: number | null;
   started_at_ms?: number | null;
   command?: CommandRecord | null;
+  batch_index?: number | null;
+  batch_count?: number | null;
+  batch_current_title?: string | null;
 };
 
 function queueStatusToDownloadStatus(status: { type: string; data?: unknown }): DownloadStatus {
@@ -315,8 +338,23 @@ function queueStatusToDownloadStatus(status: { type: string; data?: unknown }): 
     case "Seeding": return "seeding";
     case "Complete": return "complete";
     case "Error": return "error";
+    case "Cancelled": return "cancelled";
     default: return "queued";
   }
+}
+
+/**
+ * Terminal-status precedence for merges: Cancelled is terminal — once an
+ * item is cancelled (optimistically or by the backend), a stale event must
+ * never flip it to Error (or resurrect it to an active state).
+ */
+export function isTerminalStatus(status: DownloadStatus): boolean {
+  return status === "complete" || status === "error" || status === "cancelled";
+}
+
+export function mergeStatus(existing: DownloadStatus | undefined, incoming: DownloadStatus): DownloadStatus {
+  if (existing === "cancelled") return "cancelled";
+  return incoming;
 }
 
 function extractError(status: { type: string; data?: unknown }): string | undefined {
@@ -344,7 +382,10 @@ export function syncQueueState(items: QueueItemInfo[]) {
   for (const qi of items) {
     suppressedGenericIds.delete(qi.id);
     const existing = downloads.get(qi.id);
-    const dlStatus = queueStatusToDownloadStatus(qi.status);
+    const prevGeneric = existing?.kind === "generic" ? existing : undefined;
+    // Cancelled is terminal in the merge: a stale Error/Active event for an
+    // item the user already cancelled must not flip it (ITEM 13ii).
+    const dlStatus = mergeStatus(prevGeneric?.status, queueStatusToDownloadStatus(qi.status));
 
     let speed = qi.speed_bytes_per_sec;
     if (existing && existing.kind === "generic" && existing.speed > 0 && speed > 0) {
@@ -353,21 +394,40 @@ export function syncQueueState(items: QueueItemInfo[]) {
 
     const effectiveSpeed = (dlStatus === "downloading" || dlStatus === "seeding") ? speed : 0;
 
+    // Recency (ITEM 6): do NOT stamp every item with the sync time — that
+    // made newest-first ordering follow backend list order instead of real
+    // finish times. Keep the previous stamp unless the item actually
+    // changed; restored items fall back to their backend start time.
+    const changed =
+      !prevGeneric ||
+      prevGeneric.status !== dlStatus ||
+      prevGeneric.percent !== Math.max(0, qi.percent) ||
+      prevGeneric.downloadedBytes !== qi.downloaded_bytes;
+    const lastUpdateAt = prevGeneric
+      ? changed
+        ? now
+        : prevGeneric.lastUpdateAt
+      : (qi.started_at_ms ?? now);
+    const completedAt = isTerminalStatus(dlStatus)
+      ? (prevGeneric && isTerminalStatus(prevGeneric.status) ? prevGeneric.completedAt : lastUpdateAt)
+      : undefined;
+
     downloads.set(qi.id, {
       kind: "generic",
       id: qi.id,
       name: qi.title,
       platform: qi.platform,
-      percent: Math.max(0, qi.percent),
+      percent: dlStatus === "cancelled" && prevGeneric ? prevGeneric.percent : Math.max(0, qi.percent),
       speed: effectiveSpeed,
       downloadedBytes: qi.downloaded_bytes,
       totalBytes: qi.total_bytes,
       phase: qi.phase ?? (existing?.kind === "generic" ? existing.phase : undefined) ?? "queued",
       etaSeconds: qi.eta_seconds ?? null,
       status: dlStatus,
-      error: extractError(qi.status),
-      startedAt: existing?.startedAt ?? now,
-      lastUpdateAt: now,
+      error: dlStatus === "cancelled" ? undefined : extractError(qi.status),
+      startedAt: existing?.startedAt ?? qi.started_at_ms ?? now,
+      lastUpdateAt,
+      completedAt,
       filePath: qi.file_path ?? undefined,
       fileCount: qi.file_count ?? undefined,
       thumbnail_url: qi.thumbnail_url,
@@ -384,11 +444,14 @@ export function syncQueueState(items: QueueItemInfo[]) {
       fragmentCount: qi.fragment_count ?? null,
       startedAtMs: qi.started_at_ms ?? null,
       command: qi.command ?? null,
+      batchIndex: qi.batch_index ?? null,
+      batchCount: qi.batch_count ?? null,
+      batchCurrentTitle: qi.batch_current_title ?? null,
     });
 
     if (dlStatus === "downloading" || dlStatus === "seeding") {
       pushSpeedPoint(qi.id, effectiveSpeed);
-    } else if (dlStatus === "complete" || dlStatus === "error") {
+    } else if (dlStatus === "complete" || dlStatus === "error" || dlStatus === "cancelled") {
       clearSpeedHistory(qi.id);
     }
   }
@@ -408,10 +471,43 @@ export function removeDownload(id: number) {
   }
 }
 
+/**
+ * Optimistic acknowledgement (ITEM 13ii): pause/cancel clicks update the
+ * local item in the same tick, before the backend round-trip resolves.
+ * A cancelled item is terminal — see mergeStatus.
+ */
+export function markGenericPaused(id: number) {
+  const item = downloads.get(id);
+  if (!item || item.kind !== "generic") return;
+  if (item.status === "cancelled" || item.status === "complete" || item.status === "error") return;
+  downloads.set(id, { ...item, status: "paused", speed: 0, lastUpdateAt: Date.now() });
+  flushNow();
+}
+
+export function markGenericCancelled(id: number) {
+  const item = downloads.get(id);
+  if (!item || item.kind !== "generic") return;
+  if (item.status === "complete") return;
+  const now = Date.now();
+  downloads.set(id, {
+    ...item,
+    status: "cancelled",
+    error: undefined,
+    speed: 0,
+    lastUpdateAt: now,
+    completedAt: now,
+  });
+  clearSpeedHistory(id);
+  flushNow();
+}
+
 export function markGenericComplete(id: number, success: boolean, error?: string, filePath?: string, fileCount?: number, totalBytes?: number | null) {
   const item = downloads.get(id);
   if (!item || item.kind !== "generic") return;
+  // Cancelled is terminal: a late completion/error event must not overwrite it.
+  if (item.status === "cancelled") return;
 
+  const now = Date.now();
   downloads.set(id, {
     ...item,
     percent: success ? 100 : item.percent,
@@ -421,7 +517,8 @@ export function markGenericComplete(id: number, success: boolean, error?: string
     fileCount,
     totalBytes: totalBytes ?? item.totalBytes,
     speed: 0,
-    lastUpdateAt: Date.now(),
+    lastUpdateAt: now,
+    completedAt: now,
   });
   clearSpeedHistory(id);
   flushNow();
@@ -480,10 +577,12 @@ export function upsertGenericProgress(
     speed = existing.speed * (1 - SPEED_SMOOTHING) + speedBytesPerSec * SPEED_SMOOTHING;
   }
 
-  // Preserve non-downloading statuses (paused, seeding, complete, error)
-  // to avoid race conditions with queue-state-update events
+  // Preserve non-downloading statuses (paused, seeding, complete, error,
+  // cancelled) to avoid race conditions with queue-state-update events.
+  // Cancelled in particular is terminal: a stale progress event from the
+  // killed process must never flip a cancelled item to downloading/error.
   const keepStatus = existing?.kind === "generic"
-    && (existing.status === "paused" || existing.status === "seeding" || existing.status === "complete" || existing.status === "error");
+    && (existing.status === "paused" || existing.status === "seeding" || existing.status === "complete" || existing.status === "error" || existing.status === "cancelled");
   const resolvedStatus: DownloadStatus = keepStatus ? existing!.status : "downloading";
 
   const effectiveSpeed = resolvedStatus === "downloading" ? speed : 0;

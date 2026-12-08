@@ -11,7 +11,6 @@
   import OutputLocationPicker from "$components/librebox/OutputLocationPicker.svelte";
   import LibreboxAdvanced from "$components/librebox/LibreboxAdvanced.svelte";
   import MediaPreview from "$components/librebox/MediaPreview.svelte";
-  import BatchDownload from "$components/librebox/BatchDownload.svelte";
   import SearchResults from "$components/librebox/SearchResults.svelte";
   import P2pSendDialog from "$components/p2p/P2pSendDialog.svelte";
   import P2pReceiveDialog from "$components/p2p/P2pReceiveDialog.svelte";
@@ -32,6 +31,11 @@
     extractUrls,
   } from "$lib/home/librebox-controller";
   import { pluralKey } from "$lib/home/plural";
+  import {
+    estimateCacheKey,
+    estimateFormatSize,
+    sumEstimates,
+  } from "$lib/home/size-estimate";
   import { getDownloads, formatBytes } from "$lib/stores/download-store.svelte";
   import { getDownloadStats } from "$lib/stores/download-stats.svelte";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
@@ -90,6 +94,128 @@
   let torrentEntries = $state<{ index: number; path: string; size_bytes: number }[]>([]);
   let selectedTorrentFiles = $state<Set<number>>(new Set());
   let torrentLoading = $state(false);
+  // ── Size estimation (ITEM 7 / ITEM 12) ────────────────────────────────
+  // Background per-video estimates via the single-download flow's own
+  // `get_media_formats` command, cached per video+quality/mode/codec, with
+  // a generation counter so stale runs never overwrite a newer selection.
+  type EstimateState = { total: number; done: number; totalCount: number; running: boolean };
+  const EMPTY_ESTIMATE: EstimateState = { total: 0, done: 0, totalCount: 0, running: false };
+  let playlistEstimate = $state<EstimateState>({ ...EMPTY_ESTIMATE });
+  let batchEstimate = $state<EstimateState>({ ...EMPTY_ESTIMATE });
+  let playlistEstimateGen = 0;
+  let batchEstimateGen = 0;
+  const estimateCache = new Map<string, number | null>();
+
+  // Batch picker (ITEM 12): ticked URLs of the current batch state.
+  let selectedBatchUrls = $state<Set<string>>(new Set());
+  let lastBatchKey = "";
+
+  async function runEstimates(
+    urls: string[],
+    myGen: number,
+    currentGen: () => number,
+    apply: (s: EstimateState) => void,
+  ) {
+    const opts = {
+      quality: selectedQuality,
+      mode: downloadMode,
+      preferredCodec: getSettings()?.download.preferred_video_codec ?? null,
+    };
+    const estimates = new Map<string, number | null>();
+    let done = 0;
+    apply({ total: 0, done: 0, totalCount: urls.length, running: urls.length > 0 });
+    let next = 0;
+    const worker = async () => {
+      while (next < urls.length) {
+        const u = urls[next++];
+        const key = estimateCacheKey(u, opts);
+        let est = estimateCache.get(key);
+        if (est === undefined) {
+          try {
+            const fmts = await invoke<FormatInfo[]>("get_media_formats", { url: u });
+            est = estimateFormatSize(fmts, opts);
+          } catch {
+            est = null; // skip silently per-link where the lookup fails
+          }
+          estimateCache.set(key, est);
+        }
+        if (currentGen() !== myGen) return;
+        estimates.set(u, est);
+        done++;
+        apply({
+          total: sumEstimates(estimates.values()),
+          done,
+          totalCount: urls.length,
+          running: done < urls.length,
+        });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, urls.length) }, () => worker()));
+    if (currentGen() === myGen) {
+      apply({ total: sumEstimates(estimates.values()), done, totalCount: urls.length, running: false });
+    }
+  }
+
+  function refreshPlaylistEstimate() {
+    const gen = ++playlistEstimateGen;
+    const urls = playlistEntries
+      .filter((e) => selectedPlaylistItems.has(e.index))
+      .map((e) => e.url);
+    void runEstimates(urls, gen, () => playlistEstimateGen, (s) => { playlistEstimate = s; });
+  }
+
+  function refreshBatchEstimate() {
+    const gen = ++batchEstimateGen;
+    void runEstimates([...selectedBatchUrls], gen, () => batchEstimateGen, (s) => { batchEstimate = s; });
+  }
+
+  $effect(() => {
+    void selectedQuality;
+    void downloadMode;
+    void selectedPlaylistItems;
+    if (playlistEntries.length > 0) refreshPlaylistEstimate();
+  });
+
+  $effect(() => {
+    if (libreState.kind === "batch") {
+      const key = libreState.urls.join("\n");
+      if (key !== lastBatchKey) {
+        lastBatchKey = key;
+        selectedBatchUrls = new Set(libreState.urls);
+      }
+      void selectedQuality;
+      void downloadMode;
+      void selectedBatchUrls;
+      refreshBatchEstimate();
+    }
+  });
+
+  function toggleBatchUrl(u: string) {
+    const next = new Set(selectedBatchUrls);
+    if (next.has(u)) next.delete(u);
+    else next.add(u);
+    selectedBatchUrls = next;
+  }
+
+  function removeBatchUrl(u: string) {
+    if (libreState.kind !== "batch") return;
+    const urls = libreState.urls.filter((x) => x !== u);
+    const next = new Set(selectedBatchUrls);
+    next.delete(u);
+    selectedBatchUrls = next;
+    if (urls.length === 0) {
+      lastBatchKey = "";
+      libreState = { kind: "idle" };
+      url = "";
+    } else if (urls.length === 1) {
+      lastBatchKey = "";
+      url = urls[0];
+      handleInput();
+    } else {
+      libreState = { kind: "batch", urls };
+    }
+  }
+
   let selectedFormatId = $state<string | null>(null);
   let formats = $state<FormatInfo[]>([]);
   let loadingFormats = $state(false);
@@ -566,6 +692,14 @@
     }
   }
 
+  // Torrent picker selected-files total (ITEM 7): pure local addition over
+  // the sizes already present in the torrent contents data.
+  let selectedTorrentTotal = $derived(
+    torrentEntries
+      .filter((e) => selectedTorrentFiles.has(e.index))
+      .reduce((sum, e) => sum + (e.size_bytes || 0), 0),
+  );
+
   function toggleTorrentFile(idx: number) {
     const next = new Set(selectedTorrentFiles);
     if (next.has(idx)) next.delete(idx);
@@ -850,7 +984,10 @@
 
   async function handleBatchDownload() {
     if (libreState.kind !== "batch") return;
-    const batchUrls = libreState.urls;
+    // ITEM 12: only the ticked links download, with the shared options
+    // (mode/quality/output) chosen in the batch panel.
+    const batchUrls = libreState.urls.filter((u) => selectedBatchUrls.has(u));
+    if (batchUrls.length === 0) return;
 
     const settings = getSettings();
     const hasExplicitOutputDir = !!selectedOutputDir;
@@ -1155,8 +1292,39 @@
 
           {:else if libreState.kind === "batch"}
             <div class="batch-options">
+              <div class="feedback feedback-enter" data-supported="true">
+                <span class="feedback-text">
+                  {$t('librebox.batch_detected', { count: libreState.urls.length })}
+                  {#if batchEstimate.running}
+                    · {$t('librebox.estimate_progress', { done: batchEstimate.done, total: batchEstimate.totalCount })}
+                  {:else if batchEstimate.total > 0}
+                    · {$t('librebox.estimate_total', { size: formatBytes(batchEstimate.total) })}
+                  {/if}
+                </span>
+              </div>
+              <div class="playlist-bulk">
+                <button type="button" class="playlist-link" onclick={() => { selectedBatchUrls = new Set(libreState.kind === "batch" ? libreState.urls : []); }}>{$t('librebox.batch_select_all')}</button>
+                <button type="button" class="playlist-link" onclick={() => { selectedBatchUrls = new Set(); }}>{$t('librebox.batch_select_none')}</button>
+              </div>
+              <ul class="playlist-list batch-list">
+                {#each libreState.urls as u (u)}
+                  <li>
+                    <div class="playlist-item">
+                      <input type="checkbox" checked={selectedBatchUrls.has(u)} onchange={() => toggleBatchUrl(u)} />
+                      <span class="playlist-title" title={u}>{u}</span>
+                      <button type="button" class="batch-remove" onclick={() => removeBatchUrl(u)} aria-label={$t('common.close')}>✕</button>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
               <DownloadModeSelector bind:downloadMode />
-              <BatchDownload count={libreState.urls.length} onDownload={handleBatchDownload} />
+              {#if downloadMode !== "audio"}
+                <QualityPicker bind:selectedQuality selectedFormatId={null} />
+              {/if}
+              <OutputLocationPicker bind:selectedOutputDir />
+              <button class="button action-btn" disabled={selectedBatchUrls.size === 0} onclick={handleBatchDownload}>
+                {$t('librebox.batch_selected', { count: selectedBatchUrls.size })}
+              </button>
             </div>
 
           {:else if libreState.kind === "searching"}
@@ -1202,6 +1370,11 @@
                   <div class="playlist-head">
                     <span class="playlist-count">
                       {$t('librebox.playlist_selected', { selected: selectedPlaylistItems.size, total: playlistEntries.length })}
+                      {#if playlistEstimate.running}
+                        · {$t('librebox.estimate_progress', { done: playlistEstimate.done, total: playlistEstimate.totalCount })}
+                      {:else if playlistEstimate.total > 0}
+                        · {$t('librebox.playlist_size_estimate', { size: formatBytes(playlistEstimate.total) })}
+                      {/if}
                     </span>
                     {#if !playlistLoading && playlistEntries.length > 0}
                       <div class="playlist-bulk">
@@ -1234,6 +1407,9 @@
                   <div class="playlist-head">
                     <span class="playlist-count">
                       {$t('librebox.torrent_selected', { selected: selectedTorrentFiles.size, total: torrentEntries.length })}
+                      {#if selectedTorrentTotal > 0}
+                        · {formatBytes(selectedTorrentTotal)}
+                      {/if}
                     </span>
                     {#if !torrentLoading && torrentEntries.length > 0}
                       <div class="playlist-bulk">
@@ -1397,6 +1573,46 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
+  }
+
+  .batch-list {
+    max-height: 240px;
+    overflow-y: auto;
+    text-align: left;
+  }
+
+  .batch-remove {
+    flex-shrink: 0;
+    background: none;
+    border: none;
+    color: var(--text-dim);
+    cursor: pointer;
+    padding: 0 4px;
+    font-size: var(--text-sm);
+  }
+
+  .batch-remove:hover {
+    color: var(--text);
+  }
+
+  .batch-options .action-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: var(--padding) calc(var(--padding) * 2);
+    font-size: var(--text-base);
+    font-weight: 500;
+    background: var(--button);
+    border: none;
+    border-radius: var(--border-radius);
+    color: var(--button-text);
+    cursor: pointer;
+  }
+
+  .batch-options .action-btn:disabled {
+    cursor: default;
+    opacity: 0.5;
   }
 
   /* detection line under the librebox */

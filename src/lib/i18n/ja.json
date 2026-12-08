@@ -3128,7 +3128,8 @@
       "paused": "一時停止",
       "complete": "完了",
       "error": "エラー",
-      "seeding": "シード中"
+      "seeding": "シード中",
+      "cancelled": "Cancelled"
     },
     "section_queued": "待機中",
     "section_finished": "完了済み",
@@ -3261,7 +3262,24 @@
     "leftovers_title": "このダウンロードが残したものを削除しますか？",
     "leftovers_body": "このダウンロードは不完全なファイルを {{count}} 個（合計 {{size}}）残しました。完了したファイルには手を付けません。",
     "leftovers_keep": "削除してファイルは残す",
-    "leftovers_delete": "削除してファイルも消す"
+    "leftovers_delete": "削除してファイルも消す",
+    "clear_confirm_completed": "Clear {{count}} completed downloads?",
+    "clear_confirm_failed": "Clear {{count}} failed downloads?",
+    "clear_confirm_all": "Clear {{count}} finished downloads?",
+    "sort_label": "Sort downloads",
+    "sort": {
+      "newest": "Newest first",
+      "oldest": "Oldest first",
+      "name": "Name",
+      "size": "Size",
+      "platform": "Platform"
+    },
+    "open_file": "Open file",
+    "batch": {
+      "progress": "File {{current}} of {{total}}",
+      "summary": "{{downloaded}} of {{total}} downloaded",
+      "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
+    }
   },
   "toast": {
     "download_preparing": "ダウンロードを準備中...",
@@ -4400,7 +4418,13 @@
     "video_or_list_mix": "この動画は自動ミックスの一部です。何をダウンロードしますか？",
     "video_or_list_video": "この動画のみ",
     "video_or_list_list": "リスト全体",
-    "video_or_list_mix_list": "ミックス"
+    "video_or_list_mix_list": "ミックス",
+    "estimate_total": "Estimated total: {{size}}",
+    "estimate_progress": "Estimating… {{done}} of {{total}}",
+    "batch_selected": "Download selected ({{count}})",
+    "batch_select_all": "Select all",
+    "batch_select_none": "Select none",
+    "playlist_size_estimate": "Estimated total: {{size}}"
   },
   "about": {
     "tab": {
@@ -5025,6 +5049,12 @@
         "unbookmark": "お気に入りから削除",
         "selected": "{{n}} 件選択中",
         "select_all_visible": "すべて選択",
+        "sort_label": "並び替え",
+        "sort_newest": "新しい順",
+        "sort_oldest": "古い順",
+        "sort_name": "名前",
+        "sort_size": "サイズ",
+        "select_mode": "選択",
         "bulk_download": "ダウンロード",
         "bulk_bookmark": "お気に入り",
         "clear_selection": "選択をクリア",
@@ -5439,6 +5469,34 @@
     "browser_cookies_disabled": "無効",
     "test_extract_cookies": "ブリッジをテスト",
     "testing_cookies": "テスト中...",
-    "cookies_bridge_hint": "拡張機能なしでブラウザからセッション Cookie を自動的に読み込みます。"
+    "cookies_bridge_hint": "拡張機能なしでブラウザからセッション Cookie を自動的に読み込みます。",
+    "partial_title": "このダウンロードは一部のみ完了しました",
+    "partial_stage_files": "{{count}} 件のファイルをダウンロード",
+    "partial_stage_skipped": "{{count}} 件は保存済みのためスキップ",
+    "partial_folder": "ファイルの保存先: {{folder}}",
+    "partial_wait_advised": "再開する前に待つことをおすすめします — サイトがアプリを遅くしました。約1分の休止が通常は効果的です。",
+    "resume_continue": "再開 / 続行",
+    "resume_hint": "再開すると止まった場所から続行します — 保存済みのファイルは再ダウンロードされません。",
+    "live_stage_of": "ステージ {{index}} / {{total}} · {{stage}}",
+    "live_stage": "{{stage}} をダウンロード中...",
+    "live_files_so_far": "これまでに {{count}} 件のファイル",
+    "batch_partial": "{{total}} 件中 {{partial}} 件のプロフィールが一部のみ完了しました — 再開をおすすめします",
+    "batch_progress": "同期中 {{index}} / {{total}} · {{name}} · このバッチでこれまでに {{count}} 件のファイル",
+    "history_sort_label": "履歴の並び替え",
+    "sort_newest": "新しい順",
+    "sort_oldest": "古い順",
+    "sort_name": "名前",
+    "sort_size": "サイズ",
+    "sort_platform": "プラットフォーム",
+    "output_dir_hint": "Nami フォルダはこのフォルダの中に作成されます。",
+    "migration_found_title": "古い場所に Nami フォルダが見つかりました",
+    "migration_found_body": "{{profiles}} 件のプロフィール、{{archives}} 件のダウンロードアーカイブ（保存済みエントリ {{entries}} 件）が見つかりました。移動するとダウンロードを再開可能に保てます。そのままにすると現在の場所に残り、履歴から開けます。何も削除されることはありません。",
+    "migration_move": "移動してから保存",
+    "migration_leave": "そのままにして保存だけする",
+    "migration_cleanup_title": "古い二重の Nami フォルダが見つかりました",
+    "migration_cleanup_body": "このフォルダの下に古い二重の Nami\\Nami レイアウトが見つかりました: {{profiles}} 件のプロフィール、{{archives}} 件のダウンロードアーカイブ（保存済みエントリ {{entries}} 件）。クリーンアップすると単一の Nami フォルダに統合されます。何も削除されることはありません。",
+    "migration_cleanup_apply": "今すぐクリーンアップ",
+    "migration_dismiss": "今はしない",
+    "migration_done": "{{moved}} 件のファイルを移動しました。{{conflicts}} 件の競合はコピーとして保持されました — 何も削除されていません。"
   }
 }

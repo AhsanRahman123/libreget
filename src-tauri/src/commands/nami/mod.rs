@@ -232,16 +232,13 @@ pub fn nami_save_app_settings(
 }
 
 fn default_nami_output_dir() -> Option<String> {
+    // The configured output_directory is the true base; the dispatcher
+    // appends `Nami/<Platform>/<user>/<media>` exactly once. The default
+    // is therefore the plain Downloads folder — the old default of
+    // `Downloads\Nami` produced a doubled `Nami\Nami` layout.
     dirs::download_dir()
-        .map(|d| d.join("Nami").to_string_lossy().to_string())
-        .or_else(|| {
-            dirs::home_dir().map(|h| {
-                h.join("Downloads")
-                    .join("Nami")
-                    .to_string_lossy()
-                    .to_string()
-            })
-        })
+        .map(|d| d.to_string_lossy().to_string())
+        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads").to_string_lossy().to_string()))
 }
 
 #[command]
@@ -562,6 +559,264 @@ pub fn update_profile_last_pulled(
     Ok(())
 }
 
+/// Report produced by [`nami_migrate_output_layout`] (dry-run or real).
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct NamiMigrationReport {
+    pub old_base: String,
+    pub new_base: String,
+    pub dry_run: bool,
+    /// Profile folders (`Nami/<Platform>/<user>`) found in source layouts.
+    pub profiles_found: usize,
+    /// Download-archive files found (gallery-dl sqlite + yt-dlp text).
+    pub archives_found: usize,
+    /// Total entries across sqlite archives that could be opened and
+    /// counted; archives that could not be read are listed in `notes`.
+    pub archive_entries_counted: u64,
+    pub files_moved: usize,
+    /// Destination files kept because an archive conflict was resolved by
+    /// keeping both copies (the smaller/older one gets a suffix).
+    pub conflicts: usize,
+    pub notes: Vec<String>,
+}
+
+fn is_archive_file(name: &str) -> bool {
+    name == args::GDL_ARCHIVE || name == args::YTDLP_ARCHIVE || name == "archive.txt"
+}
+
+fn count_sqlite_archive_entries(path: &Path) -> Option<u64> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+    conn.query_row("SELECT COUNT(*) FROM archive", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .ok()
+    .map(|n| n.max(0) as u64)
+}
+
+fn move_file_preserving(src: &Path, dest: &Path) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create {}: {}", parent.display(), e))?;
+    }
+    match fs::rename(src, dest) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // Cross-device fallback: copy, then remove the source copy.
+            // This is a move, not a delete-anything operation: the source
+            // tree's other files and folders are never touched.
+            fs::copy(src, dest).map_err(|e| format!("Failed to copy {}: {}", src.display(), e))?;
+            fs::remove_file(src)
+                .map_err(|e| format!("Failed to finish move of {}: {}", src.display(), e))
+        }
+    }
+}
+
+fn suffixed_path(dest: &Path, tag: &str) -> PathBuf {
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let mut candidate = dest.with_file_name(format!("{}.{}", name, tag));
+    let mut n = 1;
+    while candidate.exists() {
+        candidate = dest.with_file_name(format!("{}.{}.{}", name, tag, n));
+        n += 1;
+    }
+    candidate
+}
+
+/// Move Nami profile folders from an old base directory to a new one,
+/// preserving the `Nami/<Platform>/<user>/<media>` shape — including the
+/// gallery-dl archive files, byte-for-byte (they are renamed/copied, never
+/// rewritten). Specifically detects the legacy doubled layout
+/// `<old>\Nami\Nami\{...}` and merges it into the clean
+/// `<new>\Nami\{...}` layout; a plain base change (`<old>\Nami\{...}` →
+/// `<new>\Nami\{...}`) is handled by the same walk.
+///
+/// Rules: nothing is ever deleted. When an archive already exists at the
+/// destination, the larger one (by entry count when countable, else by
+/// size) stays at the canonical path and the other is kept beside it with
+/// a `.conflict-<timestamp>` suffix — an archive is never overwritten by
+/// an older/emptier one. Other existing files are likewise kept under a
+/// suffix rather than overwritten.
+pub fn nami_migrate_output_layout(
+    old_base: &Path,
+    new_base: &Path,
+    dry_run: bool,
+) -> Result<NamiMigrationReport, String> {
+    let mut report = NamiMigrationReport {
+        old_base: old_base.to_string_lossy().to_string(),
+        new_base: new_base.to_string_lossy().to_string(),
+        dry_run,
+        profiles_found: 0,
+        archives_found: 0,
+        archive_entries_counted: 0,
+        files_moved: 0,
+        conflicts: 0,
+        notes: Vec::new(),
+    };
+
+    // Source Nami roots, cleanest-merge first: the doubled layout merges
+    // into the clean one; the clean layout moves when the base changed.
+    let doubled_root = old_base.join("Nami").join("Nami");
+    let clean_root = old_base.join("Nami");
+    let target_root = new_base.join("Nami");
+
+    let mut sources: Vec<PathBuf> = Vec::new();
+    if doubled_root.is_dir() {
+        sources.push(doubled_root);
+    }
+    if clean_root.is_dir() && old_base != new_base {
+        sources.push(clean_root);
+    }
+    if sources.is_empty() {
+        report
+            .notes
+            .push("No Nami folder found under the old base directory.".to_string());
+        return Ok(report);
+    }
+
+    for source_root in &sources {
+        // Collect files first so moving cannot disturb the walk.
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut stack = vec![source_root.clone()];
+        while let Some(dir) = stack.pop() {
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p.is_file() {
+                        files.push(p);
+                    }
+                }
+            }
+        }
+        files.sort();
+
+        // Profiles = <Platform>/<user> directories containing files.
+        let mut profiles: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+        for f in &files {
+            if let Ok(rel) = f.strip_prefix(source_root) {
+                let comps: Vec<_> = rel.components().collect();
+                if comps.len() >= 2 {
+                    profiles.insert(source_root.join(&comps[0]).join(&comps[1]));
+                }
+            }
+        }
+        report.profiles_found += profiles.len();
+
+        for src in &files {
+            let rel = match src.strip_prefix(source_root) {
+                Ok(r) => r.to_path_buf(),
+                Err(_) => continue,
+            };
+            let dest = target_root.join(&rel);
+            let name = src
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let archive = is_archive_file(&name);
+            if archive {
+                report.archives_found += 1;
+                if name == args::GDL_ARCHIVE {
+                    match count_sqlite_archive_entries(src) {
+                        Some(n) => report.archive_entries_counted += n,
+                        None => report.notes.push(format!(
+                            "Could not count entries in {} (archive will still be preserved).",
+                            src.display()
+                        )),
+                    }
+                } else if let Ok(content) = fs::read_to_string(src) {
+                    report.archive_entries_counted += content
+                        .lines()
+                        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                        .count() as u64;
+                }
+            }
+
+            if dry_run {
+                if dest.exists() && archive {
+                    report.conflicts += 1;
+                } else if !dest.exists() {
+                    report.files_moved += 1;
+                }
+                continue;
+            }
+
+            if !dest.exists() {
+                move_file_preserving(src, &dest)?;
+                report.files_moved += 1;
+                continue;
+            }
+
+            // Destination exists: never overwrite, least of all an archive.
+            if archive {
+                report.conflicts += 1;
+                let src_rank = count_sqlite_archive_entries(src)
+                    .map(|n| (n, 0u64))
+                    .unwrap_or_else(|| (0, fs::metadata(src).map(|m| m.len()).unwrap_or(0)));
+                let dest_rank = count_sqlite_archive_entries(&dest)
+                    .map(|n| (n, 0u64))
+                    .unwrap_or_else(|| (0, fs::metadata(&dest).map(|m| m.len()).unwrap_or(0)));
+                if src_rank > dest_rank {
+                    // Incoming archive is larger: keep the existing one
+                    // under a suffix, then put the larger at the canonical
+                    // path. Both copies survive.
+                    let aside =
+                        suffixed_path(&dest, &format!("conflict-{}", Utc::now().timestamp()));
+                    move_file_preserving(&dest, &aside)?;
+                    move_file_preserving(src, &dest)?;
+                    report.notes.push(format!(
+                        "Archive conflict at {}: kept the larger archive ({} entries/size) at the canonical path; the previous one was preserved as {}.",
+                        dest.display(),
+                        src_rank.0.max(src_rank.1),
+                        aside.display()
+                    ));
+                } else {
+                    // Existing archive is at least as large: it stays at
+                    // the canonical path; the incoming copy is preserved
+                    // beside it under a suffix.
+                    let aside =
+                        suffixed_path(&dest, &format!("conflict-{}", Utc::now().timestamp()));
+                    move_file_preserving(src, &aside)?;
+                    report.notes.push(format!(
+                        "Archive conflict at {}: existing archive kept; incoming copy preserved as {}.",
+                        dest.display(),
+                        aside.display()
+                    ));
+                }
+                report.files_moved += 1;
+                continue;
+            }
+
+            // Non-archive duplicate: keep both, incoming gets a suffix.
+            report.conflicts += 1;
+            let aside = suffixed_path(&dest, &format!("conflict-{}", Utc::now().timestamp()));
+            move_file_preserving(src, &aside)?;
+            report.files_moved += 1;
+        }
+    }
+
+    Ok(report)
+}
+
+#[command]
+pub fn nami_migrate_output_directory(
+    old_dir: String,
+    new_dir: String,
+    dry_run: Option<bool>,
+) -> Result<NamiMigrationReport, String> {
+    nami_migrate_output_layout(
+        Path::new(old_dir.trim()),
+        Path::new(new_dir.trim()),
+        dry_run.unwrap_or(true),
+    )
+}
+
 #[command]
 pub async fn nami_pull_creator(
     app: AppHandle,
@@ -595,6 +850,142 @@ pub async fn nami_pull_all_creators(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn make_archive(path: &Path, entries: &[&str]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS archive (entry TEXT PRIMARY KEY) WITHOUT ROWID;",
+        )
+        .unwrap();
+        for e in entries {
+            conn.execute("INSERT OR IGNORE INTO archive (entry) VALUES (?1)", [e])
+                .unwrap();
+        }
+    }
+
+    fn temp_base(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nami_migrate_{}_{}",
+            tag,
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_migration_merges_doubled_layout_preserving_archive() {
+        let base = temp_base("doubled");
+        // Legacy doubled layout: <base>/Nami/Nami/TikTok/creator/photos
+        let photos = base
+            .join("Nami")
+            .join("Nami")
+            .join("TikTok")
+            .join("creator")
+            .join("photos");
+        fs::create_dir_all(&photos).unwrap();
+        fs::write(photos.join("a.jpg"), b"img").unwrap();
+        let archive = photos.join(args::GDL_ARCHIVE);
+        make_archive(&archive, &["tiktok 1", "tiktok 2", "tiktok 3"]);
+        let archive_bytes = fs::read(&archive).unwrap();
+
+        // Dry run reports without moving anything.
+        let dry = nami_migrate_output_layout(&base, &base, true).unwrap();
+        assert!(dry.dry_run);
+        assert_eq!(dry.profiles_found, 1);
+        assert_eq!(dry.archives_found, 1);
+        assert_eq!(dry.archive_entries_counted, 3);
+        assert!(archive.exists(), "dry run must not move files");
+
+        let report = nami_migrate_output_layout(&base, &base, false).unwrap();
+        assert_eq!(report.profiles_found, 1);
+        assert_eq!(report.archives_found, 1);
+        assert_eq!(report.archive_entries_counted, 3);
+
+        let clean_photos = base
+            .join("Nami")
+            .join("TikTok")
+            .join("creator")
+            .join("photos");
+        assert!(clean_photos.join("a.jpg").exists());
+        let moved_archive = clean_photos.join(args::GDL_ARCHIVE);
+        assert!(moved_archive.exists());
+        // Archive preserved byte-for-byte.
+        assert_eq!(fs::read(&moved_archive).unwrap(), archive_bytes);
+        assert_eq!(count_sqlite_archive_entries(&moved_archive), Some(3));
+        assert!(!archive.exists(), "source file was moved, not copied");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_migration_archive_conflict_keeps_larger_and_both_copies() {
+        let base = temp_base("conflict");
+        // Clean layout already has a SMALLER archive at the destination.
+        let clean_photos = base
+            .join("Nami")
+            .join("TikTok")
+            .join("creator")
+            .join("photos");
+        make_archive(&clean_photos.join(args::GDL_ARCHIVE), &["tiktok 1"]);
+        // Doubled layout has the LARGER archive (the real one).
+        let doubled_photos = base
+            .join("Nami")
+            .join("Nami")
+            .join("TikTok")
+            .join("creator")
+            .join("photos");
+        make_archive(
+            &doubled_photos.join(args::GDL_ARCHIVE),
+            &["tiktok 1", "tiktok 2", "tiktok 3", "tiktok 4"],
+        );
+
+        let report = nami_migrate_output_layout(&base, &base, false).unwrap();
+        assert_eq!(report.conflicts, 1);
+        // Canonical path now holds the larger archive.
+        assert_eq!(
+            count_sqlite_archive_entries(&clean_photos.join(args::GDL_ARCHIVE)),
+            Some(4)
+        );
+        // The smaller archive survives beside it under a suffix.
+        let siblings: Vec<_> = fs::read_dir(&clean_photos)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("conflict"))
+            .collect();
+        assert_eq!(siblings.len(), 1, "smaller archive kept as {:?}", siblings);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_migration_base_change_moves_clean_layout() {
+        let old_base = temp_base("oldbase");
+        let new_base = temp_base("newbase");
+        let photos = old_base
+            .join("Nami")
+            .join("Instagram")
+            .join("creator")
+            .join("photos");
+        fs::create_dir_all(&photos).unwrap();
+        fs::write(photos.join("x.jpg"), b"img").unwrap();
+
+        let report = nami_migrate_output_layout(&old_base, &new_base, false).unwrap();
+        assert_eq!(report.profiles_found, 1);
+        assert!(new_base
+            .join("Nami")
+            .join("Instagram")
+            .join("creator")
+            .join("photos")
+            .join("x.jpg")
+            .exists());
+
+        let _ = fs::remove_dir_all(&old_base);
+        let _ = fs::remove_dir_all(&new_base);
+    }
 
     #[test]
     fn test_normalize_profile_url() {

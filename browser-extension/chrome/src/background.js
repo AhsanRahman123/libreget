@@ -15,6 +15,12 @@ import { loadH264State, isH264Enabled, isBlock60, setH264 } from "./h264-toggle.
 import { registerContextMenu, getContextMenuId } from "./context-menu.js";
 import { loadOpenAppState, isOpenAppEnabled } from "./open-app-toggle.js";
 import { openLibregetScheme } from "./send-via-scheme.js";
+import { notifyDownloadStarted } from "./download-notify.js";
+import {
+  loadFloatingButtonState,
+  FLOATING_BUTTON_ENABLED_KEY,
+  FLOATING_BUTTON_POSITION_KEY,
+} from "./floating-button.js";
 import { isSyntheticManifestUrl } from "./synthetic-manifest.js";
 import {
   sendViaBridge,
@@ -87,6 +93,18 @@ if (chrome.storage?.onChanged) {
   });
 }
 
+// The floating button's enable flag is written from the options page; when
+// it flips, the content-script registration has to follow even if this
+// service-worker instance was the one that registered it in a past life.
+if (chrome.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local") return;
+    if (FLOATING_BUTTON_ENABLED_KEY in changes || FLOATING_BUTTON_POSITION_KEY in changes) {
+      loadFloatingButtonState().catch(() => {});
+    }
+  });
+}
+
 const INSTALL_URL = "https://github.com/OpenSelena/libreget/releases/latest";
 const PROTOCOL_VERSION = 1;
 
@@ -126,6 +144,7 @@ registerSnifferListeners(onMediaDetected);
 loadSnifferState().catch(() => {});
 loadDeepSearchState().catch(() => {});
 loadH264State().catch(() => {});
+loadFloatingButtonState().catch(() => {});
 restoreMedia().catch(() => {});
 registerContextMenu();
 
@@ -300,6 +319,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "sendToLibreGet") {
     handleSendToApp(msg).then(sendResponse);
     return true;
+  }
+
+  if (msg.type === "openFloatingButtonSettings") {
+    // Sent by the floating button's "Button settings..." menu item; the
+    // options page hosts the floating-button settings section.
+    try {
+      const opened = chrome.runtime.openOptionsPage?.();
+      if (opened && typeof opened.catch === "function") opened.catch(() => {});
+      sendResponse({ ok: true });
+    } catch {
+      sendResponse({ ok: false });
+    }
+    return false;
   }
 
   // Deep search runs in the page and finds playlists the network layer never
@@ -495,11 +527,31 @@ async function handleSendToApp(msg) {
 
   const cookieSummary = summarizeCookies(cookies);
 
+  // Every send funnels through here, so this is the one place the
+  // "Download started" notification is decided: a successful send with the
+  // Open-app toggle OFF leaves no other trace (the app window stays down),
+  // while with the toggle ON the opening window is itself the signal and a
+  // notification would just be noise. See src/download-notify.js.
+  const finishSend = async (result) => {
+    if (result?.ok) {
+      await notifyDownloadStarted({
+        ok: true,
+        openApp: message.openApp,
+        title: message.title || "",
+        url,
+        iconUrl: chrome.runtime.getURL("icons/active-128.png"),
+        notifications:
+          globalThis.browser?.notifications || globalThis.chrome?.notifications,
+      }).catch(() => {});
+    }
+    return result;
+  };
+
   // Primary path: localhost HTTP bridge (no extension-ID dependency, full
   // cookie + metadata payload).
   const bridgeResult = await sendViaBridge(message);
   if (bridgeResult?.ok) {
-    return { ok: true, viaBridge: true, cookieSummary };
+    return finishSend({ ok: true, viaBridge: true, cookieSummary });
   }
 
   // Fallback: libreget:// scheme handler. The desktop app is launched (or
@@ -509,14 +561,14 @@ async function handleSendToApp(msg) {
   // scheme URL so the desktop app can honour OFF on this path too (#245).
   const schemeResult = await openLibregetScheme(url, { openApp: message.openApp });
   if (schemeResult?.ok) {
-    return { ok: true, viaScheme: true, cookieSummary, bridgeReason: bridgeResult?.reason };
+    return finishSend({ ok: true, viaScheme: true, cookieSummary, bridgeReason: bridgeResult?.reason });
   }
-  return {
+  return finishSend({
     ok: false,
     error: bridgeResult?.message || schemeResult?.message || "LibreGet is not reachable",
     bridgeReason: bridgeResult?.reason,
     schemeReason: schemeResult?.reason,
-  };
+  });
 }
 
 async function refreshActiveTab() {

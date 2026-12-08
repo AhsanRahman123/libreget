@@ -14,7 +14,18 @@
   import TelegramCloneWizard from "$lib/telegram-components/TelegramCloneWizard.svelte";
   import TelegramAccountPanel from "$lib/telegram-components/TelegramAccountPanel.svelte";
   import TelegramSyncIndicator from "$lib/telegram-components/TelegramSyncIndicator.svelte";
-  import { telegramCreateFolder, isLibregetFolder, type TelegramGlobalSearchHit } from "$lib/telegram-bridge";
+  import { telegramCreateFolder, isLibregetFolder, sortTelegramMedia, loadTelegramMediaSort, saveTelegramMediaSort, type TelegramMediaSort, type TelegramGlobalSearchHit } from "$lib/telegram-bridge";
+  import {
+    initTelegramTransfers,
+    getTelegramTransfers,
+    getTelegramTransferHistory,
+    getTelegramActiveCount,
+    getTelegramTransferForMessage,
+    startTelegramTransfer,
+    registerTelegramBatch,
+    clearTelegramTransferHistory,
+    type TelegramTransfer,
+  } from "$lib/stores/telegram-transfers.svelte";
   import { onMount } from "svelte";
   import { t } from "$lib/i18n";
 
@@ -97,10 +108,28 @@
   let isBatchActive = $derived(activeBatchId !== null);
   let batchPercent = $derived(batchTotal > 0 ? (batchDone / batchTotal) * 100 : 0);
 
-  let downloadingIds: Set<number> = $state(new Set());
-  let downloadIdToMessageId: Map<number, number> = $state(new Map());
-  let downloadProgress: Map<number, number> = $state(new Map());
-  let downloadUnlisteners: UnlistenFn[] = [];
+  // ITEM 10: transfer tracking lives in the module-level telegram-transfers
+  // store (subscribed once at app level) — navigation must NOT reset it.
+  let mediaSort = $state<TelegramMediaSort>(loadTelegramMediaSort());
+  function setMediaSort(sort: TelegramMediaSort) {
+    mediaSort = sort;
+    saveTelegramMediaSort(sort);
+  }
+  let sortedMediaItems = $derived(sortTelegramMedia(mediaItems, mediaSort));
+  let downloadingByMessage = $derived.by(() => {
+    const m = new Map<string, TelegramTransfer>();
+    for (const tr of getTelegramTransfers()) {
+      if (tr.messageId !== undefined && tr.chatId !== undefined) {
+        m.set(`${tr.chatId}:${tr.messageId}`, tr);
+      }
+    }
+    return m;
+  });
+  function activeTransferFor(item: TelegramMediaItem): TelegramTransfer | undefined {
+    if (!selectedChat) return undefined;
+    return downloadingByMessage.get(`${selectedChat.id}:${item.message_id}`)
+      ?? getTelegramTransferForMessage(selectedChat.id, item.message_id);
+  }
 
   let chatPhotos: Map<number, string> = $state(new Map());
   let thumbnails: Map<number, string> = $state(new Map());
@@ -117,66 +146,17 @@
   let createFolderError = $state("");
   let globalSearchOpen = $state(false);
 
-  type TransferRecord = {
-    id: number;
-    fileName: string;
-    sizeBytes?: number;
-    percent: number;
-    status: "downloading" | "done" | "error";
-    error?: string;
-    completedAt?: number;
-    path?: string;
-  };
-  const TRANSFER_HISTORY_KEY = "tg-transfer-history";
-  let transferHistory = $state<TransferRecord[]>(loadHistoryFromStorage());
   let transferPanelOpen = $state(false);
 
-  function loadHistoryFromStorage(): TransferRecord[] {
-    if (typeof localStorage === "undefined") return [];
-    try {
-      const raw = localStorage.getItem(TRANSFER_HISTORY_KEY);
-      if (!raw) return [];
-      const arr = JSON.parse(raw);
-      if (!Array.isArray(arr)) return [];
-      return arr.slice(0, 50);
-    } catch {
-      return [];
-    }
-  }
-
-  function saveHistoryToStorage(list: TransferRecord[]) {
-    if (typeof localStorage === "undefined") return;
-    try {
-      localStorage.setItem(TRANSFER_HISTORY_KEY, JSON.stringify(list.slice(0, 50)));
-    } catch {
-      /* noop */
-    }
-  }
-
-  function pushHistory(rec: TransferRecord) {
-    transferHistory = [rec, ...transferHistory].slice(0, 50);
-    saveHistoryToStorage(transferHistory);
-  }
+  // Transfers panel reads ONLY from the telegram-transfers store, so it
+  // always reflects real active transfers regardless of navigation.
+  let activeTransfers = $derived(getTelegramTransfers());
+  let transferHistory = $derived(getTelegramTransferHistory());
+  let activeTransferCount = $derived(getTelegramActiveCount());
 
   function clearTransferHistory() {
-    transferHistory = [];
-    saveHistoryToStorage(transferHistory);
+    clearTelegramTransferHistory();
   }
-
-  let activeTransfers = $derived<TransferRecord[]>(
-    [...downloadingIds].map((mid) => {
-      const item = mediaItems.find((m) => m.message_id === mid);
-      return {
-        id: mid,
-        fileName: item?.file_name ?? `Mensagem ${mid}`,
-        sizeBytes: item?.file_size,
-        percent: downloadProgress.get(mid) ?? 0,
-        status: "downloading" as const,
-      };
-    })
-  );
-
-  let activeTransferCount = $derived(activeTransfers.length);
   let cloneWizardOpen = $state(false);
   let accountPanelOpen = $state(false);
 
@@ -322,7 +302,10 @@
     if (pluginStatus !== "ready") return;
 
     checkSession();
-    initDownloadListeners();
+    // Store-owned subscription (refcount/init-guarded inside the store):
+    // calling it on every mount is a no-op after the first call, and the
+    // subscription is intentionally never torn down with this page.
+    void initTelegramTransfers();
 
     onBatchFileStatus(handleBatchFileStatus);
     document.addEventListener("keydown", handleKeydown);
@@ -334,60 +317,8 @@
       document.removeEventListener("keydown", handleKeydown);
       if (searchDebounce) clearTimeout(searchDebounce);
       pluginInvoke("telegram", "telegram_clear_thumbnail_cache").catch(() => {});
-      for (const unlisten of downloadUnlisteners) unlisten();
-      downloadUnlisteners = [];
     };
   });
-
-  async function initDownloadListeners() {
-    type GenericProgress = { id: number; title: string; platform: string; percent: number };
-    type GenericComplete = {
-      id: number; title: string; platform: string; success: boolean;
-      error: string | null; file_path: string | null;
-      file_size_bytes: number | null; file_count: number | null;
-    };
-
-    const unlistenProgress = await listen<GenericProgress>("generic-download-progress", (event) => {
-      const d = event.payload;
-      if (d.platform !== "telegram") return;
-      const msgId = downloadIdToMessageId.get(d.id);
-      if (msgId === undefined) return;
-      downloadProgress.set(msgId, d.percent);
-      downloadProgress = new Map(downloadProgress);
-    });
-
-    const unlistenComplete = await listen<GenericComplete>("generic-download-complete", (event) => {
-      const d = event.payload;
-      if (d.platform !== "telegram") return;
-      const msgId = downloadIdToMessageId.get(d.id);
-      if (msgId === undefined) return;
-
-      downloadingIds = new Set([...downloadingIds].filter((id) => id !== msgId));
-      downloadIdToMessageId.delete(d.id);
-      downloadIdToMessageId = new Map(downloadIdToMessageId);
-      downloadProgress.delete(msgId);
-      downloadProgress = new Map(downloadProgress);
-
-      pushHistory({
-        id: msgId,
-        fileName: d.title,
-        sizeBytes: d.file_size_bytes ?? undefined,
-        percent: 100,
-        status: d.success ? "done" : "error",
-        error: d.error ?? undefined,
-        completedAt: Date.now(),
-        path: d.file_path ?? undefined,
-      });
-
-      if (d.success) {
-        showToast("success", $t("toast.download_complete", { name: d.title }));
-      } else {
-        showToast("error", d.error ?? $t("common.error"));
-      }
-    });
-
-    downloadUnlisteners = [unlistenProgress, unlistenComplete];
-  }
 
   function handleBatchFileStatus(payload: BatchFileStatusPayload) {
     if (payload.batch_id !== activeBatchId) return;
@@ -591,7 +522,6 @@
     activeBatchId = null;
     batchDone = 0;
     batchTotal = 0;
-    downloadingIds = new Set();
     resetThumbnails();
     hasMore = true;
     loadMedia();
@@ -605,7 +535,6 @@
     activeBatchId = null;
     batchDone = 0;
     batchTotal = 0;
-    downloadingIds = new Set();
     resetThumbnails();
     view = "chats";
   }
@@ -742,12 +671,10 @@
 
   async function downloadItem(item: TelegramMediaItem) {
     if (!selectedChat) return;
-    if (downloadingIds.has(item.message_id)) return;
+    if (activeTransferFor(item)) return;
 
     const outputDir = await resolveOutputDir();
     if (!outputDir) return;
-
-    downloadingIds = new Set([...downloadingIds, item.message_id]);
 
     try {
       const result = await pluginInvoke<{ id: number; file_name: string }>("telegram", "telegram_download_media", {
@@ -758,13 +685,20 @@
         fileName: item.file_name,
         outputDir,
       });
-      downloadIdToMessageId.set(result.id, item.message_id);
-      downloadIdToMessageId = new Map(downloadIdToMessageId);
+      // Track through the shared store: progress/completion events enrich
+      // this entry, and it survives leaving/returning to this chat.
+      startTelegramTransfer({
+        id: result.id,
+        fileName: item.file_name,
+        sizeBytes: item.file_size > 0 ? item.file_size : undefined,
+        chatId: selectedChat.id,
+        chatTitle: selectedChat.title,
+        messageId: item.message_id,
+      });
       showToast("info", $t("toast.download_started", { name: item.file_name }));
     } catch (e: any) {
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
-      downloadingIds = new Set([...downloadingIds].filter((id) => id !== item.message_id));
     }
   }
 
@@ -795,6 +729,14 @@
         outputDir,
       });
       activeBatchId = batchId;
+      // "Download all" goes through the same tracked path: the store
+      // registers every file so per-file progress lands in the Transfers
+      // panel for the whole batch, not just while this chat stays open.
+      registerTelegramBatch(
+        batchId,
+        { chatId: selectedChat.id, chatTitle: selectedChat.title },
+        items,
+      );
     } catch (e: any) {
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
@@ -1419,6 +1361,20 @@
           {$t("telegram.file_count", { count: mediaItems.length })}
         </span>
         <div class="media-header-actions">
+          <label class="sort-control">
+            <span>{$t("study.library.telegram.sort_label")}</span>
+            <select
+              class="input sort-select"
+              value={mediaSort}
+              onchange={(e) => setMediaSort((e.currentTarget as HTMLSelectElement).value as TelegramMediaSort)}
+              aria-label={$t("study.library.telegram.sort_label")}
+            >
+              <option value="newest">{$t("study.library.telegram.sort_newest")}</option>
+              <option value="oldest">{$t("study.library.telegram.sort_oldest")}</option>
+              <option value="name">{$t("study.library.telegram.sort_name")}</option>
+              <option value="size">{$t("study.library.telegram.sort_size")}</option>
+            </select>
+          </label>
           {#if isBatchActive}
             <button class="button batch-cancel-btn" onclick={cancelBatch}>
               {$t("telegram.cancel_batch")}
@@ -1450,7 +1406,7 @@
       {/if}
 
       <div class="media-list">
-        {#each mediaItems as item (item.message_id)}
+        {#each sortedMediaItems as item (item.message_id)}
           {@const itemStatus = getItemStatus(item.message_id)}
           {@const itemPercent = getItemPercent(item.message_id)}
           <div class="media-item" use:observeThumbnail={{ messageId: item.message_id, mediaType: item.media_type }}>
@@ -1530,14 +1486,14 @@
                 </svg>
               </span>
             {:else}
+              {@const dlTransfer = activeTransferFor(item)}
               <button
                 class="button media-download-btn"
-                disabled={downloadingIds.has(item.message_id) || isBatchActive}
+                disabled={!!dlTransfer || isBatchActive}
                 onclick={() => downloadItem(item)}
               >
-                {#if downloadingIds.has(item.message_id)}
-                  {@const pct = downloadProgress.get(item.message_id) ?? 0}
-                  {pct > 0 ? `${Math.round(pct)}%` : $t("telegram.downloading")}
+                {#if dlTransfer}
+                  {dlTransfer.percent > 0 ? `${Math.round(dlTransfer.percent)}%` : $t("telegram.downloading")}
                 {:else}
                   {$t("telegram.download_btn")}
                 {/if}
@@ -2200,6 +2156,20 @@
   .media-header-actions {
     display: flex;
     gap: calc(var(--padding) / 2);
+    align-items: center;
+  }
+
+  .sort-control {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--text-sm);
+    color: var(--gray);
+  }
+
+  .sort-select {
+    padding: calc(var(--padding) / 2);
+    font-size: var(--text-sm);
   }
 
   .batch-download-btn,

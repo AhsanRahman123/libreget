@@ -20,6 +20,11 @@ import {
   resetCaptureRules,
   saveCaptureRules,
 } from "../src/capture-store.js";
+import {
+  loadFloatingButtonSettings,
+  saveFloatingButtonSettings,
+  removeDisabledSite,
+} from "../src/floating-button.js";
 
 // ---------------------------------------------------------------------------
 // Pure helpers for the capture-rules tables.
@@ -811,4 +816,77 @@ if (typeof document !== "undefined") {
     captureDetails.addEventListener("toggle", loadRulesOnce);
     if (captureDetails.open) loadRulesOnce();
   }
+}
+
+// --- Floating download button ---------------------------------------------
+// Settings for the in-page button (src/floating-button.js). Writes go
+// straight to chrome.storage.local; the background watches the enabled key
+// and re-registers/unregisters the content script, and already-injected
+// buttons re-read the same keys live, so no message round-trip is needed.
+// Guarded like the rest of this file's DOM wiring: tests import this module
+// under node --test, where there is no document.
+if (typeof document !== "undefined") {
+  const enabledInput = document.getElementById("floating-button-enabled");
+  const positionSelect = document.getElementById("floating-button-position");
+  const sitesList = document.getElementById("floating-button-sites");
+  const sitesEmpty = document.getElementById("floating-button-sites-empty");
+  const fbStatus = document.getElementById("floating-button-status");
+
+  function setFbStatus(message, kind) {
+    if (!fbStatus) return;
+    fbStatus.textContent = message ?? "";
+    fbStatus.classList.remove("ok", "error");
+    if (kind === "ok") fbStatus.classList.add("ok");
+    if (kind === "error") fbStatus.classList.add("error");
+  }
+
+  function renderSites(sites) {
+    if (!sitesList) return;
+    sitesList.replaceChildren();
+    if (sitesEmpty) sitesEmpty.hidden = sites.length > 0;
+    for (const domain of sites) {
+      const row = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = domain;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "button small site-remove";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", async () => {
+        const current = await loadFloatingButtonSettings();
+        const next = await saveFloatingButtonSettings({
+          disabledSites: removeDisabledSite(current.disabledSites, domain),
+        });
+        renderSites(next.disabledSites);
+        setFbStatus(`The floating button will show on ${domain} again.`, "ok");
+      });
+      row.append(name, remove);
+      sitesList.appendChild(row);
+    }
+  }
+
+  async function initFloatingButtonSettings() {
+    if (!enabledInput && !positionSelect && !sitesList) return;
+    const settings = await loadFloatingButtonSettings();
+    if (enabledInput) enabledInput.checked = settings.enabled;
+    if (positionSelect) positionSelect.value = settings.position;
+    renderSites(settings.disabledSites);
+  }
+
+  enabledInput?.addEventListener("change", async () => {
+    await saveFloatingButtonSettings({ enabled: enabledInput.checked });
+    setFbStatus(
+      enabledInput.checked
+        ? "Floating button enabled."
+        : "Floating button disabled on every site.",
+      "ok"
+    );
+  });
+
+  positionSelect?.addEventListener("change", async () => {
+    await saveFloatingButtonSettings({ position: positionSelect.value });
+    setFbStatus("Button position saved.", "ok");
+  });
+
+  void initFloatingButtonSettings();
 }

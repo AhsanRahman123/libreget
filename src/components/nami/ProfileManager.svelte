@@ -6,8 +6,20 @@
     deleteProfile,
     pullCreator,
     pullAllCreators,
+    generateDownloadId,
+    listenToDownloadProgress,
+    listenToPullBatchProgress,
     type Profile,
+    type PullResult,
+    type PullBatchSummary,
+    type PullBatchProgress,
   } from '$lib/api/nami';
+  import {
+    anyStageAdvisesWait,
+    isPartialResult,
+    partialReasonMessage,
+    stageStatusLabel,
+  } from '$lib/nami/guidance';
   import { showToast } from '$lib/stores/toast-store.svelte';
   import { t } from '$lib/i18n';
   import { getCachedCreator, resolveCreatorMetadata } from '$lib/nami/metadata';
@@ -34,6 +46,24 @@
   let syncingProfileUrl = $state<string | null>(null);
   let syncingAll = $state(false);
   let syncFeedback = $state<string | null>(null);
+  /** Last pull result per profile URL, kept so partial pulls can show the
+   *  guided second-run panel (per-stage outcomes + resume). */
+  let lastPullResults = $state<Record<string, PullResult>>({});
+  let batchSummary = $state<PullBatchSummary | null>(null);
+  let batchProgress = $state<PullBatchProgress | null>(null);
+
+  interface LivePull {
+    stage: string | null;
+    stageIndex: number | null;
+    stageTotal: number | null;
+    filesDownloaded: number;
+    hasFiles: boolean;
+    message: string;
+  }
+
+  /** Live progress per profile URL, fed only by real progress events —
+   *  fields stay empty until an event actually carries them. */
+  let livePulls = $state<Record<string, LivePull>>({});
   let profileAvatars = $state<Record<string, string>>({});
   let failedAvatars = $state<Record<string, boolean>>({});
 
@@ -126,13 +156,49 @@
     syncingProfileUrl = profile.url;
     syncFeedback = null;
     error = '';
+    const downloadId = generateDownloadId();
+    livePulls[profile.url] = {
+      stage: null,
+      stageIndex: null,
+      stageTotal: null,
+      filesDownloaded: 0,
+      hasFiles: false,
+      message: '',
+    };
+    let unlisten: (() => void) | undefined;
     try {
-      const res = await pullCreator(profile.url, activePlatform);
-      if (res.success) {
+      unlisten = await listenToDownloadProgress(downloadId, (p) => {
+        const cur = livePulls[profile.url];
+        if (!cur) return;
+        livePulls[profile.url] = {
+          stage: p.stage ?? cur.stage,
+          stageIndex: typeof p.stage_index === 'number' ? p.stage_index : cur.stageIndex,
+          stageTotal: typeof p.stage_total === 'number' ? p.stage_total : cur.stageTotal,
+          filesDownloaded:
+            typeof p.files_downloaded === 'number' ? p.files_downloaded : cur.filesDownloaded,
+          hasFiles: typeof p.files_downloaded === 'number' ? true : cur.hasFiles,
+          message: p.message || cur.message,
+        };
+      });
+    } catch {
+      // Live progress is best-effort; the pull itself still runs.
+    }
+    try {
+      const res = await pullCreator(profile.url, activePlatform, 'all', undefined, downloadId);
+      if (isPartialResult(res)) {
+        // Partial pulls report success=false on the backend; the guidance
+        // panel (not a plain error) is the right surface for them.
+        lastPullResults[profile.url] = res;
+        syncFeedback = `Downloaded ${res.files_downloaded} new files from ${profile.username || profile.url} — some stages finished only partly, see below`;
+        showToast('info', syncFeedback);
+        await loadPlatformProfiles();
+      } else if (res.success) {
+        delete lastPullResults[profile.url];
         syncFeedback = `Downloaded ${res.files_downloaded} new files from ${profile.username || profile.url}`;
         showToast('success', syncFeedback);
         await loadPlatformProfiles();
       } else {
+        if (res.stages && res.stages.length > 0) lastPullResults[profile.url] = res;
         error = res.message || 'Download failed';
         showToast('error', error);
       }
@@ -140,6 +206,10 @@
       error = errorMessage(err, 'Failed to download profile');
       showToast('error', error);
     } finally {
+      try {
+        unlisten?.();
+      } catch {}
+      delete livePulls[profile.url];
       syncingProfileUrl = null;
     }
   }
@@ -149,8 +219,22 @@
     syncingAll = true;
     syncFeedback = null;
     error = '';
+    batchSummary = null;
+    batchProgress = null;
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await listenToPullBatchProgress((p) => {
+        batchProgress = p;
+      });
+    } catch {
+      // Batch progress events are best-effort.
+    }
     try {
       const summary = await pullAllCreators(activePlatform);
+      batchSummary = summary;
+      for (const res of summary.results) {
+        if (isPartialResult(res)) lastPullResults[res.profile_url] = res;
+      }
       syncFeedback = `Batch download complete: ${summary.total_downloaded} files downloaded across ${summary.succeeded} creators`;
       showToast('success', syncFeedback);
       await loadPlatformProfiles();
@@ -158,8 +242,23 @@
       error = errorMessage(err, 'Failed to download all creators');
       showToast('error', error);
     } finally {
+      try {
+        unlisten?.();
+      } catch {}
+      batchProgress = null;
       syncingAll = false;
     }
+  }
+
+  function profileForResult(res: PullResult): Profile {
+    return (
+      profiles.find((p) => p.url === res.profile_url) ?? {
+        url: res.profile_url,
+        platform: res.platform,
+        username: res.username ?? undefined,
+        added_at: 0,
+      }
+    );
   }
 
   function switchPlatform(p: string) {
@@ -221,6 +320,44 @@
     <div class="notice notice-success" role="status">
       <span>{syncFeedback}</span>
       <button type="button" class="btn btn-sm btn-ghost" onclick={() => (syncFeedback = null)}>×</button>
+    </div>
+  {/if}
+
+  {#if syncingAll && batchProgress}
+    <div class="notice notice-info" role="status">
+      <span>
+        {$t('nami.batch_progress', {
+          values: {
+            index: batchProgress.current_index,
+            total: batchProgress.total,
+            name: batchProgress.username || batchProgress.profile_url,
+            count: batchProgress.files_downloaded,
+          },
+        })}
+      </span>
+    </div>
+  {/if}
+
+  {#if batchSummary && (batchSummary.partial_count ?? 0) > 0}
+    <div class="notice notice-info pm-batch-partial" role="status">
+      <span>
+        {$t('nami.batch_partial', {
+          values: { partial: batchSummary.partial_count ?? 0, total: batchSummary.total },
+        })}
+      </span>
+      <span class="pm-batch-partial-actions">
+        {#each batchSummary.results.filter((r) => isPartialResult(r)) as res (res.profile_url)}
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            onclick={() => handlePull(profileForResult(res))}
+            disabled={syncingProfileUrl === res.profile_url}
+          >
+            {$t('nami.resume_continue')}: {res.username || res.profile_url}
+          </button>
+        {/each}
+        <button type="button" class="btn btn-sm btn-ghost" onclick={() => (batchSummary = null)}>×</button>
+      </span>
     </div>
   {/if}
 
@@ -336,11 +473,74 @@
             >
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="3 6 5 6 21 6" />
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
               </svg>
             </button>
           </span>
         </div>
+
+        {#if syncingProfileUrl === profile.url && livePulls[profile.url]}
+          {@const live = livePulls[profile.url]}
+          {#if live.stage || live.hasFiles || live.message}
+            <div class="pm-live-row" role="status">
+              {#if live.stage && live.stageTotal && live.stageTotal > 1 && live.stageIndex !== null}
+                <span>{$t('nami.live_stage_of', { values: { index: live.stageIndex, total: live.stageTotal, stage: live.stage } })}</span>
+              {:else if live.stage}
+                <span>{$t('nami.live_stage', { values: { stage: live.stage } })}</span>
+              {:else if live.message}
+                <span>{live.message}</span>
+              {/if}
+              {#if live.hasFiles}
+                <span>{$t('nami.live_files_so_far', { values: { count: live.filesDownloaded } })}</span>
+              {/if}
+            </div>
+          {/if}
+        {/if}
+
+        {#if lastPullResults[profile.url] && isPartialResult(lastPullResults[profile.url])}
+          {@const res = lastPullResults[profile.url]}
+          <div class="pm-partial-panel">
+            <div class="pm-partial-head">
+              <strong>{$t('nami.partial_title')}</strong>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                onclick={() => delete lastPullResults[profile.url]}
+              >×</button>
+            </div>
+            {#each res.stages ?? [] as stage (stage.stage)}
+              <div class="pm-stage-row">
+                <span class="pm-stage-line">
+                  <strong>{stage.stage}</strong> — {stageStatusLabel(stage.status)} ·
+                  {$t('nami.partial_stage_files', { values: { count: stage.files_downloaded } })}
+                  {#if stage.skipped_count !== null && stage.skipped_count !== undefined}
+                    · {$t('nami.partial_stage_skipped', { values: { count: stage.skipped_count } })}
+                  {/if}
+                </span>
+                {#if partialReasonMessage(stage.partial_reason)}
+                  <span class="pm-stage-sub">{partialReasonMessage(stage.partial_reason)}</span>
+                {/if}
+                {#if stage.output_folder}
+                  <span class="pm-stage-sub">{$t('nami.partial_folder', { values: { folder: stage.output_folder } })}</span>
+                {/if}
+              </div>
+            {/each}
+            {#if anyStageAdvisesWait(res.stages)}
+              <p class="pm-partial-note">{$t('nami.partial_wait_advised')}</p>
+            {/if}
+            <p class="pm-partial-note">{$t('nami.resume_hint')}</p>
+            <div>
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                onclick={() => handlePull(profile)}
+                disabled={syncingProfileUrl === profile.url}
+              >
+                {syncingProfileUrl === profile.url ? 'Downloading...' : $t('nami.resume_continue')}
+              </button>
+            </div>
+          </div>
+        {/if}
       {/each}
     </div>
   {/if}
@@ -417,6 +617,62 @@
   .pm-initials-badge[data-platform="facebook"] {
     background: #1877f2;
     color: #ffffff;
+  }
+
+  .pm-live-row {
+    display: flex;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+    padding: var(--space-2) var(--space-4);
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+    border-top: var(--hairline) solid var(--separator);
+  }
+
+  .pm-partial-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    border-top: var(--hairline) solid var(--separator);
+    background: var(--fill-2);
+    font-size: var(--text-sm);
+  }
+
+  .pm-partial-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .pm-stage-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .pm-stage-sub {
+    color: var(--text-muted);
+    word-break: break-all;
+  }
+
+  .pm-partial-note {
+    margin: 0;
+    color: var(--text-muted);
+  }
+
+  .pm-batch-partial {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+  }
+
+  .pm-batch-partial-actions {
+    display: flex;
+    gap: var(--space-2);
+    flex-wrap: wrap;
   }
 
   .spin {

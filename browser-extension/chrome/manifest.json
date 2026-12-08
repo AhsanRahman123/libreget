@@ -12,7 +12,8 @@
     "storage",
     "contextMenus",
     "alarms",
-    "scripting"
+    "scripting",
+    "notifications"
   ],
   "optional_permissions": [
     "management"
@@ -26,6 +27,7 @@
     "*://youtu.be/*",
     "*://*.googlevideo.com/*",
     "*://*.ytimg.com/*",
+    "*://*.facebook.com/*",
     "*://*.instagram.com/*",
     "*://*.ddinstagram.com/*",
     "*://*.cdninstagram.com/*",

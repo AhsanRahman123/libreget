@@ -7,7 +7,13 @@
     loadSettings,
     saveSettings,
   } from '$lib/stores/nami_settings_store.svelte';
-  import { detectBrowsers, extractBrowserCookies, type DetectedBrowser } from '$lib/api/nami';
+  import {
+    detectBrowsers,
+    extractBrowserCookies,
+    migrateOutputDirectory,
+    type DetectedBrowser,
+    type NamiMigrationReport,
+  } from '$lib/api/nami';
   import { showToast } from '$lib/stores/toast-store.svelte';
   import { onMount } from 'svelte';
   import { t } from '$lib/i18n';
@@ -18,6 +24,17 @@
   let detectedBrowsers = $state<DetectedBrowser[]>([]);
   let saving = $state(false);
   let testingBridge = $state(false);
+
+  /** Dry-run report awaiting the user's Move / Leave choice on a base change. */
+  let pendingMigration = $state<{ report: NamiMigrationReport; oldDir: string; newDir: string } | null>(null);
+  /** Dry-run report for a doubled Nami\Nami layout found under the saved base. */
+  let cleanupOffer = $state<NamiMigrationReport | null>(null);
+  let migrationOutcome = $state<NamiMigrationReport | null>(null);
+  let migrating = $state(false);
+
+  function migrationHasContent(report: NamiMigrationReport): boolean {
+    return report.profiles_found > 0 || report.archives_found > 0 || report.files_moved > 0;
+  }
 
   let isDirty = $derived(
     outputDir.trim() !== getOutputDir().trim() ||
@@ -30,6 +47,20 @@
     outputDir = getOutputDir();
     cookiesFile = getCookiesFile();
     browserCookies = getBrowserCookies();
+
+    // Detect a legacy doubled Nami\Nami layout under the saved base and
+    // offer (never force) its cleanup. Dry-run only at this point.
+    const savedBase = getOutputDir().trim();
+    if (savedBase) {
+      try {
+        const report = await migrateOutputDirectory(savedBase, savedBase, true);
+        if (migrationHasContent(report)) {
+          cleanupOffer = report;
+        }
+      } catch (err) {
+        console.warn('Failed to check for a doubled Nami layout:', err);
+      }
+    }
 
     try {
       detectedBrowsers = await detectBrowsers();
@@ -89,7 +120,7 @@
     }
   }
 
-  async function handleSave() {
+  async function doSave() {
     saving = true;
     try {
       await saveSettings(outputDir, cookiesFile, browserCookies);
@@ -104,6 +135,69 @@
       saving = false;
     }
   }
+
+  async function handleSave() {
+    const oldDir = getOutputDir().trim();
+    const newDir = outputDir.trim();
+    // On a base change, dry-run the migration first: if Nami folders or
+    // download archives exist under the old base, the user chooses whether
+    // they move (archives included, so downloads resume) or stay put.
+    if (oldDir && newDir && oldDir !== newDir && !pendingMigration) {
+      saving = true;
+      try {
+        const report = await migrateOutputDirectory(oldDir, newDir, true);
+        if (migrationHasContent(report)) {
+          pendingMigration = { report, oldDir, newDir };
+          return;
+        }
+      } catch (err) {
+        console.warn('Migration dry-run failed; saving without moving:', err);
+      } finally {
+        saving = false;
+      }
+    }
+    await doSave();
+  }
+
+  async function handleMoveThenSave() {
+    if (!pendingMigration) return;
+    migrating = true;
+    try {
+      migrationOutcome = await migrateOutputDirectory(
+        pendingMigration.oldDir,
+        pendingMigration.newDir,
+        false
+      );
+    } catch (err) {
+      console.error('Migration failed:', err);
+      showToast('error', 'Failed to move Nami folders');
+      migrating = false;
+      return;
+    }
+    pendingMigration = null;
+    migrating = false;
+    await doSave();
+  }
+
+  async function handleLeaveThenSave() {
+    pendingMigration = null;
+    await doSave();
+  }
+
+  async function handleCleanup() {
+    const base = getOutputDir().trim();
+    if (!base) return;
+    migrating = true;
+    try {
+      migrationOutcome = await migrateOutputDirectory(base, base, false);
+      cleanupOffer = null;
+    } catch (err) {
+      console.error('Doubled-layout cleanup failed:', err);
+      showToast('error', 'Failed to clean up the doubled Nami folder');
+    } finally {
+      migrating = false;
+    }
+  }
 </script>
 
 <div class="sm-page">
@@ -115,7 +209,7 @@
     <div class="sm-row">
       <div class="sm-label-col">
         <span class="sm-title">Output Directory</span>
-        <span class="sm-desc">Destination directory for all saved media and archives.</span>
+        <span class="sm-desc">Destination directory for all saved media and archives. {$t('nami.output_dir_hint')}</span>
       </div>
       <div class="sm-action-col">
         <span class="sm-path-text" title={outputDir || 'Not configured'}>
@@ -127,6 +221,71 @@
       </div>
     </div>
   </div>
+
+  {#if cleanupOffer}
+    <div class="surface-card sm-group" role="status">
+      <div class="sm-row">
+        <div class="sm-label-col">
+          <span class="sm-title">{$t('nami.migration_cleanup_title')}</span>
+          <span class="sm-desc">
+            {$t('nami.migration_cleanup_body', {
+              values: {
+                profiles: cleanupOffer.profiles_found,
+                archives: cleanupOffer.archives_found,
+                entries: cleanupOffer.archive_entries_counted,
+              },
+            })}
+          </span>
+        </div>
+        <div class="sm-action-col">
+          <button type="button" class="btn btn-secondary" onclick={handleCleanup} disabled={migrating}>
+            {$t('nami.migration_cleanup_apply')}
+          </button>
+          <button type="button" class="btn btn-ghost" onclick={() => (cleanupOffer = null)} disabled={migrating}>
+            {$t('nami.migration_dismiss')}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if pendingMigration}
+    <div class="surface-card sm-group" role="alert">
+      <div class="sm-row">
+        <div class="sm-label-col">
+          <span class="sm-title">{$t('nami.migration_found_title')}</span>
+          <span class="sm-desc">
+            {$t('nami.migration_found_body', {
+              values: {
+                profiles: pendingMigration.report.profiles_found,
+                archives: pendingMigration.report.archives_found,
+                entries: pendingMigration.report.archive_entries_counted,
+              },
+            })}
+          </span>
+        </div>
+        <div class="sm-action-col">
+          <button type="button" class="btn btn-primary" onclick={handleMoveThenSave} disabled={migrating || saving}>
+            {$t('nami.migration_move')}
+          </button>
+          <button type="button" class="btn btn-secondary" onclick={handleLeaveThenSave} disabled={migrating || saving}>
+            {$t('nami.migration_leave')}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if migrationOutcome}
+    <div class="notice notice-success" role="status">
+      <span>
+        {$t('nami.migration_done', {
+          values: { moved: migrationOutcome.files_moved, conflicts: migrationOutcome.conflicts },
+        })}
+      </span>
+      <button type="button" class="btn btn-sm btn-ghost" onclick={() => (migrationOutcome = null)}>×</button>
+    </div>
+  {/if}
 
   <div class="section-header" style="margin-top: var(--space-4);">
     <span class="section-header-title">AUTOMATIC BROWSER COOKIE BRIDGE</span>

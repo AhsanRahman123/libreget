@@ -24,6 +24,22 @@
   import { showToast } from '$lib/stores/toast-store.svelte';
   import { t } from '$lib/i18n';
   import type { NamiMediaRecord } from '$lib/api/nami';
+  import {
+    isHistorySortKey,
+    resolveHistoryFilePath,
+    sortHistoryRecords,
+    type HistorySortKey,
+  } from '$lib/nami/guidance';
+
+  const SORT_STORAGE_KEY = 'nami_history_sort';
+
+  function loadSortPref(): HistorySortKey {
+    try {
+      const raw = localStorage.getItem(SORT_STORAGE_KEY);
+      if (isHistorySortKey(raw)) return raw;
+    } catch {}
+    return 'newest';
+  }
 
   interface Props {
     onSwitchToDownload?: () => void;
@@ -41,14 +57,30 @@
 
   const BATCH_SIZE = 30;
   let visibleCount = $state(BATCH_SIZE);
-  let filteredRecords = $derived(getFilteredRecords());
+  let sortKey = $state<HistorySortKey>(loadSortPref());
+  let filteredRecords = $derived(sortHistoryRecords(getFilteredRecords(), sortKey));
   let visibleRecords = $derived(filteredRecords.slice(0, visibleCount));
   let sentinelEl = $state<HTMLElement | null>(null);
   let failedImages = $state<Record<string, boolean>>({});
 
+  function setSortKey(key: string) {
+    if (!isHistorySortKey(key)) return;
+    sortKey = key;
+    try {
+      localStorage.setItem(SORT_STORAGE_KEY, key);
+    } catch {}
+  }
+
+  /** The record's own true on-disk path (backend repairs stored paths on
+   *  read; this mirrors the repair so nothing opens a corrupted path). */
+  function recordPath(record: NamiMediaRecord): string {
+    return resolveHistoryFilePath(record.file_path);
+  }
+
   $effect(() => {
     getPlatformFilter();
     getSearchQuery();
+    sortKey;
     visibleCount = BATCH_SIZE;
   });
 
@@ -128,6 +160,21 @@
       {/each}
     </div>
 
+    <label class="hm-sort">
+      <span>{$t('nami.history_sort_label')}</span>
+      <select
+        class="hm-sort-select"
+        value={sortKey}
+        onchange={(e) => setSortKey((e.target as HTMLSelectElement).value)}
+      >
+        <option value="newest">{$t('nami.sort_newest')}</option>
+        <option value="oldest">{$t('nami.sort_oldest')}</option>
+        <option value="name">{$t('nami.sort_name')}</option>
+        <option value="size">{$t('nami.sort_size')}</option>
+        <option value="platform">{$t('nami.sort_platform')}</option>
+      </select>
+    </label>
+
     <button
       type="button"
       class="btn btn-sm btn-secondary"
@@ -188,7 +235,7 @@
       <div class="spinner"></div>
       <p class="empty-state-hint">Loading download ledger...</p>
     </div>
-  {:else if getFilteredRecords().length === 0}
+  {:else if filteredRecords.length === 0}
     <div class="empty-state surface-card">
       <p class="empty-state-title">No download history found</p>
       <p class="empty-state-hint">Files archived from Instagram, TikTok, Facebook, and X will appear here automatically.</p>
@@ -205,15 +252,15 @@
           class="list-row interactive"
           role="button"
           tabindex="0"
-          onclick={() => openFile(record.file_path)}
+          onclick={() => openFile(recordPath(record))}
           onkeydown={(e) => {
-            if (e.key === 'Enter') openFile(record.file_path);
+            if (e.key === 'Enter') openFile(recordPath(record));
           }}
         >
           <div class="hm-media-icon" data-platform={record.platform}>
-            {#if isImageFile(record.file_path) && !failedImages[record.id]}
+            {#if isImageFile(recordPath(record)) && !failedImages[record.id]}
               <img
-                src={convertFileSrc(record.file_path)}
+                src={convertFileSrc(recordPath(record))}
                 alt={record.author || record.post_id}
                 class="hm-media-thumb"
                 loading="lazy"
@@ -221,7 +268,7 @@
                   failedImages[record.id] = true;
                 }}
               />
-            {:else if record.file_path.endsWith('.mp4') || record.file_path.endsWith('.mov')}
+            {:else if recordPath(record).endsWith('.mp4') || recordPath(record).endsWith('.mov')}
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                 <polygon points="5 3 19 12 5 21 5 3" />
               </svg>
@@ -249,7 +296,7 @@
               class="btn btn-sm btn-secondary"
               onclick={(e) => {
                 e.stopPropagation();
-                openFile(record.file_path);
+                openFile(recordPath(record));
               }}
               title="Open Media File"
             >
@@ -261,7 +308,7 @@
               class="btn btn-sm btn-secondary"
               onclick={(e) => {
                 e.stopPropagation();
-                openFolder(record.file_path);
+                openFolder(recordPath(record));
               }}
               title="Open Containing Folder"
             >
@@ -307,6 +354,18 @@
     justify-content: space-between;
     gap: var(--space-3);
     flex-wrap: wrap;
+  }
+
+  .hm-sort {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+  }
+
+  .hm-sort-select {
+    min-width: 140px;
   }
 
   .hm-search-row {

@@ -32,6 +32,19 @@ vi.mock('@tauri-apps/api/core', () => ({
         files_downloaded: 2,
         message: 'Successfully downloaded 2 files',
         early_exited: true,
+        stages: [
+          {
+            stage: 'photos',
+            status: 'partial',
+            files_downloaded: 2,
+            skipped_count: 3,
+            partial_reason: 'rate-limit',
+            output_folder: '/downloads/Nami/Instagram/creator/photos',
+            resume_recommended: true,
+          },
+        ],
+        partial: true,
+        resume_recommended: true,
       };
     }
     if (cmd === 'nami_pull_all_creators') {
@@ -40,6 +53,7 @@ vi.mock('@tauri-apps/api/core', () => ({
         succeeded: 1,
         failed: 0,
         total_downloaded: 2,
+        partial_count: 1,
         results: [
           {
             success: true,
@@ -49,8 +63,24 @@ vi.mock('@tauri-apps/api/core', () => ({
             files_downloaded: 2,
             message: 'OK',
             early_exited: true,
+            stages: [],
+            partial: true,
+            resume_recommended: true,
           },
         ],
+      };
+    }
+    if (cmd === 'nami_migrate_output_directory') {
+      return {
+        old_base: args?.oldDir,
+        new_base: args?.newDir,
+        dry_run: args?.dryRun,
+        profiles_found: 2,
+        archives_found: 1,
+        archive_entries_counted: 42,
+        files_moved: 0,
+        conflicts: 0,
+        notes: [],
       };
     }
     if (cmd === 'nami_detect_browsers') {
@@ -83,12 +113,14 @@ vi.mock('@tauri-apps/api/core', () => ({
   })
 }));
 
+import { invoke } from '@tauri-apps/api/core';
 import {
   loadNamiHistory,
   reconcileNamiDisk,
   deleteNamiHistoryRecord,
   pullCreator,
   pullAllCreators,
+  migrateOutputDirectory,
   detectBrowsers,
   extractBrowserCookies,
   saveAppSettings,
@@ -118,6 +150,17 @@ describe('nami api history and ledger', () => {
     expect(res.success).toBe(true);
     expect(res.files_downloaded).toBe(2);
     expect(res.early_exited).toBe(true);
+    expect(res.partial).toBe(true);
+    expect(res.resume_recommended).toBe(true);
+    expect(res.stages?.[0].stage).toBe('photos');
+    expect(res.stages?.[0].partial_reason).toBe('rate-limit');
+    expect(res.stages?.[0].skipped_count).toBe(3);
+  });
+
+  it('sends no early-exit threshold by default (backend ignores it for profile pulls)', async () => {
+    await pullCreator('https://instagram.com/creator', 'instagram');
+    const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_pull_creator');
+    expect((call?.[1] as Record<string, unknown>)?.earlyExitThreshold).toBeNull();
   });
 
   it('calls nami_pull_all_creators and returns batch summary', async () => {
@@ -125,6 +168,16 @@ describe('nami api history and ledger', () => {
     expect(summary.total).toBe(1);
     expect(summary.succeeded).toBe(1);
     expect(summary.total_downloaded).toBe(2);
+    expect(summary.partial_count).toBe(1);
+  });
+
+  it('calls nami_migrate_output_directory as a dry run by default', async () => {
+    const report = await migrateOutputDirectory('/old', '/new');
+    expect(report.dry_run).toBe(true);
+    expect(report.profiles_found).toBe(2);
+    expect(report.archive_entries_counted).toBe(42);
+    const real = await migrateOutputDirectory('/old', '/new', false);
+    expect(real.dry_run).toBe(false);
   });
 
   it('calls nami_detect_browsers and returns detected browsers', async () => {
