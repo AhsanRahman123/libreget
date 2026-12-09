@@ -265,6 +265,7 @@ impl PlatformDownloader for TelegramDownloader {
                 &tmp_path,
                 progress.clone(),
                 &opts.cancel_token,
+                None,
             )
             .await;
 

@@ -68,6 +68,25 @@ pub struct ExtensionPayload {
     /// native downloader has no address it could fetch itself.
     #[serde(default, rename = "manifestText")]
     pub manifest_text: Option<String>,
+    /// Round 3 (item E): the floating-button menu's download choice —
+    /// mode ("video" | "audio" | "both"), video quality ("best" | "2160p" |
+    /// … | "360p"), audio format ("opus" | "aac" | "mp3") and audio quality.
+    /// Absent for every pre-round-3 sender (right-click, popup, keyboard),
+    /// whose payloads keep their exact previous shape.
+    #[serde(default)]
+    pub download: Option<ExtensionDownloadChoice>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ExtensionDownloadChoice {
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub quality: Option<String>,
+    #[serde(default, rename = "audioFormat")]
+    pub audio_format: Option<String>,
+    #[serde(default, rename = "audioQuality")]
+    pub audio_quality: Option<String>,
 }
 
 pub fn cookie_limit() -> usize {
@@ -263,6 +282,7 @@ pub fn write_extension_metadata(payload: &ExtensionPayload) -> anyhow::Result<()
         "openApp": payload.open_app,
         "pageUrl": payload.page_url,
         "userAgent": payload.user_agent,
+        "download": payload.download,
         "timestamp": now,
     });
 
@@ -281,6 +301,7 @@ pub struct ExtensionMetadata {
     pub open_app: Option<bool>,
     pub page_url: Option<String>,
     pub user_agent: Option<String>,
+    pub download: Option<ExtensionDownloadChoice>,
 }
 
 fn parse_metadata_entry(meta: &serde_json::Value) -> ExtensionMetadata {
@@ -325,6 +346,10 @@ fn parse_metadata_entry(meta: &serde_json::Value) -> ExtensionMetadata {
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(String::from),
+        download: meta
+            .get("download")
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
     }
 }
 

@@ -5,6 +5,7 @@ import { showToast } from "./toast-store.svelte";
 import {
   getDownloads,
   markGenericComplete,
+  markGenericPaused,
   registerGenericDownload,
   upsertGenericProgress,
 } from "./download-store.svelte";
@@ -22,7 +23,14 @@ import {
  * (platform "telegram") via that store's public API.
  */
 
-export type TelegramTransferStatus = "active" | "done" | "error";
+/**
+ * Transfer lifecycle (ROUND 3): every file of a batch exists in the store
+ * from registration time as "queued", moves to "active" when its download
+ * actually starts, can be "paused" (and resumed back to its pre-pause
+ * state), and ends in history as "done" / "error". Before round 3 only
+ * started files existed, so the panel's Queued count was always 0.
+ */
+export type TelegramTransferStatus = "queued" | "active" | "paused" | "done" | "error";
 
 export type TelegramTransfer = {
   /** Internal map key: `${id}` for single downloads, `${batchId}:${messageId}` for batch files. */
@@ -66,7 +74,7 @@ export type TelegramGenericComplete = {
 export type TelegramBatchFileStatus = {
   batch_id: number;
   message_id: number;
-  status: "waiting" | "downloading" | "done" | "error" | "skipped";
+  status: "waiting" | "downloading" | "paused" | "done" | "error" | "skipped";
   percent: number;
   error: string | null;
 };
@@ -76,6 +84,55 @@ const HISTORY_LIMIT = 50;
 
 let active = $state(new Map<string, TelegramTransfer>());
 let history = $state<TelegramTransfer[]>(loadHistory());
+
+/** Status a paused transfer returns to on resume ("queued" | "active"). */
+const pausedFrom = new Map<string, "queued" | "active">();
+
+/**
+ * Session-broken surface (ROUND 3, item 5): when any transfer fails with
+ * the session error kind (AUTH_BYTES_INVALID and its close relatives), the
+ * Telegram page shows a re-login prompt instead of leaving the user with
+ * silent per-file failures.
+ */
+let sessionBroken = $state(false);
+let sessionError = $state<string | null>(null);
+
+const SESSION_ERROR_MARKERS = [
+  // The plugin's machine-readable kind (auth::SESSION_NEEDS_RELOGIN_KIND):
+  // session failures are wrapped as "session_needs_relogin: <reason>" so
+  // the kind survives the string-only error/event channels.
+  "SESSION_NEEDS_RELOGIN",
+  "AUTH_BYTES_INVALID",
+  "AUTH_KEY_INVALID",
+  "AUTH_KEY_UNREGISTERED",
+  "SESSION_REVOKED",
+  "SESSION_EXPIRED",
+] as const;
+
+export function isTelegramSessionError(error: string | null | undefined): boolean {
+  if (!error) return false;
+  const upper = error.toUpperCase();
+  return SESSION_ERROR_MARKERS.some((m) => upper.includes(m));
+}
+
+export function getTelegramSessionBroken(): boolean {
+  return sessionBroken;
+}
+
+export function getTelegramSessionError(): string | null {
+  return sessionError;
+}
+
+export function clearTelegramSessionBroken(): void {
+  sessionBroken = false;
+  sessionError = null;
+}
+
+function noteSessionError(error: string | null | undefined): void {
+  if (!isTelegramSessionError(error)) return;
+  sessionBroken = true;
+  sessionError = error ?? null;
+}
 
 const lastSample = new Map<string, { t: number; bytes: number }>();
 const knownBatchIds = new Set<number>();
@@ -173,21 +230,154 @@ function mirrorComplete(tr: TelegramTransfer, success: boolean) {
   markGenericComplete(tr.id, success, tr.error, tr.path, undefined, tr.sizeBytes ?? null);
 }
 
+const STATUS_RANK: Record<TelegramTransferStatus, number> = {
+  active: 0,
+  paused: 1,
+  queued: 2,
+  done: 3,
+  error: 3,
+};
+
 export function getTelegramTransfers(): TelegramTransfer[] {
-  return [...active.values()].sort((a, b) => b.startedAt - a.startedAt);
+  return [...active.values()].sort(
+    (a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || b.startedAt - a.startedAt,
+  );
 }
 
 export function getTelegramTransferHistory(): TelegramTransfer[] {
   return history;
 }
 
-export function getTelegramActiveCount(): number {
-  return active.size;
+/** Transfers that still need attention: downloading, paused or waiting. */
+export function getTelegramPendingTransfers(): TelegramTransfer[] {
+  return getTelegramTransfers();
 }
 
-/** Active transfer for a chat message, if one is being tracked. */
+/**
+ * ONE consistent model for every surface (ROUND 3, item 3): a uniform
+ * per-file list — pending transfers (queued/active/paused) first, then
+ * history (done/error) — for every batch regardless of which media tab
+ * started it. The Telegram page, the Transfers panel and the header badge
+ * all read counts from this list / getTelegramTransferCounts() only.
+ */
+export function getTelegramTransferItems(): TelegramTransfer[] {
+  return [...getTelegramTransfers(), ...history];
+}
+
+export type TelegramTransferCounts = {
+  active: number;
+  queued: number;
+  paused: number;
+  /** active + queued + paused — everything not finished yet. */
+  pending: number;
+  completed: number;
+  failed: number;
+  total: number;
+};
+
+export function getTelegramTransferCounts(): TelegramTransferCounts {
+  let activeCount = 0;
+  let queued = 0;
+  let paused = 0;
+  for (const tr of active.values()) {
+    if (tr.status === "active") activeCount++;
+    else if (tr.status === "queued") queued++;
+    else if (tr.status === "paused") paused++;
+  }
+  let completed = 0;
+  let failed = 0;
+  for (const h of history) {
+    if (h.status === "done") completed++;
+    else if (h.status === "error") failed++;
+  }
+  const pending = activeCount + queued + paused;
+  return {
+    active: activeCount,
+    queued,
+    paused,
+    pending,
+    completed,
+    failed,
+    total: pending + completed + failed,
+  };
+}
+
+/** Number of transfers actually downloading right now. */
+export function getTelegramActiveCount(): number {
+  let n = 0;
+  for (const tr of active.values()) if (tr.status === "active") n++;
+  return n;
+}
+
+export type TelegramTransferGroup = {
+  key: string;
+  batchId?: number;
+  chatTitle?: string;
+  items: TelegramTransfer[];
+};
+
+/**
+ * Group a per-file list for display: files sharing a batchId collapse into
+ * one batch card (with every file as a row inside it); everything else is
+ * a standalone card. Order follows first appearance in the input.
+ */
+export function groupTelegramTransfers(items: TelegramTransfer[]): TelegramTransferGroup[] {
+  const groups: TelegramTransferGroup[] = [];
+  const byBatch = new Map<number, TelegramTransferGroup>();
+  for (const tr of items) {
+    if (tr.batchId !== undefined) {
+      let g = byBatch.get(tr.batchId);
+      if (!g) {
+        g = { key: `batch:${tr.batchId}`, batchId: tr.batchId, chatTitle: tr.chatTitle, items: [] };
+        byBatch.set(tr.batchId, g);
+        groups.push(g);
+      }
+      g.items.push(tr);
+    } else {
+      groups.push({ key: `single:${tr.key}`, items: [tr] });
+    }
+  }
+  return groups;
+}
+
+/**
+ * Local pause/resume state (ROUND 3, item 2). The caller pairs this with
+ * the engine command (telegramPauseTransfer / telegramResumeTransfer in
+ * telegram-bridge) and reverts by calling with the opposite flag when the
+ * command fails. The paused state lives here — not in any page — so the
+ * main Downloads page can offer Resume for a stopped Telegram transfer
+ * from the same store data.
+ */
+export function setTelegramTransferPaused(key: string, paused: boolean): void {
+  const tr = active.get(key);
+  if (!tr) return;
+  if (paused) {
+    if (tr.status !== "active" && tr.status !== "queued") return;
+    pausedFrom.set(key, tr.status);
+    active.set(key, { ...tr, status: "paused", speed: 0 });
+    if (tr.batchId === undefined) markGenericPaused(tr.id);
+  } else {
+    if (tr.status !== "paused") return;
+    const back = pausedFrom.get(key) ?? (tr.percent > 0 ? "active" : "queued");
+    pausedFrom.delete(key);
+    active.set(key, { ...tr, status: back });
+    if (back === "active") mirrorProgress(active.get(key)!);
+  }
+  touch();
+}
+
+export function pauseAllTelegramTransfers(): void {
+  for (const key of [...active.keys()]) setTelegramTransferPaused(key, true);
+}
+
+export function resumeAllTelegramTransfers(): void {
+  for (const key of [...active.keys()]) setTelegramTransferPaused(key, false);
+}
+
+/** Downloading/paused transfer for a chat message, if one is tracked. */
 export function getTelegramTransferForMessage(chatId: number | undefined, messageId: number): TelegramTransfer | undefined {
   for (const tr of active.values()) {
+    if (tr.status !== "active" && tr.status !== "paused") continue;
     if (tr.messageId !== messageId) continue;
     if (chatId !== undefined && tr.chatId !== undefined && tr.chatId !== chatId) continue;
     return tr;
@@ -221,12 +411,18 @@ export function startTelegramTransfer(input: {
     sizeBytes: input.sizeBytes ?? existing?.sizeBytes,
     percent: existing?.percent ?? 0,
     speed: existing?.speed ?? 0,
-    status: "active",
+    // A paused transfer stays paused until an explicit resume — a stray
+    // start/progress event must not silently unpause it.
+    status: existing?.status === "paused" ? "paused" : "active",
     startedAt: existing?.startedAt ?? Date.now(),
   };
   active.set(key, tr);
   touch();
-  mirrorProgress(tr);
+  if (tr.status === "paused") {
+    if (tr.batchId === undefined) markGenericPaused(tr.id);
+  } else {
+    mirrorProgress(tr);
+  }
   return tr;
 }
 
@@ -234,8 +430,17 @@ export function updateTelegramProgress(id: number, percent: number, messageId?: 
   const key = keyFor(batchId !== undefined ? batchId : id, batchId !== undefined ? messageId : undefined);
   const tr = active.get(key);
   if (!tr) return;
-  const speed = estimateSpeed(key, tr.sizeBytes, percent, tr.speed);
-  active.set(key, { ...tr, percent: Math.max(0, Math.min(100, percent)), speed });
+  const clamped = Math.max(0, Math.min(100, percent));
+  if (tr.status === "paused") {
+    // Paused: record where it stopped, but never resurrect it to active.
+    active.set(key, { ...tr, percent: clamped, speed: 0 });
+    touch();
+    return;
+  }
+  const speed = estimateSpeed(key, tr.sizeBytes, clamped, tr.speed);
+  // Progress means the engine is actually moving bytes: a queued entry
+  // that reports progress has started.
+  active.set(key, { ...tr, percent: clamped, speed, status: tr.status === "queued" ? "active" : tr.status });
   touch();
   mirrorProgress(active.get(key)!);
 }
@@ -249,6 +454,8 @@ export function completeTelegramTransfer(
   const key = keyFor(batchId !== undefined ? batchId : id, batchId !== undefined ? messageId : undefined);
   const tr = active.get(key);
   lastSample.delete(key);
+  pausedFrom.delete(key);
+  if (!opts.success) noteSessionError(opts.error);
   const done: TelegramTransfer = {
     key,
     id,
@@ -305,14 +512,77 @@ export function registerTelegramBatch(
     });
   }
   pendingBatchItems.set(batchId, meta);
+  // ROUND 3 (item 2): every file of the batch is visible in the panel from
+  // the start as a queued entry — previously only files that had already
+  // started existed, so "Queued" always showed 0.
+  let created = false;
+  for (const it of items) {
+    const key = keyFor(batchId, it.message_id);
+    if (active.has(key)) continue;
+    const m = meta.get(it.message_id)!;
+    active.set(key, {
+      key,
+      id: batchId,
+      messageId: it.message_id,
+      batchId,
+      chatId: m.chatId,
+      chatTitle: m.chatTitle,
+      fileName: m.fileName,
+      sizeBytes: m.sizeBytes,
+      percent: 0,
+      speed: 0,
+      status: "queued",
+      startedAt: Date.now(),
+    });
+    created = true;
+  }
+  if (created) touch();
+}
+
+/** Create (or fetch) the queued entry for one batch file from its meta. */
+function ensureBatchEntry(batchId: number, messageId: number, meta: BatchItemMeta): TelegramTransfer {
+  const key = keyFor(batchId, messageId);
+  const existing = active.get(key);
+  if (existing) return existing;
+  const tr: TelegramTransfer = {
+    key,
+    id: batchId,
+    messageId,
+    batchId,
+    chatId: meta.chatId,
+    chatTitle: meta.chatTitle,
+    fileName: meta.fileName,
+    sizeBytes: meta.sizeBytes,
+    percent: 0,
+    speed: 0,
+    status: "queued",
+    startedAt: Date.now(),
+  };
+  active.set(key, tr);
+  touch();
+  return tr;
 }
 
 export function handleTelegramBatchFileStatus(payload: TelegramBatchFileStatus): void {
   const meta = pendingBatchItems.get(payload.batch_id)?.get(payload.message_id);
   if (!meta) return;
-  if (payload.status === "waiting") return;
+  if (payload.status === "waiting") {
+    // The file is pending in the engine queue: it must be visible as a
+    // queued entry, not dropped (the old "Queued shows 0" bug).
+    ensureBatchEntry(payload.batch_id, payload.message_id, meta);
+    return;
+  }
+  if (payload.status === "paused") {
+    ensureBatchEntry(payload.batch_id, payload.message_id, meta);
+    setTelegramTransferPaused(keyFor(payload.batch_id, payload.message_id), true);
+    return;
+  }
   if (payload.status === "downloading") {
     const key = keyFor(payload.batch_id, payload.message_id);
+    // Engine resumed a paused file: follow it back to active.
+    if (active.get(key)?.status === "paused") {
+      setTelegramTransferPaused(key, false);
+    }
     if (!active.has(key)) {
       startTelegramTransfer({
         id: payload.batch_id,
@@ -385,6 +655,25 @@ export function handleTelegramGenericComplete(d: TelegramGenericComplete): void 
       active.delete(keyFor(d.id));
       touch();
     }
+    if (!d.success) noteSessionError(d.error);
+    // Sweep: any file of this batch that never reported a terminal status
+    // must not stay "queued" forever now that the batch is over — record
+    // it as failed with the batch's error (or a plain explanation).
+    for (const tr of [...active.values()]) {
+      if (tr.batchId !== d.id) continue;
+      completeTelegramTransfer(
+        d.id,
+        {
+          success: false,
+          error: d.error ?? "Batch ended before this file reported a result",
+          sizeBytes: tr.sizeBytes,
+          fileName: tr.fileName,
+        },
+        tr.messageId,
+        d.id,
+      );
+    }
+    pendingBatchItems.delete(d.id);
     const rec: TelegramTransfer = {
       key: keyFor(d.id),
       id: d.id,
@@ -448,6 +737,9 @@ export function __resetTelegramTransfersForTest(): void {
   lastSample.clear();
   knownBatchIds.clear();
   pendingBatchItems.clear();
+  pausedFrom.clear();
+  sessionBroken = false;
+  sessionError = null;
   for (const un of unlisteners) {
     try { un(); } catch { /* noop */ }
   }

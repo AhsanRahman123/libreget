@@ -18,7 +18,20 @@
   import HomeUrlBar from "$components/home/HomeUrlBar.svelte";
   import HomeInspector from "$components/home/HomeInspector.svelte";
   import VideoOrListChoice from "$components/home/VideoOrListChoice.svelte";
-  import { videoOrListLink } from "$lib/home/video-or-list";
+  import {
+    videoOrListLink,
+    classifyYouTubeLink,
+    resolveVideoOrListMode,
+    DEFAULT_VIDEO_OR_LIST_CHOICE,
+  } from "$lib/home/video-or-list";
+  import AudioFormatSelector from "$components/librebox/AudioFormatSelector.svelte";
+  import {
+    planEnqueues,
+    planNeedsAudioFormat,
+    DEFAULT_AUDIO_FORMAT,
+    type AudioFormat,
+    type HomeDownloadMode,
+  } from "$lib/home/download-plan";
   import {
     type LibreState,
     type PlatformInfo,
@@ -79,7 +92,8 @@
   let homeInputMode = $state<HomeInputMode>("url");
   let libreState = $state<LibreState>({ kind: "idle" });
   let debounceTimer = $state<ReturnType<typeof setTimeout> | null>(null);
-  let downloadMode = $state<"auto" | "audio" | "mute">("auto");
+  let downloadMode = $state<HomeDownloadMode>("auto");
+  let audioFormat = $state<AudioFormat>(DEFAULT_AUDIO_FORMAT);
   let selectedQuality = $state("best");
   let selectedOutputDir = $state("");
   let clipStart = $state("");
@@ -89,7 +103,10 @@
   let playlistEntries = $state<{ index: number; title: string; url: string }[]>([]);
   let selectedPlaylistItems = $state<Set<number>>(new Set());
   let playlistLoading = $state(false);
-  let listChoice = $state<"video" | "list">("video");
+  // ITEM B rule (4): every new link starts from "Only this video" — the
+  // choice is reset in handleInput so a previous list pick never leaks
+  // into the next link.
+  let listChoice = $state<"video" | "list">(DEFAULT_VIDEO_OR_LIST_CHOICE);
   let videoOrList = $derived(videoOrListLink(url.trim()));
   let torrentEntries = $state<{ index: number; path: string; size_bytes: number }[]>([]);
   let selectedTorrentFiles = $state<Set<number>>(new Set());
@@ -98,6 +115,7 @@
   // Background per-video estimates via the single-download flow's own
   // `get_media_formats` command, cached per video+quality/mode/codec, with
   // a generation counter so stale runs never overwrite a newer selection.
+  const ESTIMATE_TIMEOUT_MS = 20_000;
   type EstimateState = { total: number; done: number; totalCount: number; running: boolean };
   const EMPTY_ESTIMATE: EstimateState = { total: 0, done: 0, totalCount: 0, running: false };
   let playlistEstimate = $state<EstimateState>({ ...EMPTY_ESTIMATE });
@@ -118,7 +136,8 @@
   ) {
     const opts = {
       quality: selectedQuality,
-      mode: downloadMode,
+      // "both" estimates as the video download (its audio stream included).
+      mode: downloadMode === "both" ? ("auto" as const) : downloadMode,
       preferredCodec: getSettings()?.download.preferred_video_codec ?? null,
     };
     const estimates = new Map<string, number | null>();
@@ -132,7 +151,16 @@
         let est = estimateCache.get(key);
         if (est === undefined) {
           try {
-            const fmts = await invoke<FormatInfo[]>("get_media_formats", { url: u });
+            // ITEM D-ui: a hung format lookup must never wedge the counter
+            // at "Estimating… 0 of N" — time the lookup out, count the entry
+            // as done-without-estimate, and let progress move on. The list
+            // itself never waits on this: estimation runs behind it.
+            const fmts = await Promise.race([
+              invoke<FormatInfo[]>("get_media_formats", { url: u }),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error("estimate timeout")), ESTIMATE_TIMEOUT_MS)
+              ),
+            ]);
             est = estimateFormatSize(fmts, opts);
           } catch {
             est = null; // skip silently per-link where the lookup fails
@@ -524,6 +552,7 @@
     playlistEntries = [];
     selectedPlaylistItems = new Set();
     playlistLoading = false;
+    listChoice = DEFAULT_VIDEO_OR_LIST_CHOICE;
     torrentEntries = [];
     selectedTorrentFiles = new Set();
     torrentLoading = false;
@@ -538,7 +567,8 @@
       selectedQuality = settingsQuality && typeof settingsQuality === "string"
         ? settingsQuality
         : "best";
-      downloadMode = savedMode === "audio" || savedMode === "mute" ? savedMode : "auto";
+      downloadMode =
+        savedMode === "audio" || savedMode === "mute" || savedMode === "both" ? savedMode : "auto";
     }
     selectedFormatId = null;
     formats = [];
@@ -591,6 +621,9 @@
       if (url.trim() !== value) return;
       if (result.supported) {
         loadCookieAccounts(value);
+        // ITEM B rule (3): playlist entries load eagerly only for a true
+        // playlist URL. A watch URL carrying list= loads its entries lazily,
+        // only if the user explicitly chooses the whole list (chooseVideoOrList).
         if (result.content_type === "playlist" && !videoOrListLink(value)) {
           loadPlaylistEntries(value);
         }
@@ -666,7 +699,14 @@
   }
 
   function wantsList(info: PlatformInfo): boolean {
-    return info.content_type === "playlist" && (!videoOrList || listChoice === "list");
+    if (info.content_type !== "playlist") return false;
+    const cls = classifyYouTubeLink(url.trim());
+    // Non-YouTube playlist URLs carry no video/list ambiguity: the list is
+    // the content the user pasted.
+    if (cls.kind === "other") return true;
+    // ITEM B rules 1–3: a watch URL is the video unless the user explicitly
+    // chose the whole list / the mix; a true playlist URL is the list.
+    return resolveVideoOrListMode(cls, listChoice) === "list";
   }
 
   function isTorrentUrl(value: string): boolean {
@@ -849,6 +889,17 @@
     }).catch(() => {});
   }
 
+  // ITEM E-in-app: `download_from_url` has no per-download audio-format
+  // parameter — the engine reads settings.download.music_audio_format for
+  // audio-mode downloads. The Home audio-format selector therefore writes
+  // the chosen format to that same setting before an audio enqueue, exactly
+  // like the Settings page selector does, so the choice takes effect.
+  async function applyAudioFormatIfNeeded() {
+    if (!planNeedsAudioFormat(downloadMode)) return;
+    if (getSettings()?.download.music_audio_format === audioFormat) return;
+    await updateSettings({ download: { music_audio_format: audioFormat } }).catch(() => {});
+  }
+
   async function handleAction() {
     if (libreState.kind !== "detected") return;
     const info = libreState.info;
@@ -942,20 +993,87 @@
     url = "";
 
     try {
-      await invoke<DownloadStarted>("download_from_url", {
-        url: currentUrl,
-        outputDir,
-        downloadMode: downloadMode === "auto" ? null : downloadMode,
-        quality: ruleQuality,
-        formatId: selectedFormatId,
-        referer: referer.trim() || null,
-        cookieSlug: selectedCookieSlug,
-        timeRange: buildTimeRange(),
-        playlistItems: isPlaylist ? [...selectedPlaylistItems] : null,
-        torrentFiles: isTorrent ? [...selectedTorrentFiles] : null,
-        scheduledAt: toEpochMs(scheduleAt),
-        stopAt: toEpochMs(scheduleStop),
-      });
+      await applyAudioFormatIfNeeded();
+      const plan = planEnqueues(downloadMode);
+      let queued = 0;
+      let firstError: unknown = null;
+      const settle = async (p: Promise<DownloadStarted>) => {
+        try {
+          await p;
+          queued++;
+        } catch (e) {
+          if (firstError === null) firstError = e;
+        }
+      };
+
+      if (isPlaylist && videoOrList) {
+        // ITEM B — the dropped-selection bug. This download was entered via
+        // a WATCH url, so the backend's cached info for currentUrl is the
+        // single video, and its playlist_items filter only applies to a
+        // cached Playlist info — the ticked selection was silently dropped
+        // and only the watched video downloaded. Dispatch exactly what the
+        // user ticked instead: one download per selected entry, the same
+        // per-URL dispatch the batch picker (ITEM C) uses, so the watch-URL
+        // path and the playlist-URL path honour the selection identically.
+        const targets = playlistEntries.filter((e) => selectedPlaylistItems.has(e.index));
+        const jobs: Promise<DownloadStarted>[] = [];
+        for (const entry of targets) {
+          for (const part of plan) {
+            jobs.push(
+              invoke<DownloadStarted>("download_from_url", {
+                url: entry.url,
+                outputDir,
+                downloadMode: part.downloadMode,
+                quality: ruleQuality,
+                formatId: null,
+                referer: referer.trim() || null,
+                cookieSlug: selectedCookieSlug,
+                timeRange: null,
+                playlistItems: null,
+                torrentFiles: null,
+                scheduledAt: toEpochMs(scheduleAt),
+                stopAt: toEpochMs(scheduleStop),
+              })
+            );
+          }
+        }
+        await Promise.all(jobs.map((j) => settle(j)));
+      } else {
+        // Sequential, not parallel: the two halves of "Download both"
+        // enqueue the same URL, and dispatch order must be deterministic.
+        for (const part of plan) {
+          await settle(
+            invoke<DownloadStarted>("download_from_url", {
+              url: currentUrl,
+              outputDir,
+              downloadMode: part.downloadMode,
+              quality: ruleQuality,
+              formatId: part.part === "audio" ? null : selectedFormatId,
+              referer: referer.trim() || null,
+              cookieSlug: selectedCookieSlug,
+              timeRange: buildTimeRange(),
+              playlistItems: isPlaylist && part === plan[0] ? [...selectedPlaylistItems] : null,
+              torrentFiles: isTorrent && part === plan[0] ? [...selectedTorrentFiles] : null,
+              scheduledAt: toEpochMs(scheduleAt),
+              stopAt: toEpochMs(scheduleStop),
+            })
+          );
+        }
+      }
+
+      if (queued === 0) {
+        throw firstError ?? new Error($t("librebox.error") as string);
+      }
+      if (queued > 1) {
+        showToast("info", $t("librebox.batch_queued", { count: queued }) as string);
+      }
+      if (firstError !== null && queued > 0 && (plan.length > 1 || isPlaylist)) {
+        // Partial success (e.g. one half of "Download both" was refused):
+        // never fail silently — the queued half proceeds, the user hears why
+        // the other half did not.
+        const msg = typeof firstError === "string" ? firstError : (firstError as Error)?.message ?? "";
+        if (msg) showToast("error", translateBackendError(msg, $t) as string);
+      }
       persistLastDownloadOptions();
       clearMediaPreview();
       libreState = { kind: "idle" };
@@ -1036,16 +1154,27 @@
     libreState = { kind: "idle" };
     url = "";
 
+    await applyAudioFormatIfNeeded();
+    // ITEM E-in-app: batch executes the same plan as a single download —
+    // "Download both" enqueues a video and an audio download per ticked
+    // link (sequentially per link, so the pair never races itself).
+    const plan = planEnqueues(downloadMode);
     const results = await Promise.allSettled(
-      paraBaixar.map(u => invoke<DownloadStarted>("download_from_url", {
-        url: u,
-        outputDir,
-        downloadMode: downloadMode === "auto" ? null : downloadMode,
-        quality: selectedQuality,
-        formatId: null,
-        referer: null,
-        cookieSlug: null,
-      }))
+      paraBaixar.map(async (u) => {
+        let started: DownloadStarted | null = null;
+        for (const part of plan) {
+          started = await invoke<DownloadStarted>("download_from_url", {
+            url: u,
+            outputDir,
+            downloadMode: part.downloadMode,
+            quality: selectedQuality,
+            formatId: null,
+            referer: null,
+            cookieSlug: null,
+          });
+        }
+        return started;
+      })
     );
 
     const queued = results.filter(r => r.status === "fulfilled").length;
@@ -1321,6 +1450,9 @@
               {#if downloadMode !== "audio"}
                 <QualityPicker bind:selectedQuality selectedFormatId={null} />
               {/if}
+              {#if planNeedsAudioFormat(downloadMode)}
+                <AudioFormatSelector bind:audioFormat />
+              {/if}
               <OutputLocationPicker bind:selectedOutputDir />
               <button class="button action-btn" disabled={selectedBatchUrls.size === 0} onclick={handleBatchDownload}>
                 {$t('librebox.batch_selected', { count: selectedBatchUrls.size })}
@@ -1383,11 +1515,14 @@
                       </div>
                     {/if}
                   </div>
-                  {#if playlistLoading}
+                  {#if playlistLoading && playlistEntries.length === 0}
                     <div class="playlist-status"><span class="feedback-spinner"></span> {$t('librebox.playlist_loading')}</div>
                   {:else if playlistEntries.length === 0}
                     <span class="playlist-status">{$t('librebox.playlist_empty')}</span>
                   {:else}
+                    {#if playlistLoading}
+                      <div class="playlist-status"><span class="feedback-spinner"></span> {$t('librebox.playlist_loading')}</div>
+                    {/if}
                     <ul class="playlist-list">
                       {#each playlistEntries as entry (entry.index)}
                         <li>
@@ -1463,6 +1598,9 @@
                       <DownloadModeSelector bind:downloadMode onChange={() => { selectedFormatId = null; }} />
                       {#if downloadMode !== "audio"}
                         <QualityPicker bind:selectedQuality {selectedFormatId} {availableHeights} {hasAudioOnly} />
+                      {/if}
+                      {#if planNeedsAudioFormat(downloadMode)}
+                        <AudioFormatSelector bind:audioFormat />
                       {/if}
                       <OutputLocationPicker bind:selectedOutputDir />
                       {#if cookieAccounts.length > 1}

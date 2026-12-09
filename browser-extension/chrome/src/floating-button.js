@@ -13,6 +13,8 @@ export const FLOATING_BUTTON_ENABLED_KEY = "libreget_floating_button_enabled";
 export const FLOATING_BUTTON_POSITION_KEY = "libreget_floating_button_position";
 export const FLOATING_BUTTON_DISABLED_SITES_KEY =
   "libreget_floating_button_disabled_sites";
+export const FLOATING_BUTTON_HIDDEN_VIDEOS_KEY =
+  "libreget_floating_button_hidden_videos";
 
 export const FLOATING_BUTTON_POSITIONS = Object.freeze([
   "top-right",
@@ -199,8 +201,8 @@ export function buildFloatingButtonMenu(domain) {
 }
 
 // Identity of a video for "Hide on this video": its source when it has one,
-// otherwise the page it sits on. Page-session scope only — nothing here is
-// persisted.
+// otherwise the page it sits on. The key is what gets persisted (below), so
+// a hide survives page reloads and browser restarts.
 export function videoKeyFor({ src, pageUrl } = {}) {
   const source = typeof src === "string" ? src.trim() : "";
   if (source) return `src:${source}`;
@@ -210,6 +212,12 @@ export function videoKeyFor({ src, pageUrl } = {}) {
 
 export class HiddenVideos {
   #keys = new Set();
+
+  constructor(keys) {
+    if (keys) {
+      for (const key of keys) this.hide(key);
+    }
+  }
 
   hide(key) {
     if (typeof key === "string" && key) this.#keys.add(key);
@@ -223,9 +231,251 @@ export class HiddenVideos {
     this.#keys.clear();
   }
 
+  keys() {
+    return [...this.#keys];
+  }
+
   get size() {
     return this.#keys.size;
   }
+}
+
+// --- "Hide on this video" persistence ---------------------------------------
+// Hidden videos live in chrome.storage.local under their own key, mirroring
+// how disabled sites are stored: one normalised array the content script,
+// the background and the options page all read and write. An entry is
+//   { key, url, pageUrl, title, hiddenAt }
+// where `key` is a videoKeyFor() identity ("src:…" or "page:…"), `url` is
+// the key without its prefix (what the options page shows), `pageUrl` is
+// the page the video was hidden on, `title` the page title at hide time and
+// `hiddenAt` a unix-ms timestamp. The list is capped so a user who hides a
+// video a day cannot grow storage without bound; the oldest hides fall off.
+
+export const MAX_HIDDEN_VIDEOS = 500;
+
+export function normalizeHiddenVideoEntry(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const key = typeof entry.key === "string" ? entry.key.trim() : "";
+  if (!key.startsWith("src:") && !key.startsWith("page:")) return null;
+  const bare = key.slice(key.indexOf(":") + 1).trim();
+  if (!bare) return null;
+  return {
+    key,
+    url: typeof entry.url === "string" && entry.url.trim() ? entry.url.trim() : bare,
+    pageUrl: typeof entry.pageUrl === "string" ? entry.pageUrl.trim() : "",
+    title: typeof entry.title === "string" ? entry.title.trim() : "",
+    hiddenAt: Number.isFinite(entry.hiddenAt) ? entry.hiddenAt : 0,
+  };
+}
+
+export function normalizeHiddenVideos(list) {
+  if (!Array.isArray(list)) return [];
+  const byKey = new Map();
+  for (const raw of list) {
+    const entry = normalizeHiddenVideoEntry(raw);
+    if (entry) byKey.set(entry.key, entry);
+  }
+  return [...byKey.values()]
+    .sort((a, b) => b.hiddenAt - a.hiddenAt || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .slice(0, MAX_HIDDEN_VIDEOS);
+}
+
+export function isVideoHidden(hiddenVideos, key) {
+  if (typeof key !== "string" || !key) return false;
+  return normalizeHiddenVideos(hiddenVideos).some((entry) => entry.key === key);
+}
+
+export function addHiddenVideo(hiddenVideos, entry) {
+  const normalised = normalizeHiddenVideoEntry(entry);
+  const list = normalizeHiddenVideos(hiddenVideos);
+  if (!normalised) return list;
+  return normalizeHiddenVideos([normalised, ...list.filter((e) => e.key !== normalised.key)]);
+}
+
+export function removeHiddenVideo(hiddenVideos, key) {
+  return normalizeHiddenVideos(hiddenVideos).filter((entry) => entry.key !== key);
+}
+
+export async function loadHiddenVideos(storage) {
+  const store = resolveStorage(storage);
+  if (!store?.get) return [];
+  const raw = await store.get([FLOATING_BUTTON_HIDDEN_VIDEOS_KEY]);
+  return normalizeHiddenVideos(raw?.[FLOATING_BUTTON_HIDDEN_VIDEOS_KEY]);
+}
+
+export async function saveHiddenVideos(hiddenVideos, storage) {
+  const store = resolveStorage(storage);
+  const next = normalizeHiddenVideos(hiddenVideos);
+  if (store?.set) {
+    await store.set({ [FLOATING_BUTTON_HIDDEN_VIDEOS_KEY]: next });
+  }
+  return next;
+}
+
+// Hide one video and persist it in one step: builds the key from the
+// video's src/page, merges into the stored list (re-read first, so two
+// tabs hiding different videos do not clobber each other) and returns the
+// stored list.
+export async function hideVideoPersisted({ src, pageUrl, title, hiddenAt } = {}, storage) {
+  const key = videoKeyFor({ src, pageUrl });
+  const current = await loadHiddenVideos(storage);
+  return saveHiddenVideos(
+    addHiddenVideo(current, {
+      key,
+      pageUrl: typeof pageUrl === "string" ? pageUrl : "",
+      title: typeof title === "string" ? title : "",
+      hiddenAt: Number.isFinite(hiddenAt) ? hiddenAt : Date.now(),
+    }),
+    storage
+  );
+}
+
+export async function unhideVideoPersisted(key, storage) {
+  const current = await loadHiddenVideos(storage);
+  return saveHiddenVideos(removeHiddenVideo(current, key), storage);
+}
+
+// True when a chrome.storage.onChanged payload touches one of the two
+// floating-button lists (blocked sites, hidden videos). The options page
+// uses this to decide when its rendered lists must be re-read.
+export function floatingButtonStorageChangeAffectsLists(changes, areaName) {
+  if (areaName !== "local" || !changes || typeof changes !== "object") return false;
+  return (
+    FLOATING_BUTTON_DISABLED_SITES_KEY in changes ||
+    FLOATING_BUTTON_HIDDEN_VIDEOS_KEY in changes
+  );
+}
+
+// --- Download choices: quality / audio / both -------------------------------
+// What the floating button's menu can ask the app for. "Download video"
+// defaults to the highest resolution ("best"); the menu also offers fixed
+// heights. Audio defaults to Opus, with AAC/MP3 as alternatives and a
+// bitrate choice where the format has one worth picking. The choice is
+// normalised here and travels in the send payload (see
+// buildFloatingButtonSendMessage) — senders that never set it (context
+// menu, popup, keyboard command) keep sending exactly what they sent
+// before.
+
+export const FLOATING_BUTTON_VIDEO_QUALITIES = Object.freeze([
+  Object.freeze({ id: "best", label: "Best (highest)" }),
+  Object.freeze({ id: "2160p", label: "2160p · 4K" }),
+  Object.freeze({ id: "1440p", label: "1440p · QHD" }),
+  Object.freeze({ id: "1080p", label: "1080p · Full HD" }),
+  Object.freeze({ id: "720p", label: "720p · HD" }),
+  Object.freeze({ id: "480p", label: "480p" }),
+  Object.freeze({ id: "360p", label: "360p" }),
+]);
+
+export const FLOATING_BUTTON_AUDIO_FORMATS = Object.freeze([
+  Object.freeze({ id: "opus", label: "Opus" }),
+  Object.freeze({ id: "aac", label: "AAC" }),
+  Object.freeze({ id: "mp3", label: "MP3" }),
+]);
+
+export const FLOATING_BUTTON_AUDIO_QUALITIES = Object.freeze([
+  Object.freeze({ id: "best", label: "Best" }),
+  Object.freeze({ id: "192k", label: "192 kbps" }),
+  Object.freeze({ id: "128k", label: "128 kbps" }),
+  Object.freeze({ id: "96k", label: "96 kbps" }),
+]);
+
+export const FLOATING_BUTTON_DOWNLOAD_MODES = Object.freeze(["video", "audio", "both"]);
+
+export const DEFAULT_DOWNLOAD_SELECTION = Object.freeze({
+  quality: "best",
+  audioFormat: "opus",
+  audioQuality: "best",
+});
+
+function pickOptionId(options, value, fallback) {
+  return options.some((option) => option.id === value) ? value : fallback;
+}
+
+export function normalizeDownloadSelection(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  return {
+    quality: pickOptionId(
+      FLOATING_BUTTON_VIDEO_QUALITIES,
+      source.quality,
+      DEFAULT_DOWNLOAD_SELECTION.quality
+    ),
+    audioFormat: pickOptionId(
+      FLOATING_BUTTON_AUDIO_FORMATS,
+      source.audioFormat,
+      DEFAULT_DOWNLOAD_SELECTION.audioFormat
+    ),
+    audioQuality: pickOptionId(
+      FLOATING_BUTTON_AUDIO_QUALITIES,
+      source.audioQuality,
+      DEFAULT_DOWNLOAD_SELECTION.audioQuality
+    ),
+  };
+}
+
+// The `download` object carried by a sendToLibreGet message and forwarded
+// verbatim into the bridge enqueue payload. Returns null for anything that
+// is not a floating-button download choice, so other send paths stay
+// byte-identical to before.
+export function normalizeSendDownload(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (!FLOATING_BUTTON_DOWNLOAD_MODES.includes(raw.mode)) return null;
+  return { mode: raw.mode, ...normalizeDownloadSelection(raw) };
+}
+
+export function buildSendDownload(mode, selection) {
+  return normalizeSendDownload({ mode, ...normalizeDownloadSelection(selection) });
+}
+
+// The full runtime message the content script sends for a floating-button
+// download. With no `mode`, this is exactly the legacy message (no
+// `download` field) — the main button's plain click keeps that shape only
+// when a caller asks for it; the menu actions always pass a mode.
+export function buildFloatingButtonSendMessage({ url, platform, referer, title, mode, selection } = {}) {
+  const message = {
+    type: "sendToLibreGet",
+    url,
+    platform: platform || "generic",
+    referer: referer || "",
+    title: title || "",
+  };
+  const download = buildSendDownload(mode, selection);
+  if (download) message.download = download;
+  return message;
+}
+
+// The full dropdown model: the download actions with their option groups
+// first, then the original items (Hide / Never / settings) untouched.
+// Option groups are data, like the rest of the menu — the content script
+// renders them as selectable rows and marks the current choice.
+export function buildFloatingButtonDownloadMenu(domain, selection) {
+  const sel = normalizeDownloadSelection(selection);
+  const options = (list, current) =>
+    list.map((option) => ({ id: option.id, label: option.label, selected: option.id === current }));
+  const [, ...rest] = buildFloatingButtonMenu(domain);
+  return [
+    { id: "download", label: "Download video", kind: "action" },
+    {
+      id: "video-quality",
+      label: "Video quality",
+      kind: "options",
+      options: options(FLOATING_BUTTON_VIDEO_QUALITIES, sel.quality),
+    },
+    { id: "download-audio", label: "Download audio", kind: "action" },
+    {
+      id: "audio-format",
+      label: "Audio format",
+      kind: "options",
+      options: options(FLOATING_BUTTON_AUDIO_FORMATS, sel.audioFormat),
+    },
+    {
+      id: "audio-quality",
+      label: "Audio quality",
+      kind: "options",
+      options: options(FLOATING_BUTTON_AUDIO_QUALITIES, sel.audioQuality),
+    },
+    { id: "download-both", label: "Download both", kind: "action" },
+    ...rest.map((item) => ({ ...item, kind: "action" })),
+  ];
 }
 
 // Fixed-position coordinates that pin a button of `buttonSize` to the

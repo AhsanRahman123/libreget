@@ -240,6 +240,315 @@ impl TelegramPersistentData {
     }
 }
 
+/// Lifecycle status of one Telegram transfer (single download or one file
+/// of a batch). Serialized lowercase so the frontend can switch on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferStatus {
+    Queued,
+    Active,
+    Paused,
+    Failed,
+    Completed,
+    Cancelled,
+}
+
+impl TransferStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TransferStatus::Queued => "queued",
+            TransferStatus::Active => "active",
+            TransferStatus::Paused => "paused",
+            TransferStatus::Failed => "failed",
+            TransferStatus::Completed => "completed",
+            TransferStatus::Cancelled => "cancelled",
+        }
+    }
+
+    /// Terminal states are never overwritten by late progress updates.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            TransferStatus::Failed | TransferStatus::Completed | TransferStatus::Cancelled
+        )
+    }
+
+    /// Legal forward transitions for the transfer state machine.
+    /// Terminal states accept no further transitions.
+    pub fn can_transition_to(&self, next: TransferStatus) -> bool {
+        use TransferStatus::*;
+        if self.is_terminal() {
+            return false;
+        }
+        matches!(
+            (self, next),
+            (Queued, Active)
+                | (Queued, Paused)
+                | (Queued, Failed)
+                | (Queued, Completed)
+                | (Queued, Cancelled)
+                | (Active, Paused)
+                | (Active, Failed)
+                | (Active, Completed)
+                | (Active, Cancelled)
+                | (Paused, Active)
+                | (Paused, Queued)
+                | (Paused, Failed)
+                | (Paused, Cancelled)
+        )
+    }
+}
+
+/// One transfer as tracked by the plugin from enqueue time. Every file of a
+/// "Download all" batch gets its own record (key `"<batch_id>:<message_id>"`);
+/// a single download's key is `"<download_id>"`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelegramTransferRecord {
+    /// Map key / frontend key: `"<id>"` or `"<batch_id>:<message_id>"`.
+    pub key: String,
+    /// Plugin download id (the batch id for batch files).
+    pub id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<i32>,
+    pub chat_id: i64,
+    pub chat_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
+    pub file_name: String,
+    pub file_size: u64,
+    pub status: TransferStatus,
+    pub percent: f64,
+    /// Human-readable failure reason (status == Failed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Machine-readable error kind, e.g. `"session_needs_relogin"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+/// Cooperative pause gate shared between a transfer's control handle (held
+/// in the registry) and its download loop. While paused, the loop waits
+/// before writing the next chunk, so pausing truly halts engine-side writes;
+/// resuming lets the same task continue at its current offset.
+#[derive(Debug, Default)]
+pub struct PauseGate {
+    paused: std::sync::atomic::AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl PauseGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn pause(&self) {
+        self.paused.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn resume(&self) {
+        self.paused
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Wait until resumed or cancelled. Returns `false` when cancelled
+    /// while paused (the caller must abort the transfer).
+    pub async fn wait_if_paused(&self, cancel_token: &CancellationToken) -> bool {
+        while self.is_paused() {
+            tokio::select! {
+                _ = self.notify.notified() => {},
+                _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => {},
+                _ = cancel_token.cancelled() => return false,
+            }
+        }
+        !cancel_token.is_cancelled()
+    }
+}
+
+/// Engine-side control handle for one live transfer.
+#[derive(Clone)]
+pub struct TransferControl {
+    pub cancel: CancellationToken,
+    pub pause_gate: Arc<PauseGate>,
+}
+
+impl Default for TransferControl {
+    fn default() -> Self {
+        Self {
+            cancel: CancellationToken::new(),
+            pause_gate: Arc::new(PauseGate::new()),
+        }
+    }
+}
+
+/// Semaphore-based concurrency limiter for Telegram downloads. The permit
+/// count comes from the persisted `telegram.concurrent_downloads` setting;
+/// when the setting changes, the next acquire swaps in a fresh semaphore
+/// (in-flight permits on the old semaphore simply drain).
+#[derive(Default)]
+pub struct DownloadLimiter {
+    current: tokio::sync::Mutex<Option<(usize, Arc<tokio::sync::Semaphore>)>>,
+}
+
+impl DownloadLimiter {
+    pub async fn acquire(&self, limit: usize) -> tokio::sync::OwnedSemaphorePermit {
+        let limit = limit.max(1);
+        let sem = {
+            let mut guard = self.current.lock().await;
+            match &*guard {
+                Some((current_limit, sem)) if *current_limit == limit => sem.clone(),
+                _ => {
+                    let sem = Arc::new(tokio::sync::Semaphore::new(limit));
+                    *guard = Some((limit, sem.clone()));
+                    sem
+                }
+            }
+        };
+        // The semaphore is never closed, so acquire cannot fail.
+        sem.acquire_owned()
+            .await
+            .expect("telegram download limiter semaphore is never closed")
+    }
+
+    /// Number of permits currently available for `limit` (tests/diagnostics).
+    pub async fn available_permits(&self, limit: usize) -> usize {
+        let guard = self.current.lock().await;
+        match &*guard {
+            Some((current_limit, sem)) if *current_limit == limit.max(1) => sem.available_permits(),
+            _ => limit.max(1),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct TransferRegistry {
+    /// Every transfer (singles and per-file batch entries) from enqueue time.
+    pub records: Arc<tokio::sync::Mutex<HashMap<String, TelegramTransferRecord>>>,
+    /// Live engine-side controls (cancel token + pause gate) per transfer key.
+    pub controls: Arc<tokio::sync::Mutex<HashMap<String, TransferControl>>>,
+    /// Spawned transfer task handles per transfer key, so cancel can
+    /// abort/join the task and guarantee no writer survives cancellation.
+    pub tasks: Arc<tokio::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    /// Shared concurrency limiter for all Telegram downloads.
+    pub limiter: Arc<DownloadLimiter>,
+}
+
+impl TransferRegistry {
+    /// Insert (or replace) a transfer record at enqueue time.
+    pub async fn register(&self, record: TelegramTransferRecord) {
+        let mut map = self.records.lock().await;
+        map.insert(record.key.clone(), record);
+    }
+
+    /// Apply a status transition if the state machine allows it. Returns
+    /// whether the transition was applied.
+    pub async fn set_status(
+        &self,
+        key: &str,
+        status: TransferStatus,
+        error: Option<String>,
+        error_kind: Option<String>,
+    ) -> bool {
+        let mut map = self.records.lock().await;
+        let Some(rec) = map.get_mut(key) else {
+            return false;
+        };
+        if rec.status != status && !rec.status.can_transition_to(status) {
+            return false;
+        }
+        rec.status = status;
+        if status == TransferStatus::Failed {
+            rec.error = error;
+            rec.error_kind = error_kind;
+        } else if status == TransferStatus::Active || status == TransferStatus::Completed {
+            rec.error = None;
+            rec.error_kind = None;
+        }
+        if status == TransferStatus::Completed {
+            rec.percent = 100.0;
+        }
+        rec.updated_at = unix_now_secs();
+        true
+    }
+
+    pub async fn set_percent(&self, key: &str, percent: f64) {
+        let mut map = self.records.lock().await;
+        if let Some(rec) = map.get_mut(key) {
+            if !rec.status.is_terminal() {
+                rec.percent = percent.clamp(0.0, 100.0);
+                rec.updated_at = unix_now_secs();
+            }
+        }
+    }
+
+    /// Snapshot of all transfer records, newest first.
+    pub async fn list(&self) -> Vec<TelegramTransferRecord> {
+        let map = self.records.lock().await;
+        let mut records: Vec<TelegramTransferRecord> = map.values().cloned().collect();
+        records.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.key.cmp(&a.key)));
+        records
+    }
+
+    pub async fn get(&self, key: &str) -> Option<TelegramTransferRecord> {
+        self.records.lock().await.get(key).cloned()
+    }
+
+    pub async fn register_control(&self, key: &str) -> TransferControl {
+        let control = TransferControl::default();
+        self.controls
+            .lock()
+            .await
+            .insert(key.to_string(), control.clone());
+        control
+    }
+
+    pub async fn get_control(&self, key: &str) -> Option<TransferControl> {
+        self.controls.lock().await.get(key).cloned()
+    }
+
+    pub async fn remove_control(&self, key: &str) {
+        self.controls.lock().await.remove(key);
+    }
+
+    pub async fn store_task(&self, key: &str, handle: tokio::task::JoinHandle<()>) {
+        self.tasks.lock().await.insert(key.to_string(), handle);
+    }
+
+    pub async fn take_task(&self, key: &str) -> Option<tokio::task::JoinHandle<()>> {
+        self.tasks.lock().await.remove(key)
+    }
+
+    /// Cancel a transfer engine-side and PROVE no writer survives: cancel
+    /// the token, then abort the task and join it. Returns false when no
+    /// live transfer exists under `key`.
+    pub async fn cancel_and_join(&self, key: &str) -> bool {
+        let control = self.get_control(key).await;
+        let task = self.take_task(key).await;
+        if control.is_none() && task.is_none() {
+            return false;
+        }
+        if let Some(control) = control {
+            control.cancel.cancel();
+        }
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+        self.remove_control(key).await;
+        true
+    }
+}
+
 pub struct TelegramPluginState {
     pub telegram_session: TelegramSessionHandle,
     pub active_generic_downloads:
@@ -247,6 +556,8 @@ pub struct TelegramPluginState {
     pub active_ops: Arc<tokio::sync::Mutex<HashMap<String, CancellationToken>>>,
     pub persistent: Arc<tokio::sync::Mutex<TelegramPersistentData>>,
     pub stream_server: Arc<tokio::sync::Mutex<Option<TelegramStreamInfo>>>,
+    /// Transfer state model + engine controls (item K).
+    pub registry: TransferRegistry,
 }
 
 impl Default for TelegramPluginState {
@@ -257,6 +568,142 @@ impl Default for TelegramPluginState {
             active_ops: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             persistent: Arc::new(tokio::sync::Mutex::new(TelegramPersistentData::load())),
             stream_server: Arc::new(tokio::sync::Mutex::new(None)),
+            registry: TransferRegistry::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod transfer_state_tests {
+    use super::*;
+
+    fn record(key: &str, status: TransferStatus) -> TelegramTransferRecord {
+        TelegramTransferRecord {
+            key: key.to_string(),
+            id: 1,
+            batch_id: None,
+            message_id: None,
+            chat_id: 42,
+            chat_type: "channel".to_string(),
+            chat_title: None,
+            file_name: "file.mp4".to_string(),
+            file_size: 100,
+            status,
+            percent: 0.0,
+            error: None,
+            error_kind: None,
+            output_path: None,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn status_transitions_queued_active_paused() {
+        use TransferStatus::*;
+        assert!(Queued.can_transition_to(Active));
+        assert!(Active.can_transition_to(Paused));
+        assert!(Paused.can_transition_to(Active));
+        assert!(Active.can_transition_to(Completed));
+        assert!(Active.can_transition_to(Failed));
+        assert!(Queued.can_transition_to(Cancelled));
+        // Terminal states are closed.
+        assert!(!Completed.can_transition_to(Active));
+        assert!(!Failed.can_transition_to(Active));
+        assert!(!Cancelled.can_transition_to(Paused));
+        // No backwards jump active -> queued.
+        assert!(!Active.can_transition_to(Queued));
+    }
+
+    #[tokio::test]
+    async fn registry_keeps_terminal_status_and_failure_reason() {
+        let state = TelegramPluginState {
+            telegram_session: Arc::new(tokio::sync::Mutex::new(TelegramState::new())),
+            active_generic_downloads: Default::default(),
+            active_ops: Default::default(),
+            persistent: Arc::new(tokio::sync::Mutex::new(TelegramPersistentData::default())),
+            stream_server: Default::default(),
+            registry: TransferRegistry::default(),
+        };
+        state
+            .registry
+            .register(record("7", TransferStatus::Queued))
+            .await;
+        assert!(
+            state
+                .registry
+                .set_status("7", TransferStatus::Active, None, None)
+                .await
+        );
+        assert!(
+            state
+                .registry
+                .set_status(
+                    "7",
+                    TransferStatus::Failed,
+                    Some("boom".to_string()),
+                    Some("session_needs_relogin".to_string()),
+                )
+                .await
+        );
+        // A late "active" update must not resurrect a failed transfer.
+        assert!(
+            !state
+                .registry
+                .set_status("7", TransferStatus::Active, None, None)
+                .await
+        );
+        let rec = state.registry.get("7").await.unwrap();
+        assert_eq!(rec.status, TransferStatus::Failed);
+        assert_eq!(rec.error.as_deref(), Some("boom"));
+        assert_eq!(rec.error_kind.as_deref(), Some("session_needs_relogin"));
+    }
+
+    #[tokio::test]
+    async fn pause_gate_blocks_until_resumed_and_cancel_wakes() {
+        let gate = PauseGate::new();
+        let token = CancellationToken::new();
+        assert!(gate.wait_if_paused(&token).await);
+        gate.pause();
+        let gate = std::sync::Arc::new(gate);
+        let g2 = gate.clone();
+        let t2 = token.clone();
+        let waiter = tokio::spawn(async move { g2.wait_if_paused(&t2).await });
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(
+            !waiter.is_finished(),
+            "paused gate must keep the waiter waiting"
+        );
+        gate.resume();
+        assert!(waiter.await.unwrap(), "resume must release the waiter");
+
+        gate.pause();
+        let g3 = gate.clone();
+        let t3 = token.clone();
+        let waiter = tokio::spawn(async move { g3.wait_if_paused(&t3).await });
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        token.cancel();
+        assert!(!waiter.await.unwrap(), "cancel while paused must abort");
+    }
+
+    #[tokio::test]
+    async fn limiter_never_exceeds_configured_concurrency() {
+        let limiter = DownloadLimiter::default();
+        let p1 = limiter.acquire(2).await;
+        let p2 = limiter.acquire(2).await;
+        assert_eq!(limiter.available_permits(2).await, 0);
+        let third = limiter.acquire(2);
+        tokio::pin!(third);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut third)
+                .await
+                .is_err(),
+            "third acquire must wait while the limit is exhausted"
+        );
+        drop(p1);
+        let _third_permit = tokio::time::timeout(std::time::Duration::from_secs(2), &mut third)
+            .await
+            .expect("third acquire must proceed once a permit frees");
+        drop(p2);
     }
 }

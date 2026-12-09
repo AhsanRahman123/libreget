@@ -18,6 +18,7 @@ import { openLibregetScheme } from "./send-via-scheme.js";
 import { notifyDownloadStarted } from "./download-notify.js";
 import {
   loadFloatingButtonState,
+  normalizeSendDownload,
   FLOATING_BUTTON_ENABLED_KEY,
   FLOATING_BUTTON_POSITION_KEY,
 } from "./floating-button.js";
@@ -480,6 +481,15 @@ async function handleSendToApp(msg) {
   if (msg.thumbnail) message.thumbnail = msg.thumbnail;
   else if (pageThumbnail) message.thumbnail = pageThumbnail;
   if (msg.mediaType) message.mediaType = msg.mediaType;
+  // Floating-button download choice (video quality / audio format / both).
+  // Only the floating button sets msg.download; normalising here drops
+  // anything malformed, and senders that never set it (context menu,
+  // popup, keyboard command) produce exactly the payload they always did.
+  // The bridge payload carries it verbatim; the libreget:// scheme
+  // fallback has no channel for it, so a scheme-path send queues the URL
+  // with the app's own defaults, like every send before this field existed.
+  const download = normalizeSendDownload(msg.download);
+  if (download) message.download = download;
   if (msg.hasManifest) {
     let tabId = msg.tabId;
     if (typeof tabId !== "number") {

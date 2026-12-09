@@ -4,7 +4,7 @@
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
   import { showToast } from "$lib/stores/toast-store.svelte";
-  import { getSettings } from "$lib/stores/settings-store.svelte";
+  import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
   import { onBatchFileStatus, type BatchFileStatusPayload } from "$lib/stores/download-listener";
   import ContextHint from "$components/hints/ContextHint.svelte";
   import TelegramChannelDrawer from "$lib/telegram-components/TelegramChannelDrawer.svelte";
@@ -14,13 +14,18 @@
   import TelegramCloneWizard from "$lib/telegram-components/TelegramCloneWizard.svelte";
   import TelegramAccountPanel from "$lib/telegram-components/TelegramAccountPanel.svelte";
   import TelegramSyncIndicator from "$lib/telegram-components/TelegramSyncIndicator.svelte";
-  import { telegramCreateFolder, isLibregetFolder, sortTelegramMedia, loadTelegramMediaSort, saveTelegramMediaSort, type TelegramMediaSort, type TelegramGlobalSearchHit } from "$lib/telegram-bridge";
+  import { telegramCreateFolder, isLibregetFolder, sortTelegramMedia, loadTelegramMediaSort, saveTelegramMediaSort, telegramMediaMatchesFilter, telegramLogout, telegramPauseTransfer, telegramResumeTransfer, telegramPauseAllTransfers, telegramResumeAllTransfers, type TelegramMediaSort, type TelegramGlobalSearchHit } from "$lib/telegram-bridge";
   import {
     initTelegramTransfers,
     getTelegramTransfers,
-    getTelegramTransferHistory,
-    getTelegramActiveCount,
+    getTelegramTransferItems,
+    getTelegramTransferCounts,
     getTelegramTransferForMessage,
+    getTelegramSessionBroken,
+    clearTelegramSessionBroken,
+    setTelegramTransferPaused,
+    pauseAllTelegramTransfers,
+    resumeAllTelegramTransfers,
     startTelegramTransfer,
     registerTelegramBatch,
     clearTelegramTransferHistory,
@@ -56,6 +61,8 @@
     file_name: string;
     file_size: number;
     media_type: string;
+    /** MIME type when the backend provides one (document classification). */
+    mime_type?: string | null;
     date: number;
   };
 
@@ -64,7 +71,7 @@
     expires: number;
   };
 
-  type FileStatus = "waiting" | "downloading" | "done" | "error" | "skipped";
+  type FileStatus = "waiting" | "downloading" | "paused" | "done" | "error" | "skipped";
 
   type View = "checking" | "qr" | "phone" | "code" | "password" | "chats" | "media";
 
@@ -108,6 +115,48 @@
   let isBatchActive = $derived(activeBatchId !== null);
   let batchPercent = $derived(batchTotal > 0 ? (batchDone / batchTotal) * 100 : 0);
 
+  // Visible multi-select (ROUND 3, item 1): a Select toggle reveals a real
+  // checkbox on every media row; Ctrl+click / Shift+click / Ctrl+A keep
+  // working as additional gestures, mirroring TelegramBrowser.
+  let selectionMode = $state(false);
+  let selectedIds = $state<Set<number>>(new Set());
+  let lastSelectedIdx = $state<number | null>(null);
+
+  function clearSelection() {
+    selectedIds = new Set();
+    lastSelectedIdx = null;
+  }
+
+  function toggleSelectionMode() {
+    selectionMode = !selectionMode;
+    if (!selectionMode) clearSelection();
+  }
+
+  function toggleSelect(item: TelegramMediaItem, idx: number, ev: MouseEvent) {
+    if (ev.shiftKey && lastSelectedIdx !== null) {
+      const a = Math.min(lastSelectedIdx, idx);
+      const b = Math.max(lastSelectedIdx, idx);
+      const next = new Set(selectedIds);
+      for (let i = a; i <= b; i++) {
+        const it = sortedMediaItems[i];
+        if (it) next.add(it.message_id);
+      }
+      selectedIds = next;
+      return;
+    }
+    if (ev.ctrlKey || ev.metaKey || selectionMode || selectedIds.size > 0) {
+      const next = new Set(selectedIds);
+      if (next.has(item.message_id)) next.delete(item.message_id);
+      else next.add(item.message_id);
+      selectedIds = next;
+      lastSelectedIdx = idx;
+    }
+  }
+
+  function selectAllVisible() {
+    selectedIds = new Set(sortedMediaItems.map((it) => it.message_id));
+  }
+
   // ITEM 10: transfer tracking lives in the module-level telegram-transfers
   // store (subscribed once at app level) — navigation must NOT reset it.
   let mediaSort = $state<TelegramMediaSort>(loadTelegramMediaSort());
@@ -148,14 +197,87 @@
 
   let transferPanelOpen = $state(false);
 
-  // Transfers panel reads ONLY from the telegram-transfers store, so it
-  // always reflects real active transfers regardless of navigation.
-  let activeTransfers = $derived(getTelegramTransfers());
-  let transferHistory = $derived(getTelegramTransferHistory());
-  let activeTransferCount = $derived(getTelegramActiveCount());
+  // Transfers panel + header badge read ONLY the telegram-transfers
+  // store's one per-file model (ROUND 3, item 3), so every surface on this
+  // page always agrees regardless of navigation or media tab.
+  let transferItems = $derived(getTelegramTransferItems());
+  let transferCounts = $derived(getTelegramTransferCounts());
+  let transferBadgeCount = $derived(transferCounts.pending);
+  let sessionBroken = $derived(getTelegramSessionBroken());
 
   function clearTransferHistory() {
     clearTelegramTransferHistory();
+  }
+
+  async function pauseTransfer(item: TelegramTransfer) {
+    setTelegramTransferPaused(item.key, true);
+    try {
+      const ok = await telegramPauseTransfer(item.key);
+      if (!ok) throw new Error($t("common.error") as string);
+    } catch (e: any) {
+      setTelegramTransferPaused(item.key, false);
+      showToast("error", typeof e === "string" ? e : e.message ?? $t("common.error"));
+    }
+  }
+
+  async function resumeTransfer(item: TelegramTransfer) {
+    setTelegramTransferPaused(item.key, false);
+    try {
+      const ok = await telegramResumeTransfer(item.key);
+      if (!ok) throw new Error($t("common.error") as string);
+    } catch (e: any) {
+      setTelegramTransferPaused(item.key, true);
+      showToast("error", typeof e === "string" ? e : e.message ?? $t("common.error"));
+    }
+  }
+
+  async function pauseAllTransfers() {
+    pauseAllTelegramTransfers();
+    try {
+      await telegramPauseAllTransfers();
+    } catch (e: any) {
+      resumeAllTelegramTransfers();
+      showToast("error", typeof e === "string" ? e : e.message ?? $t("common.error"));
+    }
+  }
+
+  async function resumeAllTransfers() {
+    resumeAllTelegramTransfers();
+    try {
+      await telegramResumeAllTransfers();
+    } catch (e: any) {
+      pauseAllTelegramTransfers();
+      showToast("error", typeof e === "string" ? e : e.message ?? $t("common.error"));
+    }
+  }
+
+  /** Session-broken surface (item 5): drop the dead session and restart
+   * the normal login flow (checkSession lands on the QR view). */
+  async function reloginTelegram() {
+    clearTelegramSessionBroken();
+    try {
+      await telegramLogout();
+    } catch {
+      /* session may already be gone server-side; login flow re-checks */
+    }
+    void checkSession();
+  }
+
+  // "Downloads at once" (item 4): the plugin reads
+  // telegram.concurrent_downloads from the app settings file
+  // (settings_helper), which updateSettings() persists.
+  let concurrentDownloads = $state(getSettings()?.telegram.concurrent_downloads ?? 3);
+
+  async function changeConcurrentDownloads(e: Event) {
+    const value = parseInt((e.currentTarget as HTMLInputElement).value, 10);
+    if (isNaN(value)) return;
+    const clamped = Math.max(1, Math.min(10, value));
+    concurrentDownloads = clamped;
+    try {
+      await updateSettings({ telegram: { concurrent_downloads: clamped } });
+    } catch (err: any) {
+      showToast("error", typeof err === "string" ? err : err.message ?? $t("common.error"));
+    }
   }
   let cloneWizardOpen = $state(false);
   let accountPanelOpen = $state(false);
@@ -232,6 +354,18 @@
     if ((e.ctrlKey || e.metaKey) && e.key === "k") {
       e.preventDefault();
       globalSearchOpen = true;
+    }
+    // Ctrl+A in the media view selects all visible files (unless the user
+    // is typing in the search box, where it must select text instead).
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      e.key.toLowerCase() === "a" &&
+      view === "media" &&
+      document.activeElement !== searchInputRef
+    ) {
+      e.preventDefault();
+      selectionMode = true;
+      selectAllVisible();
     }
   }
 
@@ -355,6 +489,10 @@
 
   async function checkSession() {
     view = "checking";
+    const loadedSettings = getSettings();
+    if (loadedSettings?.telegram?.concurrent_downloads) {
+      concurrentDownloads = loadedSettings.telegram.concurrent_downloads;
+    }
     try {
       const result = await pluginInvoke<string>("telegram", "telegram_check_session");
       sessionPhone = result;
@@ -517,6 +655,8 @@
     selectedChat = chat;
     mediaFilter = "all";
     mediaSearch = "";
+    clearSelection();
+    selectionMode = false;
     view = "media";
     batchStatus = new Map();
     activeBatchId = null;
@@ -529,6 +669,8 @@
 
   function backToChats() {
     selectedChat = null;
+    clearSelection();
+    selectionMode = false;
     mediaItems = [];
     mediaError = "";
     batchStatus = new Map();
@@ -537,6 +679,37 @@
     batchTotal = 0;
     resetThumbnails();
     view = "chats";
+  }
+
+  /**
+   * ITEM 11 / ROUND 3 (item 6): the Photos/Videos server filters only match
+   * true photo/video messages. Documents uploaded as files (e.g. everything
+   * TeleDrive sends) are fetched alongside and kept only when they classify
+   * as photo/video by MIME type / filename extension — same merge
+   * TelegramBrowser performs. The Files (document) tab is untouched.
+   */
+  async function mergeDocumentMedia(
+    items: TelegramMediaItem[],
+    offset: number,
+  ): Promise<TelegramMediaItem[]> {
+    if (!selectedChat || (mediaFilter !== "photo" && mediaFilter !== "video")) return items;
+    try {
+      const docs: TelegramMediaItem[] = await pluginInvoke<TelegramMediaItem[]>("telegram", "telegram_list_media", {
+        chatId: selectedChat.id,
+        chatType: selectedChat.chat_type,
+        mediaType: "document",
+        offset,
+        limit: 100,
+      });
+      const seen = new Set(items.map((it) => it.message_id));
+      const merged = [...items, ...docs.filter((it) => !seen.has(it.message_id))];
+      return merged
+        .filter((it) => telegramMediaMatchesFilter(it, mediaFilter))
+        .sort((a, b) => b.date - a.date);
+    } catch {
+      /* document fetch is best-effort; primary results still apply */
+      return items;
+    }
   }
 
   async function loadMedia() {
@@ -551,7 +724,7 @@
         offset: 0,
         limit: 100,
       });
-      mediaItems = items;
+      mediaItems = await mergeDocumentMedia(items, 0);
       hasMore = items.length >= 100;
     } catch (e: any) {
       mediaError = typeof e === "string" ? e : e.message ?? $t("telegram.media_error");
@@ -575,8 +748,9 @@
         limit: 100,
       });
       if (items.length > 0) {
+        const merged = await mergeDocumentMedia(items, offset);
         const existingIds = new Set(mediaItems.map((m) => m.message_id));
-        const newItems = items.filter((item) => !existingIds.has(item.message_id));
+        const newItems = merged.filter((item) => !existingIds.has(item.message_id));
         mediaItems = [...mediaItems, ...newItems];
       }
       hasMore = items.length >= 100;
@@ -607,7 +781,27 @@
         mediaType: mediaFilter === "all" ? null : mediaFilter,
         limit: 100,
       });
-      mediaItems = items;
+      if (mediaFilter === "photo" || mediaFilter === "video") {
+        // Same document merge as loadMedia: TeleDrive-style uploads are
+        // documents and invisible to the photo/video server search.
+        try {
+          const docs: TelegramMediaItem[] = await pluginInvoke<TelegramMediaItem[]>("telegram", "telegram_search_media", {
+            chatId: selectedChat.id,
+            chatType: selectedChat.chat_type,
+            query,
+            mediaType: "document",
+            limit: 100,
+          });
+          const seen = new Set(items.map((it) => it.message_id));
+          mediaItems = [...items, ...docs.filter((it) => !seen.has(it.message_id))]
+            .filter((it) => telegramMediaMatchesFilter(it, mediaFilter))
+            .sort((a, b) => b.date - a.date);
+        } catch {
+          mediaItems = items;
+        }
+      } else {
+        mediaItems = items;
+      }
     } catch (e: any) {
       mediaError = typeof e === "string" ? e : e.message ?? $t("telegram.media_error");
     } finally {
@@ -704,11 +898,25 @@
 
   async function downloadAll() {
     if (!selectedChat || isBatchActive || mediaItems.length === 0) return;
+    await startBatch(mediaItems);
+  }
+
+  async function downloadSelected() {
+    if (!selectedChat || isBatchActive || selectedIds.size === 0) return;
+    const chosen = sortedMediaItems.filter((m) => selectedIds.has(m.message_id));
+    if (chosen.length === 0) return;
+    await startBatch(chosen);
+    clearSelection();
+    selectionMode = false;
+  }
+
+  async function startBatch(source: TelegramMediaItem[]) {
+    if (!selectedChat || isBatchActive || source.length === 0) return;
 
     const outputDir = await resolveOutputDir();
     if (!outputDir) return;
 
-    const items = mediaItems.map((m) => ({
+    const items = source.map((m) => ({
       message_id: m.message_id,
       file_name: m.file_name,
       file_size: m.file_size,
@@ -1104,11 +1312,34 @@
   </div>
 {:else if view === "chats"}
   <div class="page-logged">
+    {#if sessionBroken}
+      <div class="session-broken-banner" role="alert">
+        <div class="session-broken-text">
+          <strong>{$t("telegram.session_relogin_title")}</strong>
+          <span>{$t("telegram.session_relogin_body")}</span>
+        </div>
+        <button class="button session-relogin-btn" onclick={reloginTelegram}>
+          {$t("telegram.login")}
+        </button>
+      </div>
+    {/if}
     <div class="session-bar">
       <span class="session-info">
         {$t("telegram.logged_as", { phone: sessionPhone || "\u2014" })}
       </span>
       <div class="session-actions">
+        <label class="concurrency-control" title={$t("settings.telegram.concurrent_downloads_desc")}>
+          <span>{$t("settings.telegram.concurrent_downloads")}</span>
+          <input
+            type="number"
+            min="1"
+            max="10"
+            step="1"
+            value={concurrentDownloads}
+            onchange={changeConcurrentDownloads}
+            aria-label={$t("settings.telegram.concurrent_downloads")}
+          />
+        </label>
         <TelegramSyncIndicator />
         <button
           class="button account-btn"
@@ -1141,8 +1372,8 @@
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 5v14M19 12l-7 7-7-7" />
           </svg>
-          {#if activeTransferCount > 0}
-            <span class="transfers-badge">{activeTransferCount}</span>
+          {#if transferBadgeCount > 0}
+            <span class="transfers-badge">{transferBadgeCount}</span>
           {/if}
         </button>
         <button
@@ -1291,6 +1522,17 @@
   </div>
 {:else if view === "media" && selectedChat}
   <div class="page-logged">
+    {#if sessionBroken}
+      <div class="session-broken-banner" role="alert">
+        <div class="session-broken-text">
+          <strong>{$t("telegram.session_relogin_title")}</strong>
+          <span>{$t("telegram.session_relogin_body")}</span>
+        </div>
+        <button class="button session-relogin-btn" onclick={reloginTelegram}>
+          {$t("telegram.login")}
+        </button>
+      </div>
+    {/if}
     <div class="session-bar">
       <button class="button back-btn" onclick={backToChats}>
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1375,6 +1617,16 @@
               <option value="size">{$t("study.library.telegram.sort_size")}</option>
             </select>
           </label>
+          <button
+            type="button"
+            class="button select-toggle-btn"
+            class:active={selectionMode}
+            onclick={toggleSelectionMode}
+            aria-pressed={selectionMode}
+            disabled={isBatchActive}
+          >
+            ☑ {$t("study.library.telegram.select_mode")}
+          </button>
           {#if isBatchActive}
             <button class="button batch-cancel-btn" onclick={cancelBatch}>
               {$t("telegram.cancel_batch")}
@@ -1391,6 +1643,33 @@
         </div>
       </div>
 
+      {#if selectionMode || selectedIds.size > 0}
+        <div class="selection-bar" role="region" aria-label="bulk actions">
+          <span class="selection-count">
+            {$t("study.library.telegram.selected", { n: selectedIds.size })}
+          </span>
+          <button type="button" class="button" onclick={selectAllVisible} disabled={isBatchActive}>
+            {$t("study.library.telegram.select_all_visible")}
+          </button>
+          <button
+            type="button"
+            class="button selection-download-btn"
+            onclick={downloadSelected}
+            disabled={isBatchActive || selectedIds.size === 0}
+          >
+            ↓ {$t("study.library.telegram.bulk_download")}
+          </button>
+          <button
+            type="button"
+            class="button"
+            onclick={() => { clearSelection(); selectionMode = false; }}
+            aria-label={$t("study.library.telegram.clear_selection")}
+          >
+            ✕
+          </button>
+        </div>
+      {/if}
+
       {#if batchTotal > 0}
         <div class="batch-progress-section">
           <div class="batch-progress-bar-outer">
@@ -1406,10 +1685,26 @@
       {/if}
 
       <div class="media-list">
-        {#each sortedMediaItems as item (item.message_id)}
+        {#each sortedMediaItems as item, idx (item.message_id)}
           {@const itemStatus = getItemStatus(item.message_id)}
           {@const itemPercent = getItemPercent(item.message_id)}
-          <div class="media-item" use:observeThumbnail={{ messageId: item.message_id, mediaType: item.media_type }}>
+          <div
+            class="media-item"
+            class:selected={selectedIds.has(item.message_id)}
+            role={selectionMode ? "button" : undefined}
+            onclick={(ev) => { if (selectionMode || ev.ctrlKey || ev.metaKey || ev.shiftKey) toggleSelect(item, idx, ev); }}
+            use:observeThumbnail={{ messageId: item.message_id, mediaType: item.media_type }}
+          >
+            {#if selectionMode}
+              <input
+                type="checkbox"
+                class="media-select-checkbox"
+                checked={selectedIds.has(item.message_id)}
+                onclick={(ev) => ev.stopPropagation()}
+                onchange={() => toggleSelect(item, idx, new MouseEvent("click"))}
+                aria-label={item.file_name}
+              />
+            {/if}
             <div class="media-icon" class:has-thumb={(item.media_type === "photo" || item.media_type === "video") && thumbnails.get(item.message_id)}>
               {#if (item.media_type === "photo" || item.media_type === "video") && thumbnails.get(item.message_id)}
                 <img
@@ -1537,9 +1832,13 @@
 
 <TelegramTransferPanel
   bind:open={transferPanelOpen}
-  active={activeTransfers}
-  history={transferHistory}
+  items={transferItems}
+  counts={transferCounts}
   onClearHistory={clearTransferHistory}
+  onPause={pauseTransfer}
+  onResume={resumeTransfer}
+  onPauseAll={pauseAllTransfers}
+  onResumeAll={resumeAllTransfers}
 />
 
 <TelegramCloneWizard bind:open={cloneWizardOpen} chats={chats} />
@@ -2216,6 +2515,83 @@
     padding: var(--padding);
     background: var(--button);
     border-radius: var(--border-radius);
+  }
+
+  .media-item.selected {
+    outline: 2px solid var(--blue);
+    outline-offset: -2px;
+  }
+
+  .media-select-checkbox {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    cursor: pointer;
+    accent-color: var(--blue);
+  }
+
+  .selection-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--padding);
+    padding: calc(var(--padding) * 0.75) var(--padding);
+    background: var(--button);
+    border-radius: var(--border-radius);
+  }
+
+  .selection-count {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--secondary);
+    margin-right: auto;
+  }
+
+  .select-toggle-btn.active {
+    background: var(--blue);
+    color: #fff;
+  }
+
+  .session-broken-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--padding);
+    padding: var(--padding);
+    background: var(--button);
+    border: 1px solid var(--red);
+    border-radius: var(--border-radius);
+  }
+
+  .session-broken-text {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 13px;
+    color: var(--secondary);
+  }
+
+  .session-broken-text span {
+    font-size: 12px;
+    color: var(--gray);
+  }
+
+  .concurrency-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--gray);
+  }
+
+  .concurrency-control input {
+    width: 52px;
+    padding: 4px 6px;
+    background: var(--button);
+    color: var(--secondary);
+    border: 1px solid var(--separator, transparent);
+    border-radius: var(--border-radius);
+    font-family: inherit;
+    font-size: 12px;
   }
 
   .media-icon {

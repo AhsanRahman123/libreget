@@ -11,7 +11,7 @@ use crate::AppState;
 #[cfg(not(target_os = "android"))]
 use crate::core::ytdlp;
 #[cfg(not(target_os = "android"))]
-use crate::models::media::{FormatInfo, MediaType};
+use crate::models::media::{FormatInfo, MediaInfo, MediaType};
 
 #[derive(Clone, Serialize)]
 pub struct PlatformInfo {
@@ -853,6 +853,52 @@ pub async fn playlist_entries(url: String) -> Result<Vec<PlaylistEntryInfo>, Str
         .collect())
 }
 
+/// Aplica a seleção de itens de playlist (`playlist_items`, índices
+/// 1-based) sobre o `MediaInfo` em cache, filtrando `available_qualities`
+/// para os itens escolhidos.
+///
+/// Round 3 (Home item B, defesa em profundidade): uma seleção não-vazia
+/// que NÃO pode ser honrada é erro explícito — nunca ignorar em silêncio
+/// e baixar só o vídeo único. Isso vale para cache vazio, para info que
+/// não é playlist e para índices que não casam com nenhum item.
+#[cfg(not(target_os = "android"))]
+fn apply_playlist_selection(
+    info: Option<MediaInfo>,
+    playlist_items: &Option<Vec<u32>>,
+) -> Result<Option<MediaInfo>, String> {
+    let Some(sel) = playlist_items.as_ref().filter(|s| !s.is_empty()) else {
+        return Ok(info);
+    };
+    let Some(mut info) = info else {
+        return Err(
+            "Playlist selection could not be applied: no playlist info is cached for this URL. Fetch the playlist first, then start the download again."
+                .to_string(),
+        );
+    };
+    if info.media_type != MediaType::Playlist {
+        return Err(
+            "Playlist selection could not be applied: this URL did not resolve to a playlist. Refusing to download just the single item."
+                .to_string(),
+        );
+    }
+    let set: std::collections::HashSet<u32> = sel.iter().copied().collect();
+    let filtered: Vec<_> = info
+        .available_qualities
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| set.contains(&((*i as u32) + 1)))
+        .map(|(_, q)| q.clone())
+        .collect();
+    if filtered.is_empty() {
+        return Err(
+            "Playlist selection could not be applied: none of the selected items exist in this playlist."
+                .to_string(),
+        );
+    }
+    info.available_qualities = filtered;
+    Ok(Some(info))
+}
+
 #[cfg(not(target_os = "android"))]
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -871,6 +917,7 @@ pub async fn download_from_url(
     torrent_files: Option<Vec<usize>>,
     scheduled_at: Option<u64>,
     stop_at: Option<u64>,
+    audio_format: Option<String>,
 ) -> Result<DownloadStarted, String> {
     let _timer_start = std::time::Instant::now();
     let platform = Platform::from_url(&url);
@@ -910,7 +957,7 @@ pub async fn download_from_url(
         q.max_concurrent = settings.advanced.max_concurrent_downloads.max(1);
         q.stagger_delay_ms = settings.advanced.stagger_delay_ms;
         q.default_max_retries = settings.advanced.max_retries;
-        if q.has_url(&url) {
+        if q.has_url_with_mode(&url, download_mode.as_deref()) {
             tracing::debug!("[perf] download_from_url took {:?}", _timer_start.elapsed());
             return Err("Download already in progress for this URL".to_string());
         }
@@ -932,24 +979,14 @@ pub async fn download_from_url(
 
     let cached_info = {
         let info = queue::try_get_cached_info(&url).await;
-        match (info, &playlist_items) {
-            (Some(mut info), Some(sel))
-                if !sel.is_empty() && info.media_type == MediaType::Playlist =>
-            {
-                let set: std::collections::HashSet<u32> = sel.iter().copied().collect();
-                let filtered: Vec<_> = info
-                    .available_qualities
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| set.contains(&((*i as u32) + 1)))
-                    .map(|(_, q)| q.clone())
-                    .collect();
-                if !filtered.is_empty() {
-                    info.available_qualities = filtered;
-                }
-                Some(info)
+        // Seleção de playlist não honrada = erro explícito (item B); sem
+        // seleção, o info em cache segue intacto.
+        match apply_playlist_selection(info, &playlist_items) {
+            Ok(info) => info,
+            Err(e) => {
+                tracing::debug!("[perf] download_from_url took {:?}", _timer_start.elapsed());
+                return Err(e);
             }
-            (info, _) => info,
         }
     };
 
@@ -980,6 +1017,10 @@ pub async fn download_from_url(
             scheduled_at,
             stop_at,
         );
+        // Round 3 (Home item E): formato de áudio POR download (opus/m4a/
+        // mp3 do seletor do Home) — o override da fila vence a setting
+        // global `music_audio_format` e é limpo quando o item sai.
+        queue::set_audio_format_override(download_id, audio_format);
 
         let next_ids = q.next_queued_ids();
         for nid in &next_ids {
@@ -1089,7 +1130,7 @@ pub async fn download_with_custom_args(
         q.max_concurrent = settings.advanced.max_concurrent_downloads.max(1);
         q.stagger_delay_ms = settings.advanced.stagger_delay_ms;
         q.default_max_retries = settings.advanced.max_retries;
-        if q.has_url(&url) {
+        if q.has_url_with_mode(&url, None) {
             return Err("Download already in progress for this URL".to_string());
         }
         download_id = q.next_available_id(download_id);
@@ -1454,9 +1495,162 @@ pub async fn retry_download_with_command(
     Ok("Download re-queued with custom command".to_string())
 }
 
+/// Uma linha bruta do `--progress-template` do yt-dlp:
+/// ` 75.9%|eta:12|spd:1048576|dl:123456|tot:NA|fid:…`. É formato de máquina
+/// (os campos que o parser de progresso consome), nunca texto de status
+/// para o usuário — o card já mostra percentual/ETA/velocidade limpos.
+pub fn is_raw_progress_line(line: &str) -> bool {
+    let t = line.trim();
+    t.contains("|eta:") && t.contains("|spd:")
+}
+
+/// O status inline do card ("a última coisa que o motor disse") é derivado
+/// destas linhas pelo frontend; as linhas de progresso em formato pipe
+/// vazavam como "status" cru (D-ui, round 3). Elas não passam daqui: o log
+/// devolvido só carrega linhas legíveis.
+pub fn sanitize_download_log(lines: Vec<String>) -> Vec<String> {
+    lines
+        .into_iter()
+        .filter(|l| !is_raw_progress_line(l))
+        .collect()
+}
+
 #[tauri::command]
 pub fn get_download_log(download_id: u64) -> Vec<String> {
-    crate::core::download_log::get(download_id)
+    sanitize_download_log(crate::core::download_log::get(download_id))
+}
+
+/// Resultado de apagar o arquivo gravado de um item (ITEM H, round 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteFileStatus {
+    /// O arquivo existia e foi apagado (com os sidecars `.part`/`.resume.json`).
+    Deleted,
+    /// O arquivo já não estava no disco; a entrada sai do mesmo jeito.
+    AlreadyMissing,
+    /// O item não tinha caminho gravado; só a entrada sai.
+    NoFileRecorded,
+    /// Caminho relativo recusado (mesma guarda do `delete_downloaded_path`:
+    /// só caminhos absolutos são apagados).
+    RefusedPath,
+}
+
+#[derive(Clone, Serialize)]
+pub struct DeleteWithFileResult {
+    pub file_status: DeleteFileStatus,
+    pub file_name: Option<String>,
+}
+
+fn delete_result(status: DeleteFileStatus, path: Option<&str>) -> DeleteWithFileResult {
+    let file_name = path.and_then(|p| {
+        std::path::Path::new(p)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+    });
+    DeleteWithFileResult {
+        file_status: status,
+        file_name,
+    }
+}
+
+/// Apaga o arquivo de `path` reportando o que aconteceu, sem falhar quando
+/// ele já sumiu. Não existe no app um conjunto fixo de "pastas de download
+/// conhecidas" (a pasta de saída é escolhida por download), então a guarda
+/// é a mesma do caminho existente: só caminhos absolutos.
+fn delete_recorded_file(path: Option<&str>) -> DeleteFileStatus {
+    let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return DeleteFileStatus::NoFileRecorded;
+    };
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() {
+        return DeleteFileStatus::RefusedPath;
+    }
+    match p.symlink_metadata() {
+        Err(_) => DeleteFileStatus::AlreadyMissing,
+        Ok(_) => {
+            delete_downloaded_path(path);
+            DeleteFileStatus::Deleted
+        }
+    }
+}
+
+/// ITEM H: apaga o arquivo REAL de um download concluído e remove o item
+/// pela via da verdade da fila (`Queue::remove`, que tombstona o id — ele
+/// nunca ressuscita — e também derruba a linha de histórico espelhada).
+#[tauri::command]
+pub async fn delete_queue_download_with_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    download_id: u64,
+) -> Result<DeleteWithFileResult, String> {
+    let (state_to_emit, seeding_torrent_id, file_path) = {
+        let mut q = state.download_queue.lock().await;
+        let (status_ok, path) = match q.items.iter().find(|i| i.id == download_id) {
+            Some(item) => (
+                matches!(
+                    item.status,
+                    queue::QueueStatus::Complete { .. } | queue::QueueStatus::Seeding
+                ),
+                item.file_path.clone(),
+            ),
+            None => return Err("Download not found".to_string()),
+        };
+        if !status_ok {
+            return Err(
+                "Only a completed download can be deleted together with its file".to_string(),
+            );
+        }
+        match q.remove(download_id) {
+            Some(torrent_id) => (Some(q.get_state()), torrent_id, path),
+            None => (None, None, None),
+        }
+    };
+    if let Some(tid) = seeding_torrent_id {
+        if let Some(session) = state.torrent_session.lock().await.as_ref() {
+            let _ = session
+                .delete(librqbit::api::TorrentIdOrHash::Id(tid), false)
+                .await;
+        }
+    }
+    let status = delete_recorded_file(file_path.as_deref());
+    if let Some(s) = state_to_emit {
+        crate::core::download_log::clear(download_id);
+        emit_queue_state_from_state(&app, s);
+        queue::try_start_next(app, state.download_queue.clone()).await;
+    }
+    Ok(delete_result(status, file_path.as_deref()))
+}
+
+/// ITEM H: idem para uma entrada da aba Histórico. Se o mesmo id ainda
+/// existe como item da fila, ele sai pela mesma via tombstonada; a linha de
+/// histórico sai por `queue_history::remove`.
+#[tauri::command]
+pub async fn delete_history_entry_with_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    entry_id: u64,
+) -> Result<DeleteWithFileResult, String> {
+    let entry = crate::core::queue_history::list()
+        .into_iter()
+        .find(|e| e.id == entry_id)
+        .ok_or_else(|| "History entry not found".to_string())?;
+    let file_path = entry.file_path.clone();
+    let state_to_emit = {
+        let mut q = state.download_queue.lock().await;
+        if q.items.iter().any(|i| i.id == entry_id) {
+            q.remove(entry_id);
+            Some(q.get_state())
+        } else {
+            None
+        }
+    };
+    crate::core::queue_history::remove(entry_id);
+    let status = delete_recorded_file(file_path.as_deref());
+    if let Some(s) = state_to_emit {
+        crate::core::download_log::clear(entry_id);
+        emit_queue_state_from_state(&app, s);
+    }
+    Ok(delete_result(status, file_path.as_deref()))
 }
 
 #[tauri::command]
@@ -1497,6 +1691,7 @@ pub async fn restore_recovery(
             item.quality,
             item.format_id,
             item.referer,
+            None,
             None,
             None,
             None,
@@ -1824,5 +2019,173 @@ mod tests {
             sanitize_explorer_path(r#"C:\downloads\normal_video.mp4"#),
             r#"C:\downloads\normal_video.mp4"#
         );
+    }
+
+    // ---- ITEM H (round 3): delete_recorded_file path handling ----
+
+    fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("libreget-del-test-{}-{}", std::process::id(), tag));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn delete_recorded_file_missing_file_reports_already_missing() {
+        let dir = unique_temp_dir("missing");
+        let missing = dir.join("gone.mp4");
+        let status = delete_recorded_file(missing.to_str());
+        assert_eq!(status, DeleteFileStatus::AlreadyMissing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_recorded_file_deletes_real_file_and_sidecars() {
+        let dir = unique_temp_dir("real");
+        let file = dir.join("video.mp4");
+        std::fs::write(&file, b"data").expect("write file");
+        std::fs::write(dir.join("video.mp4.part"), b"partial").expect("write sidecar");
+        let status = delete_recorded_file(file.to_str());
+        assert_eq!(status, DeleteFileStatus::Deleted);
+        assert!(!file.exists(), "the real file must be gone");
+        assert!(
+            !dir.join("video.mp4.part").exists(),
+            "the .part sidecar must be gone too"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_recorded_file_refuses_relative_and_empty_paths() {
+        assert_eq!(delete_recorded_file(None), DeleteFileStatus::NoFileRecorded);
+        assert_eq!(
+            delete_recorded_file(Some("")),
+            DeleteFileStatus::NoFileRecorded
+        );
+        assert_eq!(
+            delete_recorded_file(Some("relative/video.mp4")),
+            DeleteFileStatus::RefusedPath
+        );
+    }
+
+    // ---- D-ui (round 3): raw pipe-format progress lines never pass ----
+
+    #[test]
+    fn raw_pipe_progress_line_is_not_passed_through_the_log() {
+        // A linha exata vista vazando como "status" do card (round 2/3).
+        let raw = " 75.9%|eta:12|spd:1048576|dl:795609|tot:NA|fid:137";
+        assert!(is_raw_progress_line(raw));
+        assert!(is_raw_progress_line(
+            "download: 75.9%|eta:12|spd:1048576|dl:795609|tot:NA"
+        ));
+        let lines = vec![
+            "[youtube] Extracting URL".to_string(),
+            raw.to_string(),
+            "[download] Destination: video.mp4".to_string(),
+        ];
+        let clean = sanitize_download_log(lines);
+        assert_eq!(
+            clean,
+            vec![
+                "[youtube] Extracting URL".to_string(),
+                "[download] Destination: video.mp4".to_string(),
+            ],
+            "a linha crua do template nao pode chegar ao card; as legiveis ficam"
+        );
+    }
+
+    // ---- Round 3 (Home item B): playlist selection is never dropped ----
+
+    #[cfg(not(target_os = "android"))]
+    fn media_info(media_type: MediaType, n: usize) -> MediaInfo {
+        MediaInfo {
+            title: "t".to_string(),
+            author: "a".to_string(),
+            platform: "youtube".to_string(),
+            duration_seconds: None,
+            thumbnail_url: None,
+            available_qualities: (0..n)
+                .map(|i| crate::models::media::VideoQuality {
+                    label: format!("entry-{i}"),
+                    width: 0,
+                    height: 0,
+                    url: format!("https://example.com/{i}"),
+                    format: "mp4".to_string(),
+                })
+                .collect(),
+            media_type,
+            file_size_bytes: None,
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn playlist_selection_filters_to_chosen_items() {
+        let info = media_info(MediaType::Playlist, 4);
+        let out = apply_playlist_selection(Some(info), &Some(vec![1, 3]))
+            .expect("selection honoured")
+            .expect("info present");
+        let labels: Vec<&str> = out
+            .available_qualities
+            .iter()
+            .map(|q| q.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["entry-0", "entry-2"]);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn playlist_selection_on_non_playlist_info_is_an_error_not_a_silent_drop() {
+        let info = media_info(MediaType::Video, 1);
+        let err = apply_playlist_selection(Some(info), &Some(vec![1]))
+            .expect_err("must not silently download the single video");
+        assert!(err.contains("did not resolve to a playlist"), "got: {err}");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn playlist_selection_with_cache_miss_is_an_error_not_a_silent_drop() {
+        let err = apply_playlist_selection(None, &Some(vec![2]))
+            .expect_err("must not silently download the single video");
+        assert!(err.contains("no playlist info is cached"), "got: {err}");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn playlist_selection_matching_nothing_is_an_error() {
+        let info = media_info(MediaType::Playlist, 2);
+        let err = apply_playlist_selection(Some(info), &Some(vec![9]))
+            .expect_err("out-of-range selection must not fall back to everything");
+        assert!(err.contains("none of the selected items"), "got: {err}");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn no_playlist_selection_passes_info_through_untouched() {
+        let info = media_info(MediaType::Playlist, 3);
+        let out = apply_playlist_selection(Some(info), &None)
+            .expect("no selection")
+            .expect("info present");
+        assert_eq!(out.available_qualities.len(), 3);
+        let info = media_info(MediaType::Video, 1);
+        let out = apply_playlist_selection(Some(info), &Some(vec![]))
+            .expect("empty selection means no selection")
+            .expect("info present");
+        assert_eq!(out.available_qualities.len(), 1);
+        assert!(apply_playlist_selection(None, &None)
+            .expect("no info, no selection")
+            .is_none());
+    }
+
+    #[test]
+    fn human_log_lines_are_not_raw_progress_lines() {
+        assert!(!is_raw_progress_line(
+            "[download]  45.2% of 10.00MiB at 1.00MiB/s ETA 00:05"
+        ));
+        assert!(!is_raw_progress_line(
+            "[Merger] Merging formats into \"video.mkv\""
+        ));
+        assert!(!is_raw_progress_line(""));
     }
 }

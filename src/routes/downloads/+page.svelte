@@ -195,7 +195,12 @@
     return {
       active: sortDownloads(active, downloadSort),
       paused: sortDownloads(paused, downloadSort),
-      queued: sortDownloads(queued, downloadSort),
+      // P-ui (round 3): the Queued section is the engine's real waiting
+      // line — it renders in queue (start) order, exactly as the store
+      // received it from queue-state sync. The sort control must NOT
+      // reorder it: drag-reorder computes the new order from this list,
+      // and the engine starts items in this order.
+      queued,
       finished: sortDownloads(finished, downloadSort),
       errored: sortDownloads(errored, downloadSort),
       completed: sortDownloads(completed, downloadSort),
@@ -338,10 +343,57 @@
     }
   }
 
-  async function removeItemWithFile(id: number) {
-    if (!confirm($t("downloads.delete_file_confirm"))) return;
+  type DeleteWithFileResult = {
+    file_status: "deleted" | "already_missing" | "no_file_recorded" | "refused_path";
+    file_name: string | null;
+  };
+
+  function fileDisplayName(path: string | null | undefined, fallback: string): string {
+    if (!path) return fallback;
+    const name = path.replace(/\\/g, "/").split("/").pop() ?? "";
+    return name || fallback;
+  }
+
+  // ITEM H confirm: NAMES the file and says the file itself will be
+  // deleted — deliberately different wording from the ✕ remove-from-list
+  // confirm, which never touches the disk.
+  function confirmDeleteFile(name: string): boolean {
+    return confirm(
+      `${$t("downloads.delete_file")}: "${name}"\n${$t("downloads.delete_file_confirm")}`,
+    );
+  }
+
+  async function removeItemWithFile(item: GenericDownloadItem) {
+    const name = fileDisplayName(item.filePath, item.name);
+    if (!confirmDeleteFile(name)) return;
     try {
-      await invoke("remove_download", { downloadId: id, deleteFile: true });
+      const result = await invoke<DeleteWithFileResult>("delete_queue_download_with_file", {
+        downloadId: item.id,
+      });
+      // The backend emits fresh queue state; mirror the removal locally so
+      // the card leaves in the same tick (the id is tombstoned backend-side,
+      // so it cannot resurrect on the next sync).
+      removeDownload(item.id);
+      if (result.file_status === "already_missing") {
+        showToast("info", `"${result.file_name ?? name}" — ${$t("downloads.delete_file")}: already gone`);
+      }
+    } catch (e: any) {
+      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+      showToast("error", msg);
+    }
+  }
+
+  async function deleteHistoryEntryWithFile(entry: HistoryEntry) {
+    const name = fileDisplayName(entry.file_path, entry.title || entry.url);
+    if (!confirmDeleteFile(name)) return;
+    try {
+      const result = await invoke<DeleteWithFileResult>("delete_history_entry_with_file", {
+        entryId: entry.id,
+      });
+      historyEntries = historyEntries.filter((e) => e.id !== entry.id);
+      if (result.file_status === "already_missing") {
+        showToast("info", `"${result.file_name ?? name}" — ${$t("downloads.delete_file")}: already gone`);
+      }
     } catch (e: any) {
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
@@ -874,6 +926,21 @@
                       <path d="M20.49 15a9 9 0 11-2.12-9.36L23 10" />
                     </svg>
                   </button>
+                  {#if entry.file_path}
+                    <button
+                      class="action-icon-btn delete-file-btn"
+                      onclick={() => deleteHistoryEntryWithFile(entry)}
+                      aria-label={$t('downloads.delete_file')}
+                      title={$t('downloads.delete_file')}
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                        <line x1="10" y1="11" x2="10" y2="17" />
+                        <line x1="14" y1="11" x2="14" y2="17" />
+                      </svg>
+                    </button>
+                  {/if}
                 </div>
               </li>
             {/each}
@@ -1093,6 +1160,19 @@
                 </button>
               {/if}
               <button
+                class="action-icon-btn delete-file-btn"
+                onclick={() => removeItemWithFile(item)}
+                aria-label={$t('downloads.delete_file')}
+                title={$t('downloads.delete_file')}
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="3 6 5 6 21 6" />
+                  <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                  <line x1="10" y1="11" x2="10" y2="17" />
+                  <line x1="14" y1="11" x2="14" y2="17" />
+                </svg>
+              </button>
+              <button
                 class="action-icon-btn"
                 class:confirm-remove={pendingRemove === item.id}
                 onclick={() => removeItem(item.id)}
@@ -1147,8 +1227,8 @@
               {/if}
               {#if item.filePath}
                 <button
-                  class="action-icon-btn"
-                  onclick={() => removeItemWithFile(item.id)}
+                  class="action-icon-btn delete-file-btn"
+                  onclick={() => removeItemWithFile(item)}
                   aria-label={$t('downloads.delete_file')}
                   title={$t('downloads.delete_file')}
                 >
@@ -1180,12 +1260,40 @@
             {:else if item.status === "queued"}
               <button
                 class="action-icon-btn"
+                onclick={() => pauseDownload(item.id)}
+                aria-label={$t('downloads.pause')}
+                title={$t('downloads.pause')}
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="6" y="4" width="4" height="16" />
+                  <rect x="14" y="4" width="4" height="16" />
+                </svg>
+              </button>
+              <button
+                class="action-icon-btn"
                 onclick={() => cancelGenericDownload(item.id)}
                 aria-label={$t('downloads.cancel')}
               >
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M18 6L6 18M6 6l12 12" />
                 </svg>
+              </button>
+              <button
+                class="action-icon-btn"
+                class:confirm-remove={pendingRemove === item.id}
+                onclick={() => removeItem(item.id)}
+                aria-label={pendingRemove === item.id ? $t('downloads.confirm_remove') : $t('downloads.confirm_remove')}
+                title={$t('downloads.confirm_remove')}
+              >
+                {#if pendingRemove === item.id}
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M5 12l5 5L20 7" />
+                  </svg>
+                {:else}
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="5" y1="12" x2="19" y2="12" />
+                  </svg>
+                {/if}
               </button>
             {/if}
             <span class="item-status" data-status={item.status}>
@@ -1530,6 +1638,56 @@
     margin-left: auto;
   }
 
+  /* ITEM I (round 3): the header row crowded the filter pills, the Sort
+     select, the "N downloads · X GB saved" totals and the speed-limit
+     select into each other — .bulk-actions could not wrap and its children
+     could not shrink, so at sidebar widths they squeezed/overlapped
+     instead of stacking. Every group now wraps as a unit, and the row
+     stacks cleanly at narrow widths (~1100px). Selectors carry the
+     .downloads-page prefix so they win over the shell overrides. */
+  .downloads-page .downloads-header {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+
+  .downloads-page .filter-pills {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .downloads-page .bulk-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: var(--space-2);
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .downloads-page .downloads-stats {
+    white-space: nowrap;
+  }
+
+  .downloads-page .speed-limit-field {
+    flex: 0 0 auto;
+  }
+
+  .downloads-page .history-hero-head {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+
+  @media (max-width: 1100px) {
+    .downloads-page .downloads-header {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .downloads-page .bulk-actions {
+      justify-content: flex-start;
+      margin-left: 0;
+    }
+  }
+
   .speed-limit-field {
     display: inline-flex;
     align-items: center;
@@ -1747,6 +1905,19 @@
     background: var(--danger);
     color: var(--on-status);
     animation: confirm-pulse var(--duration-slow) var(--ease-out);
+  }
+
+  /* ITEM H: delete-file is destructive in a way remove-from-list is not —
+     it wears the danger colour at rest, not only on hover. */
+  .action-icon-btn.delete-file-btn {
+    color: var(--danger);
+  }
+
+  @media (hover: hover) {
+    .action-icon-btn.delete-file-btn:hover {
+      background: color-mix(in srgb, var(--danger) 12%, transparent);
+      color: var(--danger);
+    }
   }
 
   @keyframes confirm-pulse {

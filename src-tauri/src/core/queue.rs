@@ -455,6 +455,13 @@ impl DownloadQueue {
         if self.items.iter().any(|i| {
             i.url == url
                 && i.output_dir == output_dir
+                // Round 3 (Home item E): a chave inclui o modo — a mesma
+                // URL em modo diferente (vídeo + áudio, "Download both")
+                // NÃO é duplicado; mesmo URL + mesmo modo + mesma pasta é.
+                && download_mode_key(
+                    i.download_mode.as_deref(),
+                    i.quality.as_deref(),
+                ) == download_mode_key(download_mode.as_deref(), quality.as_deref())
                 && matches!(
                     i.status,
                     QueueStatus::Queued
@@ -669,6 +676,45 @@ impl DownloadQueue {
             item.cancel_token = CancellationToken::new();
             item.reset_run_state();
             item.started_at_ms = Some(now_ms());
+        }
+    }
+
+    /// O portão único de início (round 3, P-core).
+    ///
+    /// O limite de concorrência vivia nos chamadores: cada caminho de
+    /// "adicionar e iniciar" reimplementava `next_queued_ids` +
+    /// `mark_active` à mão (downloads.rs duas vezes, external_url.rs uma),
+    /// e `spawn_download` em si executava qualquer id que recebesse, sem
+    /// olhar status nem limite. Bastava um caminho novo (ou uma corrida
+    /// entre dois caminhos) para o limite não valer — foi assim que 11
+    /// downloads rodaram com o limite em 2 e o contador de Queued nunca
+    /// saiu de 0. Agora o portão é aqui: item já Active (início legítimo
+    /// via `try_start_next`) passa; item Queued só passa se estiver entre
+    /// os próximos da fila (`next_queued_ids`: ordem de chegada, horário
+    /// agendado e limite de concorrência); qualquer outro status não roda.
+    pub fn try_mark_active(&mut self, id: u64) -> bool {
+        match self.items.iter().find(|i| i.id == id).map(|i| &i.status) {
+            Some(QueueStatus::Active) => true,
+            Some(QueueStatus::Queued) => {
+                if self.next_queued_ids().contains(&id) {
+                    self.mark_active(id);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Marca um item como vindo de um envio externo (extensão/bridge).
+    /// `enqueue` sempre cria com `external: false`; quem enfileira em
+    /// nome de um envio externo chama isto em seguida para a origem
+    /// ficar registrada (histórico e a notificação de início dependem
+    /// dela).
+    pub fn set_external(&mut self, id: u64) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.external = true;
         }
     }
 
@@ -1181,6 +1227,7 @@ impl DownloadQueue {
             // Tombstone first: even if a later history hydration runs, this
             // id can never reappear in emitted state this session.
             self.tombstones.insert(id);
+            clear_audio_format_override(id);
             crate::core::recovery::remove(id);
             crate::core::queue_history::remove(id);
             libreget_core::core::ytdlp::clear_command(id);
@@ -1223,6 +1270,7 @@ impl DownloadQueue {
             .collect();
         for id in &to_remove {
             self.tombstones.insert(*id);
+            clear_audio_format_override(*id);
             crate::core::recovery::remove(*id);
             crate::core::queue_history::remove(*id);
             libreget_core::core::ytdlp::clear_command(*id);
@@ -1244,6 +1292,8 @@ impl DownloadQueue {
             .collect()
     }
 
+    /// Dedupe conservadora: qualquer item vivo com esta URL, em qualquer
+    /// modo. Mantida para chamadores que não conhecem o modo pretendido.
     pub fn has_url(&self, url: &str) -> bool {
         self.items.iter().any(|i| {
             i.url == url
@@ -1255,6 +1305,44 @@ impl DownloadQueue {
                         | QueueStatus::Seeding
                 )
         })
+    }
+
+    /// Dedupe por URL + modo (round 3, item E do Home): "Download both"
+    /// enfileira a mesma URL duas vezes — metade vídeo, metade áudio — e
+    /// a dedupe só por URL recusava a segunda metade com "Download
+    /// already in progress". Mesmo URL em modo diferente é permitido;
+    /// mesmo URL + mesmo modo continua duplicado.
+    pub fn has_url_with_mode(&self, url: &str, mode: Option<&str>) -> bool {
+        let wanted = download_mode_key(mode, None);
+        self.items.iter().any(|i| {
+            i.url == url
+                && download_mode_key(i.download_mode.as_deref(), i.quality.as_deref()) == wanted
+                && matches!(
+                    i.status,
+                    QueueStatus::Queued
+                        | QueueStatus::Active
+                        | QueueStatus::Paused
+                        | QueueStatus::Seeding
+                )
+        })
+    }
+}
+
+/// Chave de modo para dedupe: o que distingue dois downloads da mesma
+/// URL. `None`/`"auto"`/desconhecido = vídeo padrão; `"audio"` também
+/// pode vir disfarçado no campo quality (a fila converte quality
+/// `"audio"` em modo áudio ao iniciar — ver `spawn_download_inner`).
+pub(crate) fn download_mode_key(mode: Option<&str>, quality: Option<&str>) -> &'static str {
+    match mode.map(|m| m.trim().to_ascii_lowercase()).as_deref() {
+        Some("audio") => "audio",
+        Some("mute") => "mute",
+        _ if quality
+            .map(|q| q.trim().eq_ignore_ascii_case("audio"))
+            .unwrap_or(false) =>
+        {
+            "audio"
+        }
+        _ => "video",
     }
 }
 
@@ -1417,6 +1505,145 @@ impl Drop for ActiveJobSlot {
     }
 }
 
+/// Formato de áudio por download (round 3, Home item 2).
+///
+/// O Home passou a oferecer a escolha por download (Opus/AAC/MP3) e o
+/// workaround era escrever a setting global antes de enfileirar —
+/// corrida entre dois downloads simultâneos com formatos diferentes.
+/// O override mora num mapa lateral indexado pelo id do item (não num
+/// campo novo de `QueueItem`, cuja construção literal vive em outros
+/// arquivos) e vence a setting quando presente. O comando em
+/// downloads.rs chama `set_audio_format_override` logo após enfileirar;
+/// a entrada sai do mapa quando o item é removido ou limpo.
+static AUDIO_FORMAT_OVERRIDES: OnceLock<std::sync::Mutex<std::collections::HashMap<u64, String>>> =
+    OnceLock::new();
+
+fn audio_format_overrides() -> &'static std::sync::Mutex<std::collections::HashMap<u64, String>> {
+    AUDIO_FORMAT_OVERRIDES.get_or_init(|| std::sync::Mutex::new(Default::default()))
+}
+
+pub fn set_audio_format_override(id: u64, format: Option<String>) {
+    if let Ok(mut map) = audio_format_overrides().lock() {
+        match format
+            .map(|f| f.trim().to_string())
+            .filter(|f| !f.is_empty())
+        {
+            Some(f) => {
+                map.insert(id, f);
+            }
+            None => {
+                map.remove(&id);
+            }
+        }
+    }
+}
+
+pub fn audio_format_override(id: u64) -> Option<String> {
+    audio_format_overrides()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).cloned())
+}
+
+pub fn clear_audio_format_override(id: u64) {
+    if let Ok(mut map) = audio_format_overrides().lock() {
+        map.remove(&id);
+    }
+}
+
+/// Formato de áudio efetivo: só existe em modo áudio; o override por
+/// download vence a setting global; sem override vale a setting.
+pub(crate) fn effective_audio_format(
+    download_mode: Option<&str>,
+    override_format: Option<&str>,
+    setting: &str,
+) -> Option<String> {
+    if download_mode != Some("audio") {
+        return None;
+    }
+    match override_format.map(str::trim).filter(|f| !f.is_empty()) {
+        Some(f) => Some(f.to_string()),
+        None => Some(setting.to_string()),
+    }
+}
+
+/// Notificação "Download started" para envios externos (round 3, F).
+///
+/// O "Done!" confiável vive no frontend (`download-listener.ts`), mas o
+/// início de um download externo acontece aqui, onde já se sabe a origem
+/// (`item.external`), o título real (pós-info) e o foco da janela. Espelha
+/// o padrão de `channel_poller.rs` (`NotificationExt`): só dispara para
+/// item de origem externa, só com a janela principal sem foco, e no
+/// máximo uma vez por id de download nesta sessão.
+static START_NOTIFIED: OnceLock<std::sync::Mutex<std::collections::HashSet<u64>>> = OnceLock::new();
+
+fn start_notified() -> &'static std::sync::Mutex<std::collections::HashSet<u64>> {
+    START_NOTIFIED.get_or_init(|| std::sync::Mutex::new(Default::default()))
+}
+
+/// Decide se a notificação de início deve disparar. Pura para testar:
+/// origem externa, janela sem foco e ainda não notificado.
+pub(crate) fn should_notify_started(external: bool, window_focused: bool, already: bool) -> bool {
+    external && !window_focused && !already
+}
+
+async fn maybe_notify_external_started(
+    app: &tauri::AppHandle,
+    queue: &Arc<tokio::sync::Mutex<DownloadQueue>>,
+    item_id: u64,
+    title: &str,
+) {
+    use tauri_plugin_notification::NotificationExt;
+
+    let external = {
+        let q = queue.lock().await;
+        q.items
+            .iter()
+            .find(|i| i.id == item_id)
+            .map(|i| i.external)
+            .unwrap_or(false)
+    };
+    let window_focused = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    let already = start_notified()
+        .lock()
+        .map(|set| set.contains(&item_id))
+        .unwrap_or(true);
+    if !should_notify_started(external, window_focused, already) {
+        return;
+    }
+    if let Ok(mut set) = start_notified().lock() {
+        set.insert(item_id);
+    }
+    let _ = app
+        .notification()
+        .builder()
+        .title(format!("Download started — {}", title))
+        .show();
+}
+
+/// Instala (uma vez) o provider que diz ao core se o idioma de legenda
+/// configurado é fixo. Com idioma fixo, `download_video` pula a viagem
+/// extra de info só para escolher a legenda (round 3, D-core). O provider
+/// relê as settings a cada chamada, então trocar o idioma nas settings
+/// vale sem reiniciar. Idealmente isto viveria no setup do lib.rs junto
+/// dos outros `set_*_fn`; fica aqui porque é o primeiro ponto por onde
+/// todo download passa.
+fn install_caption_locale_fixed_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        libreget_core::core::ytdlp::set_caption_locale_fixed_fn(|| {
+            let raw = crate::storage::config::load_settings_standalone()
+                .download
+                .caption_locale;
+            let raw = raw.trim();
+            !raw.is_empty() && !raw.eq_ignore_ascii_case("auto")
+        });
+    });
+}
+
 pub fn spawn_download(
     app: tauri::AppHandle,
     queue: Arc<tokio::sync::Mutex<DownloadQueue>>,
@@ -1424,6 +1651,22 @@ pub fn spawn_download(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
         let _timer_start = std::time::Instant::now();
+        // Portão de concorrência (round 3, P-core): nenhum chamador —
+        // atual ou futuro — inicia um download fora do limite nem fora
+        // da ordem da fila. Item Queued sem vaga continua Queued e será
+        // iniciado por `try_start_next` quando uma vaga abrir.
+        let may_start = {
+            let mut q = queue.lock().await;
+            q.try_mark_active(item_id)
+        };
+        if !may_start {
+            let state = {
+                let q = queue.lock().await;
+                q.get_state()
+            };
+            emit_queue_state_from_state(&app, state);
+            return;
+        }
         let slot = ActiveJobSlot::new(app.clone(), queue.clone(), item_id);
         spawn_download_inner(app, queue, item_id).await;
         slot.disarm();
@@ -1441,6 +1684,7 @@ async fn spawn_download_inner(
     item_id: u64,
 ) {
     tracing::info!("[queue] download {} started", item_id);
+    install_caption_locale_fixed_provider();
 
     let _ = app.emit(
         "queue-item-progress",
@@ -1744,6 +1988,8 @@ async fn spawn_download_inner(
         return;
     }
 
+    maybe_notify_external_started(&app, &queue, item_id, &info.title).await;
+
     let _ = app.emit(
         "queue-item-progress",
         &QueueItemProgress {
@@ -1783,11 +2029,11 @@ async fn spawn_download_inner(
     } else {
         (raw_quality, download_mode)
     };
-    let audio_format = if download_mode.as_deref() == Some("audio") {
-        Some(settings.download.music_audio_format.clone())
-    } else {
-        None
-    };
+    let audio_format = effective_audio_format(
+        download_mode.as_deref(),
+        audio_format_override(item_id).as_deref(),
+        &settings.download.music_audio_format,
+    );
     let custom_ytdlp_args = {
         let mut args = custom_ytdlp_args.clone();
         if settings.download.skip_existing {
@@ -2339,8 +2585,7 @@ fn is_retryable_category(category: &str) -> bool {
     matches!(category, "unknown" | "rate_limited")
 }
 
-const OUTPUT_MISSING_ERROR: &str =
-    "Download reported success but the file is missing or empty. Check disk space and antivirus exclusions, then retry.";
+const OUTPUT_MISSING_ERROR: &str = "Download reported success but the file is missing or empty. Check disk space and antivirus exclusions, then retry.";
 
 async fn validate_download_output(path: &std::path::Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
@@ -2944,5 +3189,222 @@ mod fork_round2_tests {
         let paused = q.pause_all();
         assert_eq!(paused.len(), 2);
         assert!(q.items.iter().all(|i| i.status == QueueStatus::Paused));
+    }
+}
+
+#[cfg(test)]
+mod fork_round3_tests {
+    use super::{
+        effective_audio_format, set_audio_format_override, should_notify_started, DownloadQueue,
+        QueueItem, QueueStatus,
+    };
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
+
+    fn item(id: u64, status: QueueStatus) -> QueueItem {
+        QueueItem {
+            id,
+            url: format!("https://example.test/v{}", id),
+            platform: "youtube".to_string(),
+            title: format!("Video {}", id),
+            status,
+            cancel_token: CancellationToken::new(),
+            output_dir: "/tmp".to_string(),
+            download_mode: None,
+            quality: None,
+            format_id: None,
+            referer: None,
+            extra_headers: None,
+            page_url: None,
+            user_agent: None,
+            percent: 0.0,
+            speed_bytes_per_sec: 0.0,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            file_path: None,
+            file_size_bytes: None,
+            file_count: None,
+            media_info: None,
+            downloader: Arc::new(crate::platforms::noop::NoopDownloader::new()),
+            ytdlp_path: None,
+            from_hotkey: false,
+            torrent_id: None,
+            kind: None,
+            external: false,
+            thumbnail_url_override: None,
+            retry_count: 0,
+            max_retries: 3,
+            resume_state: None,
+            concurrent_segments: None,
+            segment_size_bytes: None,
+            eta_seconds: None,
+            cookie_slug: None,
+            custom_ytdlp_args: None,
+            torrent_files: None,
+            scheduled_at_ms: None,
+            stop_at_ms: None,
+            phase: None,
+            current_stream: None,
+            streams_done: Vec::new(),
+            planned_formats: None,
+            fragment_index: None,
+            fragment_count: None,
+            started_at_ms: None,
+            ytdlp_argv_override: None,
+        }
+    }
+
+    fn enqueue(q: &mut DownloadQueue, id: u64, url: &str, mode: Option<&str>) {
+        q.enqueue(
+            id,
+            url.to_string(),
+            "youtube".to_string(),
+            format!("Video {}", id),
+            "/tmp".to_string(),
+            mode.map(str::to_string),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Arc::new(crate::platforms::noop::NoopDownloader::new()),
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+
+    #[test]
+    fn concurrency_limit_binds_and_starts_in_order() {
+        // P-core: limit 2, 5 enqueued — exactly 2 active, 3 queued, in
+        // arrival order; freeing a slot starts the next in order.
+        let mut q = DownloadQueue::new(2);
+        for i in 0..5u64 {
+            q.items.push(item(9_200_000 + i, QueueStatus::Queued));
+        }
+        let ids: Vec<u64> = q.items.iter().map(|i| i.id).collect();
+
+        assert_eq!(q.next_queued_ids(), vec![ids[0], ids[1]]);
+        assert!(q.try_mark_active(ids[0]));
+        assert!(q.try_mark_active(ids[1]));
+        assert_eq!(q.active_count(), 2);
+        // Beyond the limit: stays Queued, gate refuses.
+        assert!(!q.try_mark_active(ids[2]));
+        assert_eq!(q.items[2].status, QueueStatus::Queued);
+        assert!(q.next_queued_ids().is_empty());
+        let queued: Vec<u64> = q
+            .items
+            .iter()
+            .filter(|i| i.status == QueueStatus::Queued)
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(queued, vec![ids[2], ids[3], ids[4]]);
+
+        // Freeing a slot starts the NEXT in order, not a later one.
+        q.mark_complete(ids[0], true, None, None, None);
+        assert_eq!(q.next_queued_ids(), vec![ids[2]]);
+        assert!(q.try_mark_active(ids[2]));
+        assert_eq!(q.active_count(), 2);
+        assert!(!q.try_mark_active(ids[4]), "fora da ordem nao inicia");
+    }
+
+    #[test]
+    fn spawn_gate_refuses_paused_and_unknown_items() {
+        let mut q = DownloadQueue::new(2);
+        q.items.push(item(9_210_000, QueueStatus::Paused));
+        assert!(!q.try_mark_active(9_210_000));
+        assert!(!q.try_mark_active(9_219_999), "id inexistente nao inicia");
+        assert_eq!(q.items[0].status, QueueStatus::Paused);
+    }
+
+    #[test]
+    fn reorder_changes_who_starts_next() {
+        // Pause/remove/reorder of not-yet-started items: reorder exists
+        // and the gate follows the new order.
+        let mut q = DownloadQueue::new(1);
+        for i in 0..3u64 {
+            q.items.push(item(9_220_000 + i, QueueStatus::Queued));
+        }
+        let ids: Vec<u64> = q.items.iter().map(|i| i.id).collect();
+        assert!(q.reorder(vec![ids[2], ids[1], ids[0]]));
+        assert_eq!(q.next_queued_ids(), vec![ids[2]]);
+        // Removing a queued item drops it from the order entirely.
+        assert!(q.remove(ids[2]).is_some());
+        assert_eq!(q.next_queued_ids(), vec![ids[1]]);
+    }
+
+    #[test]
+    fn dedupe_key_includes_download_mode() {
+        // Home item E ("Download both"): same URL, video then audio —
+        // both halves must be admitted; a true duplicate (same URL +
+        // same mode) is still refused.
+        let mut q = DownloadQueue::new(2);
+        let url = "https://example.test/watch?v=both";
+        enqueue(&mut q, 9_230_001, url, None);
+        assert_eq!(q.items.len(), 1);
+        assert!(q.has_url_with_mode(url, None));
+        assert!(!q.has_url_with_mode(url, Some("audio")));
+
+        enqueue(&mut q, 9_230_002, url, Some("audio"));
+        assert_eq!(q.items.len(), 2, "a metade audio nao e duplicado");
+        assert!(q.has_url_with_mode(url, Some("audio")));
+
+        // True duplicates are still refused by enqueue's own guard.
+        enqueue(&mut q, 9_230_003, url, Some("audio"));
+        enqueue(&mut q, 9_230_004, url, None);
+        assert_eq!(q.items.len(), 2);
+        // The conservative any-mode check still sees the URL.
+        assert!(q.has_url(url));
+    }
+
+    #[test]
+    fn audio_format_override_wins_over_setting() {
+        // Home item 2: per-download format beats the global setting, and
+        // only exists in audio mode.
+        assert_eq!(
+            effective_audio_format(Some("audio"), Some("opus"), "m4a"),
+            Some("opus".to_string())
+        );
+        assert_eq!(
+            effective_audio_format(Some("audio"), None, "m4a"),
+            Some("m4a".to_string())
+        );
+        assert_eq!(
+            effective_audio_format(Some("audio"), Some("  "), "mp3"),
+            Some("mp3".to_string()),
+            "override vazio cai para a setting"
+        );
+        assert_eq!(effective_audio_format(None, Some("opus"), "m4a"), None);
+        assert_eq!(
+            effective_audio_format(Some("mute"), Some("opus"), "m4a"),
+            None
+        );
+
+        // The side map round-trips and clears.
+        let id = 9_240_001u64;
+        set_audio_format_override(id, Some("aac".to_string()));
+        assert_eq!(super::audio_format_override(id), Some("aac".to_string()));
+        set_audio_format_override(id, None);
+        assert_eq!(super::audio_format_override(id), None);
+    }
+
+    #[test]
+    fn started_notification_only_for_external_unfocused_once() {
+        // F: external origin + window not focused + not yet notified.
+        assert!(should_notify_started(true, false, false));
+        assert!(
+            !should_notify_started(false, false, false),
+            "origem interna"
+        );
+        assert!(!should_notify_started(true, true, false), "janela em foco");
+        assert!(!should_notify_started(true, false, true), "ja notificado");
     }
 }

@@ -573,6 +573,98 @@ pub async fn logout(handle: &TelegramSessionHandle) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Machine-readable error kind surfaced when the stored Telegram session
+/// can no longer be authorized on a foreign DC and the one-shot repair
+/// (fresh `auth.exportAuthorization` + `auth.importAuthorization`) failed.
+/// The frontend matches on this exact string to prompt a re-login instead
+/// of letting a batch die silently.
+pub const SESSION_NEEDS_RELOGIN_KIND: &str = "session_needs_relogin";
+
+/// Prefix prepended to the human-readable message of a session error so the
+/// kind survives the plugin's string-only error/event channels
+/// (`error: "<kind>: <message>"`).
+pub const SESSION_NEEDS_RELOGIN_PREFIX: &str = "session_needs_relogin: ";
+
+/// Classification of a Telegram error string for the transfer engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelegramErrorKind {
+    /// `AUTH_BYTES_INVALID` / failed `auth.importAuthorization`: the exported
+    /// authorization bytes were rejected (classic symptom after an unclean
+    /// shutdown corrupts/replays the DC auth copy).
+    AuthBytesInvalid,
+    /// The session's auth key is gone entirely (`AUTH_KEY_UNREGISTERED`).
+    AuthKeyUnregistered,
+    /// Anything else.
+    Other,
+}
+
+pub fn classify_telegram_error(err_str: &str) -> TelegramErrorKind {
+    if err_str.contains("AUTH_BYTES_INVALID")
+        || err_str.contains("authImportAuthorization")
+        || err_str.contains("ImportAuthorization")
+    {
+        TelegramErrorKind::AuthBytesInvalid
+    } else if err_str.contains("AUTH_KEY_UNREGISTERED") {
+        TelegramErrorKind::AuthKeyUnregistered
+    } else {
+        TelegramErrorKind::Other
+    }
+}
+
+/// True when the error means the session cannot be repaired in place and
+/// the user must log in again.
+pub fn is_session_needs_relogin(err_str: &str) -> bool {
+    err_str.contains(SESSION_NEEDS_RELOGIN_KIND)
+        || matches!(
+            classify_telegram_error(err_str),
+            TelegramErrorKind::AuthBytesInvalid | TelegramErrorKind::AuthKeyUnregistered
+        )
+}
+
+/// Wrap a session failure in the machine-readable re-login form:
+/// `"session_needs_relogin: <human readable reason>"`.
+pub fn session_needs_relogin_error(context: &str, source: &str) -> anyhow::Error {
+    anyhow!("{}{}: {}", SESSION_NEEDS_RELOGIN_PREFIX, context, source)
+}
+
+#[cfg(test)]
+mod error_kind_tests {
+    use super::*;
+
+    #[test]
+    fn auth_bytes_invalid_maps_to_repair_then_relogin() {
+        // The exact failure seen after an unclean shutdown.
+        let err = "ImportAuthorization on DC 1: request error: rpc error 400: \
+                   AUTH_BYTES_INVALID caused by authImportAuthorization";
+        assert_eq!(
+            classify_telegram_error(err),
+            TelegramErrorKind::AuthBytesInvalid
+        );
+        assert!(is_session_needs_relogin(err));
+    }
+
+    #[test]
+    fn unrelated_errors_are_not_session_errors() {
+        assert_eq!(
+            classify_telegram_error("upload.getFile failed: network timed out"),
+            TelegramErrorKind::Other
+        );
+        assert!(!is_session_needs_relogin("FLOOD_WAIT_42"));
+        assert_eq!(
+            classify_telegram_error("AUTH_KEY_UNREGISTERED"),
+            TelegramErrorKind::AuthKeyUnregistered
+        );
+    }
+
+    #[test]
+    fn wrapped_error_keeps_machine_readable_prefix() {
+        let err = session_needs_relogin_error("session expired", "AUTH_BYTES_INVALID");
+        let s = err.to_string();
+        assert!(s.starts_with(SESSION_NEEDS_RELOGIN_PREFIX), "got: {s}");
+        assert!(is_session_needs_relogin(&s));
+    }
+}
+
 pub enum VerifyError {
     InvalidCode,
     PasswordRequired { hint: String },

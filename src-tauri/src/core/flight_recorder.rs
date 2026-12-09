@@ -11,11 +11,23 @@
 //! de segredo, e o buffer e so um `VecDeque`.
 
 use std::collections::VecDeque;
+use std::io::Write;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 /// Quantos eventos ficam retidos. Alto o bastante para cobrir uma sessao de
 /// download, baixo o bastante para caber num comentario de issue.
 pub const CAPACITY: usize = 500;
+
+/// Nome do log da sessao atual dentro do diretorio de dados do app.
+pub const LOG_FILE: &str = "flight.log";
+/// Nome para onde o log da sessao anterior vai quando ela nao terminou
+/// limpa — o rabo dela e exatamente o que explica um crash.
+pub const PREV_LOG_FILE: &str = "flight-prev.log";
+/// Marcador de "sessao em andamento": criado na abertura do log e apagado
+/// so no encerramento limpo (`mark_clean_shutdown`). Se ele existe na
+/// abertura seguinte, a sessao anterior morreu sem encerrar.
+pub const SESSION_MARKER: &str = "flight.session";
 
 /// Substitui todo segredo conhecido por um marcador estavel.
 ///
@@ -147,11 +159,16 @@ impl Recorder {
     /// Grava um evento. A redacao acontece **na entrada**, nao no despejo: um
     /// segredo que entra em claro ja vazou para quem tiver acesso a memoria, e
     /// o despejo pode ser esquecido.
-    pub fn record(&mut self, event: &str) {
+    ///
+    /// Devolve a linha ja redigida, para a camada de persistencia gravar
+    /// em disco exatamente o que ficou na memoria — nunca o original.
+    pub fn record(&mut self, event: &str) -> String {
         if self.events.len() >= self.capacity {
             self.events.pop_front();
         }
-        self.events.push_back(redact(event));
+        let line = redact(event);
+        self.events.push_back(line.clone());
+        line
     }
 
     /// Do mais antigo ao mais recente.
@@ -172,15 +189,162 @@ impl Recorder {
     }
 }
 
+/// Persistencia continua em disco (round 3, N).
+///
+/// O buffer em memoria morre junto com o app — justamente nos crashes
+/// que o flight recorder existe para explicar. Cada evento gravado e
+/// tambem anexado a `flight.log` no diretorio de dados do app e o arquivo
+/// e descarregado (flush) na hora: o que o processo escreveu antes de
+/// morrer esta no disco, sem depender de um encerramento limpo.
+///
+/// Sessao: ao abrir, um marcador (`flight.session`) e criado; ele so e
+/// apagado por `mark_clean_shutdown`. Se na abertura seguinte o marcador
+/// ainda existir, a sessao anterior nao encerrou limpa e o `flight.log`
+/// dela e preservado como `flight-prev.log` em vez de ser truncado.
+pub struct PersistentLog {
+    writer: std::io::BufWriter<std::fs::File>,
+}
+
+impl PersistentLog {
+    /// Abre (ou cria) o log em `dir`, preservando o da sessao anterior se
+    /// ela nao encerrou limpa. Devolve o log e se um encerramento sujo
+    /// foi detectado.
+    pub fn open(dir: &Path) -> std::io::Result<(Self, bool)> {
+        std::fs::create_dir_all(dir)?;
+        let unclean = rotate_previous_session(dir);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(LOG_FILE))?;
+        // O marcador nasce depois da rotacao: ele e a prova, na proxima
+        // abertura, de que ESTA sessao comecou.
+        std::fs::write(
+            dir.join(SESSION_MARKER),
+            format!("pid {}\n", std::process::id()),
+        )?;
+        Ok((
+            Self {
+                writer: std::io::BufWriter::new(file),
+            },
+            unclean,
+        ))
+    }
+
+    /// Anexa uma linha (ja redigida) e descarrega na hora.
+    pub fn append(&mut self, line: &str) -> std::io::Result<()> {
+        self.writer.write_all(line.as_bytes())?;
+        self.writer.write_all(b"\n")?;
+        self.writer.flush()
+    }
+}
+
+/// Se o marcador da sessao anterior sobreviveu, ela nao encerrou limpa:
+/// preserva o log dela como `flight-prev.log`. Devolve `true` quando um
+/// encerramento sujo foi detectado (mesmo que nao houvesse log para
+/// preservar).
+pub fn rotate_previous_session(dir: &Path) -> bool {
+    let marker = dir.join(SESSION_MARKER);
+    if !marker.exists() {
+        return false;
+    }
+    let log = dir.join(LOG_FILE);
+    if log.exists() {
+        let prev = dir.join(PREV_LOG_FILE);
+        let _ = std::fs::remove_file(&prev);
+        let _ = std::fs::rename(&log, &prev);
+    }
+    let _ = std::fs::remove_file(&marker);
+    true
+}
+
+/// Apaga o marcador de sessao: a proxima abertura sabe que esta sessao
+/// encerrou limpa e nao precisa preservar o log dela.
+pub fn mark_clean_shutdown_in(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(SESSION_MARKER));
+}
+
 static BUFFER: OnceLock<Mutex<Recorder>> = OnceLock::new();
 
 fn buffer() -> &'static Mutex<Recorder> {
     BUFFER.get_or_init(|| Mutex::new(Recorder::new(CAPACITY)))
 }
 
+static SINK: OnceLock<Mutex<Option<PersistentLog>>> = OnceLock::new();
+
+fn sink() -> &'static Mutex<Option<PersistentLog>> {
+    SINK.get_or_init(|| Mutex::new(None))
+}
+
+/// Abre a persistencia num diretorio explicito. Chamavel uma vez; as
+/// chamadas seguintes nao trocam o destino. O caminho padrao
+/// (`crate::core::paths::app_data_dir`) e resolvido preguiçosamente no
+/// primeiro `record`, entao a persistencia funciona mesmo sem um ponto
+/// de setup dedicado — `init` existe para quem quer abrir cedo (e
+/// detectar o encerramento sujo cedo).
+pub fn init_at(dir: &Path) {
+    if let Ok(mut slot) = sink().lock() {
+        if slot.is_none() {
+            match PersistentLog::open(dir) {
+                Ok((log, unclean)) => {
+                    *slot = Some(log);
+                    drop(slot);
+                    if unclean {
+                        record(
+                            "[flight] previous session did not shut down cleanly; its log was preserved as flight-prev.log",
+                        );
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "[flight] could not open persistent log in {}: {}",
+                        dir.display(),
+                        e
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Abre a persistencia no diretorio de dados do app.
+pub fn init() {
+    if let Some(dir) = crate::core::paths::app_data_dir() {
+        init_at(&dir);
+    }
+}
+
+fn ensure_sink() {
+    let needs_init = sink().lock().map(|slot| slot.is_none()).unwrap_or(false);
+    if needs_init {
+        init();
+    }
+}
+
+/// Registra o encerramento limpo da sessao atual (apaga o marcador).
+/// Precisa ser chamado do caminho de saida graciosa do app (lib.rs);
+/// sem essa chamada, toda saida parece suja e o log anterior e
+/// preservado — conservador, nunca perde o rabo de um crash real.
+pub fn mark_clean_shutdown() {
+    if let Some(dir) = crate::core::paths::app_data_dir() {
+        mark_clean_shutdown_in(&dir);
+    }
+}
+
 pub fn record(event: &str) {
-    if let Ok(mut buf) = buffer().lock() {
-        buf.record(event);
+    let line = if let Ok(mut buf) = buffer().lock() {
+        Some(buf.record(event))
+    } else {
+        None
+    };
+    if let Some(line) = line {
+        ensure_sink();
+        if let Ok(mut slot) = sink().lock() {
+            if let Some(log) = slot.as_mut() {
+                // Disco cheio/sem permissao nao pode derrubar quem loga:
+                // o buffer em memoria continua sendo a fonte do despejo.
+                let _ = log.append(&line);
+            }
+        }
     }
 }
 
@@ -275,6 +439,77 @@ mod tests {
         let mut r = Recorder::new(4);
         r.record("cookie=segredo_absoluto");
         assert!(!r.dump()[0].contains("segredo_absoluto"), "{:?}", r.dump());
+    }
+
+    fn temp_session_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "libreget-flight-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn entradas_persistem_no_arquivo_e_sobrevivem_ao_buffer() {
+        // Round 3 (N): o que foi gravado esta no disco, linha a linha,
+        // sem depender de encerramento limpo.
+        let dir = temp_session_dir("append");
+        let (mut log, unclean) = PersistentLog::open(&dir).expect("open");
+        assert!(!unclean, "primeira sessao nao pode ser suja");
+        log.append("primeiro evento").expect("append");
+        log.append("segundo evento").expect("append");
+        drop(log);
+        let content = std::fs::read_to_string(dir.join(LOG_FILE)).expect("read log");
+        assert!(content.contains("primeiro evento"), "{content}");
+        assert!(content.contains("segundo evento"), "{content}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sessao_suja_preserva_o_log_anterior_como_prev() {
+        // Round 3 (N): sessao que morre sem `mark_clean_shutdown` tem o
+        // rabo do log preservado em flight-prev.log na abertura seguinte.
+        let dir = temp_session_dir("crash");
+        {
+            let (mut log, _) = PersistentLog::open(&dir).expect("open 1");
+            log.append("ultima coisa antes do crash").expect("append");
+            // Sem mark_clean_shutdown: simula a morte do processo.
+        }
+        let (mut log2, unclean) = PersistentLog::open(&dir).expect("open 2");
+        assert!(unclean, "o marcador sobrevivente denuncia a sessao suja");
+        let prev = std::fs::read_to_string(dir.join(PREV_LOG_FILE)).expect("prev log");
+        assert!(prev.contains("ultima coisa antes do crash"), "{prev}");
+        // A sessao nova escreve no flight.log novo, sem tocar no prev.
+        log2.append("sessao nova").expect("append 2");
+        drop(log2);
+        let current = std::fs::read_to_string(dir.join(LOG_FILE)).expect("current log");
+        assert!(current.contains("sessao nova"), "{current}");
+        assert!(
+            !current.contains("ultima coisa antes do crash"),
+            "{current}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sessao_limpa_nao_preserva_prev() {
+        // Encerramento limpo apaga o marcador: a abertura seguinte nao
+        // rotaciona nada e nao acusa sessao suja.
+        let dir = temp_session_dir("clean");
+        {
+            let (mut log, _) = PersistentLog::open(&dir).expect("open 1");
+            log.append("evento qualquer").expect("append");
+        }
+        mark_clean_shutdown_in(&dir);
+        let (_, unclean) = PersistentLog::open(&dir).expect("open 2");
+        assert!(!unclean);
+        assert!(!dir.join(PREV_LOG_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

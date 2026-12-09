@@ -769,6 +769,7 @@ async fn enqueue(
         || payload.open_app.is_some()
         || payload.page_url.is_some()
         || payload.user_agent.is_some()
+        || payload.download.is_some()
     {
         if let Err(error) = write_extension_metadata(&payload) {
             tracing::warn!("failed to write extension metadata: {error}");

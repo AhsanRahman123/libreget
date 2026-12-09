@@ -45,6 +45,7 @@ pub fn yt_dlp_asset_name() -> &'static str {
 pub fn get_binary_version(executable_path: &Path) -> Option<String> {
     let mut cmd = Command::new(executable_path);
     cmd.arg("--version");
+    super::args::apply_engine_env(&mut cmd);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::null());

@@ -1,18 +1,46 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
-  import type { TelegramTransfer } from "$lib/stores/telegram-transfers.svelte";
+  import {
+    groupTelegramTransfers,
+    type TelegramTransfer,
+    type TelegramTransferCounts,
+    type TelegramTransferGroup,
+  } from "$lib/stores/telegram-transfers.svelte";
 
   let {
     open = $bindable(false),
-    active,
-    history,
+    items,
+    counts,
     onClearHistory,
+    onPause,
+    onResume,
+    onPauseAll,
+    onResumeAll,
   } = $props<{
     open: boolean;
-    active: TelegramTransfer[];
-    history: TelegramTransfer[];
+    /** ONE per-file model from the transfers store (pending + history). */
+    items: TelegramTransfer[];
+    counts: TelegramTransferCounts;
     onClearHistory?: () => void;
+    onPause?: (item: TelegramTransfer) => void;
+    onResume?: (item: TelegramTransfer) => void;
+    onPauseAll?: () => void;
+    onResumeAll?: () => void;
   }>();
+
+  // Sections are slices of the same store list the header counts come
+  // from, so the panel can never disagree with the badge or the page.
+  let inProgress = $derived(
+    items.filter((i: TelegramTransfer) => i.status === "active" || i.status === "paused"),
+  );
+  let queued = $derived(items.filter((i: TelegramTransfer) => i.status === "queued"));
+  let historyItems = $derived(
+    items.filter((i: TelegramTransfer) => i.status === "done" || i.status === "error"),
+  );
+
+  let inProgressGroups = $derived(groupTelegramTransfers(inProgress));
+  let queuedGroups = $derived(groupTelegramTransfers(queued));
+  let historyGroups = $derived(groupTelegramTransfers(historyItems));
 
   function fmtSpeed(bps: number | undefined): string {
     if (!bps || bps <= 0) return "";
@@ -38,7 +66,88 @@
     const d = new Date(ts);
     return d.toLocaleString();
   }
+
+  function batchSummary(group: TelegramTransferGroup): string {
+    const done = group.items.filter((i) => i.status === "done").length;
+    const failed = group.items.filter((i) => i.status === "error").length;
+    const parts = [`${done}/${group.items.length}`];
+    if (failed > 0) parts.push(`${failed} ✕`);
+    return parts.join(" · ");
+  }
+
+  function statusLabel(item: TelegramTransfer): string {
+    switch (item.status) {
+      case "queued":
+        return $t("downloads.status.queued");
+      case "paused":
+        return $t("downloads.status.paused");
+      case "done":
+        return $t("telegram.transfers.status_done");
+      case "error":
+        return $t("telegram.transfers.status_error");
+      default:
+        return "";
+    }
+  }
 </script>
+
+{#snippet transferRow(item: TelegramTransfer, inBatch: boolean)}
+  <li class="transfer-item" class:in-batch={inBatch}>
+    <div class="transfer-info">
+      <span class="transfer-name">{item.fileName}</span>
+      <span class="transfer-meta">
+        {#if item.status === "active"}
+          {fmtSize(item.sizeBytes)} · {Math.round(item.percent)}%
+          {#if fmtSpeed(item.speed)}· {fmtSpeed(item.speed)}{/if}
+        {:else if item.status === "done" || item.status === "error"}
+          {statusLabel(item)} · {fmtSize(item.sizeBytes)}
+          {#if item.completedAt}· {fmtTime(item.completedAt)}{/if}
+        {:else}
+          {statusLabel(item)} · {fmtSize(item.sizeBytes)}
+          {#if item.percent > 0}· {Math.round(item.percent)}%{/if}
+        {/if}
+        {#if !inBatch && item.chatTitle}· {item.chatTitle}{/if}
+      </span>
+      {#if item.error}<span class="transfer-error">{item.error}</span>{/if}
+    </div>
+    {#if item.status === "active" || item.status === "queued"}
+      {#if onPause}
+        <button type="button" class="row-btn" onclick={() => onPause(item)}>{$t("downloads.pause")}</button>
+      {/if}
+    {:else if item.status === "paused"}
+      {#if onResume}
+        <button type="button" class="row-btn" onclick={() => onResume(item)}>{$t("downloads.resume")}</button>
+      {/if}
+    {/if}
+    {#if item.status === "active" || item.status === "paused"}
+      <div class="progress-outer">
+        <div class="progress-inner" style:width="{Math.max(2, Math.min(100, item.percent))}%"></div>
+      </div>
+    {/if}
+  </li>
+{/snippet}
+
+{#snippet groupList(groups: TelegramTransferGroup[])}
+  <ul class="transfer-list">
+    {#each groups as group (group.key)}
+      {#if group.batchId !== undefined}
+        <li class="batch-card">
+          <div class="batch-head">
+            <span class="batch-title">{group.chatTitle ?? $t("telegram.transfers.title")}</span>
+            <span class="batch-summary">{batchSummary(group)}</span>
+          </div>
+          <ul class="transfer-list batch-files">
+            {#each group.items as item (item.key)}
+              {@render transferRow(item, true)}
+            {/each}
+          </ul>
+        </li>
+      {:else}
+        {@render transferRow(group.items[0], false)}
+      {/if}
+    {/each}
+  </ul>
+{/snippet}
 
 {#if open}
   <div
@@ -51,7 +160,7 @@
       <header class="drawer-header">
         <div>
           <h2>{$t("telegram.transfers.title")}</h2>
-          <p class="subtitle">{$t("telegram.transfers.subtitle", { active: active.length, history: history.length })}</p>
+          <p class="subtitle">{$t("telegram.transfers.subtitle", { active: counts.pending, history: counts.completed + counts.failed })}</p>
         </div>
         <button type="button" class="icon-btn" onclick={close} aria-label={$t("common.close")}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -61,59 +170,47 @@
         </button>
       </header>
 
+      {#if counts.pending > 0 && (onPauseAll || onResumeAll)}
+        <div class="bulk-actions">
+          {#if onPauseAll && counts.active + counts.queued > 0}
+            <button type="button" class="ghost-btn" onclick={onPauseAll}>{$t("downloads.pause_all")}</button>
+          {/if}
+          {#if onResumeAll && counts.paused > 0}
+            <button type="button" class="ghost-btn" onclick={onResumeAll}>{$t("downloads.resume_all")}</button>
+          {/if}
+        </div>
+      {/if}
+
       <div class="drawer-body">
         <section>
           <span class="section-label">{$t("telegram.transfers.in_progress")}</span>
-          {#if active.length === 0}
+          {#if inProgress.length === 0}
             <p class="empty-text">{$t("telegram.transfers.no_active")}</p>
           {:else}
-            <ul class="transfer-list">
-              {#each active as item (item.key)}
-                <li class="transfer-item">
-                  <div class="transfer-info">
-                    <span class="transfer-name">{item.fileName}</span>
-                    <span class="transfer-meta">
-                      {fmtSize(item.sizeBytes)} · {Math.round(item.percent)}%
-                      {#if fmtSpeed(item.speed)}· {fmtSpeed(item.speed)}{/if}
-                      {#if item.chatTitle}· {item.chatTitle}{/if}
-                    </span>
-                  </div>
-                  <div class="progress-outer">
-                    <div class="progress-inner" style:width="{Math.max(2, Math.min(100, item.percent))}%"></div>
-                  </div>
-                </li>
-              {/each}
-            </ul>
+            {@render groupList(inProgressGroups)}
+          {/if}
+        </section>
+
+        <section>
+          <span class="section-label">{$t("downloads.status.queued")} · {counts.queued}</span>
+          {#if queued.length === 0}
+            <p class="empty-text">{$t("telegram.transfers.no_active")}</p>
+          {:else}
+            {@render groupList(queuedGroups)}
           {/if}
         </section>
 
         <section>
           <div class="section-row">
             <span class="section-label">{$t("telegram.transfers.history")}</span>
-            {#if history.length > 0 && onClearHistory}
+            {#if historyItems.length > 0 && onClearHistory}
               <button type="button" class="ghost-btn" onclick={onClearHistory}>{$t("telegram.transfers.clear_history")}</button>
             {/if}
           </div>
-          {#if history.length === 0}
+          {#if historyItems.length === 0}
             <p class="empty-text">{$t("telegram.transfers.no_history")}</p>
           {:else}
-            <ul class="transfer-list">
-              {#each history as item (item.key + ":" + (item.completedAt ?? 0))}
-                <li class="transfer-item history-item">
-                  <span class="status-dot" class:status-error={item.status === "error"} class:status-done={item.status === "done"}></span>
-                  <div class="transfer-info">
-                    <span class="transfer-name">{item.fileName}</span>
-                    <span class="transfer-meta">
-                      {item.status === "done" ? $t("telegram.transfers.status_done") : $t("telegram.transfers.status_error")}
-                      · {fmtSize(item.sizeBytes)}
-                      {#if item.chatTitle}· {item.chatTitle}{/if}
-                      {#if item.completedAt}· {fmtTime(item.completedAt)}{/if}
-                    </span>
-                    {#if item.error}<span class="transfer-error">{item.error}</span>{/if}
-                  </div>
-                </li>
-              {/each}
-            </ul>
+            {@render groupList(historyGroups)}
           {/if}
         </section>
       </div>
@@ -194,6 +291,12 @@
     color: var(--secondary);
   }
 
+  .bulk-actions {
+    display: flex;
+    gap: 6px;
+    padding: 0 var(--padding) var(--padding);
+  }
+
   .drawer-body {
     flex: 1;
     overflow-y: auto;
@@ -260,27 +363,43 @@
     border-radius: var(--border-radius);
   }
 
-  .history-item {
-    flex-direction: row;
-    align-items: flex-start;
-    gap: 10px;
+  .transfer-item.in-batch {
+    background: var(--button-elevated);
   }
 
-  .status-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--gray);
-    margin-top: 6px;
-    flex-shrink: 0;
+  .batch-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    background: var(--button);
+    border-radius: var(--border-radius);
   }
 
-  .status-dot.status-done {
-    background: var(--green);
+  .batch-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
   }
 
-  .status-dot.status-error {
-    background: var(--red);
+  .batch-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .batch-summary {
+    font-size: 11px;
+    color: var(--gray);
+    white-space: nowrap;
+  }
+
+  .batch-files {
+    gap: 4px;
   }
 
   .transfer-info {
@@ -309,6 +428,23 @@
     font-size: 11px;
     color: var(--red);
     margin-top: 2px;
+    word-break: break-word;
+  }
+
+  .row-btn {
+    align-self: flex-start;
+    background: var(--button-elevated);
+    border: none;
+    color: var(--secondary);
+    font-family: inherit;
+    font-size: 11px;
+    padding: 3px 10px;
+    border-radius: var(--border-radius);
+    cursor: pointer;
+  }
+
+  .row-btn:hover {
+    color: var(--blue);
   }
 
   .progress-outer {

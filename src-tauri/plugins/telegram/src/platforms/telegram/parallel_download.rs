@@ -139,6 +139,47 @@ pub async fn clear_auth_copied_dcs() {
     copied.clear();
 }
 
+/// One `auth.exportAuthorization` + `auth.importAuthorization` round-trip
+/// copying this session's authorization onto `target_dc_id`.
+async fn export_and_import_auth(client: &Client, target_dc_id: i32) -> anyhow::Result<()> {
+    let exported = match client
+        .invoke(&tl::functions::auth::ExportAuthorization {
+            dc_id: target_dc_id,
+        })
+        .await
+    {
+        Ok(tl::enums::auth::ExportedAuthorization::Authorization(exported)) => exported,
+        Err(e) => {
+            let err_str = e.to_string();
+            if err_str.contains("DC_ID_INVALID") {
+                tracing::warn!(
+                    "[tg-dl] ExportAuthorization returned DC_ID_INVALID for DC {}, treating as home DC",
+                    target_dc_id
+                );
+                super::auth::set_home_dc(target_dc_id);
+                return Ok(());
+            }
+            return Err(anyhow::anyhow!(
+                "ExportAuthorization to DC {}: {}",
+                target_dc_id,
+                e
+            ));
+        }
+    };
+
+    let _: tl::enums::auth::Authorization = client
+        .invoke_in_dc(
+            target_dc_id,
+            &tl::functions::auth::ImportAuthorization {
+                id: exported.id,
+                bytes: exported.bytes,
+            },
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("ImportAuthorization on DC {}: {}", target_dc_id, e))?;
+    Ok(())
+}
+
 async fn ensure_auth_on_dc(client: &Client, target_dc_id: i32) -> anyhow::Result<()> {
     {
         let copied = auth_copied_dcs().lock().await;
@@ -158,64 +199,89 @@ async fn ensure_auth_on_dc(client: &Client, target_dc_id: i32) -> anyhow::Result
 
     tracing::info!("[tg-dl] copying auth to DC {}", target_dc_id);
 
-    match client
-        .invoke(&tl::functions::auth::ExportAuthorization {
-            dc_id: target_dc_id,
-        })
-        .await
-    {
-        Ok(tl::enums::auth::ExportedAuthorization::Authorization(exported)) => {
-            let _: tl::enums::auth::Authorization = client
-                .invoke_in_dc(
-                    target_dc_id,
-                    &tl::functions::auth::ImportAuthorization {
-                        id: exported.id,
-                        bytes: exported.bytes,
-                    },
-                )
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("ImportAuthorization on DC {}: {}", target_dc_id, e)
-                })?;
-
-            let mut copied = auth_copied_dcs().lock().await;
-            if !copied.contains(&target_dc_id) {
-                copied.push(target_dc_id);
+    // Session repair (item L): an `AUTH_BYTES_INVALID` from
+    // auth.importAuthorization — the classic symptom after an unclean
+    // shutdown — means the exported bytes were rejected (stale/replayed
+    // export). Repair ONCE by re-running the whole export+import path with
+    // fresh bytes. If the fresh import is rejected too, the session cannot
+    // be repaired in place: surface the machine-readable
+    // `session_needs_relogin` kind so the frontend can prompt a re-login
+    // instead of the transfer/batch dying silently.
+    match export_and_import_auth(client, target_dc_id).await {
+        Ok(()) => {}
+        Err(first_err) => {
+            let first_str = first_err.to_string();
+            if super::auth::classify_telegram_error(&first_str)
+                != super::auth::TelegramErrorKind::AuthBytesInvalid
+            {
+                return Err(first_err);
             }
-
-            tracing::info!("[tg-dl] auth copied to DC {} successfully", target_dc_id);
-            Ok(())
-        }
-        Err(e) => {
-            let err_str = e.to_string();
-            if err_str.contains("DC_ID_INVALID") {
-                tracing::warn!(
-                    "[tg-dl] ExportAuthorization returned DC_ID_INVALID for DC {}, treating as home DC",
-                    target_dc_id
-                );
-                super::auth::set_home_dc(target_dc_id);
-                let mut copied = auth_copied_dcs().lock().await;
-                if !copied.contains(&target_dc_id) {
-                    copied.push(target_dc_id);
+            tracing::warn!(
+                "[tg-dl] AUTH_BYTES_INVALID importing auth on DC {}, attempting one repair with a fresh export: {}",
+                target_dc_id,
+                first_str
+            );
+            match export_and_import_auth(client, target_dc_id).await {
+                Ok(()) => {
+                    tracing::info!(
+                        "[tg-dl] session repair succeeded for DC {} (fresh authorization import)",
+                        target_dc_id
+                    );
                 }
-                Ok(())
-            } else {
-                Err(anyhow::anyhow!(
-                    "ExportAuthorization to DC {}: {}",
-                    target_dc_id,
-                    e
-                ))
+                Err(second_err) => {
+                    let second_str = second_err.to_string();
+                    if super::auth::classify_telegram_error(&second_str)
+                        == super::auth::TelegramErrorKind::AuthBytesInvalid
+                    {
+                        return Err(super::auth::session_needs_relogin_error(
+                            &format!(
+                                "Telegram session could not be repaired on DC {} (authorization import rejected twice)",
+                                target_dc_id
+                            ),
+                            &second_str,
+                        ));
+                    }
+                    return Err(second_err);
+                }
             }
         }
     }
+
+    let mut copied = auth_copied_dcs().lock().await;
+    if !copied.contains(&target_dc_id) {
+        copied.push(target_dc_id);
+    }
+
+    tracing::info!("[tg-dl] auth copied to DC {} successfully", target_dc_id);
+    Ok(())
 }
 
+/// Where a download of `total` bytes may resume given `existing_len` bytes
+/// already on disk (the `.tmp` partial). `upload.getFile` offsets must be
+/// 1024-byte aligned, so the resume point is the existing length rounded
+/// down to a 1024 boundary. Returns `None` when there is nothing usable to
+/// resume from (empty, complete/oversized, or sub-block partial) and the
+/// download must start from byte 0.
+pub fn resume_offset(existing_len: u64, total: u64) -> Option<i64> {
+    if existing_len == 0 || total == 0 || existing_len >= total {
+        return None;
+    }
+    let aligned = existing_len - (existing_len % 1024);
+    if aligned == 0 {
+        None
+    } else {
+        Some(aligned as i64)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn download_file(
     client: &Client,
     media: &MediaLocation,
     output_path: &Path,
     progress_tx: mpsc::Sender<libreget_core::models::progress::ProgressUpdate>,
     cancel_token: &CancellationToken,
+    pause_gate: Option<&std::sync::Arc<crate::state::PauseGate>>,
 ) -> anyhow::Result<u64> {
     tracing::info!(
         "[tg-dl] starting download: size={}, dc={}, path={}",
@@ -224,19 +290,94 @@ pub async fn download_file(
         output_path.display()
     );
 
+    // A missing output folder (e.g. deleted by the user) is a transfer
+    // error, never a panic or a silent success.
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            return Err(anyhow::anyhow!(
+                "Output folder no longer exists: {}",
+                parent.display()
+            ));
+        }
+    }
+
     let mut dc = media.dc_id;
 
     ensure_auth_on_dc(client, dc).await?;
 
-    let mut file = tokio::fs::File::create(output_path).await?;
-    let mut downloaded: u64 = 0;
-    let mut offset: i64 = 0;
+    // Offset resume: keep a usable `.tmp` partial (left by a paused task or
+    // an earlier failed attempt) and continue from its 1024-aligned length
+    // via upload.getFile offsets instead of restarting the file.
+    let existing_len = tokio::fs::metadata(output_path)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let resume_from = resume_offset(existing_len, media.size);
+    let mut file = match resume_from {
+        Some(aligned) => {
+            use tokio::io::AsyncSeekExt;
+            let mut f = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(output_path)
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "Failed to open partial file {} for resume: {}",
+                        output_path.display(),
+                        e
+                    )
+                })?;
+            f.set_len(aligned as u64).await.map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to trim partial file {} for resume: {}",
+                    output_path.display(),
+                    e
+                )
+            })?;
+            f.seek(std::io::SeekFrom::Start(aligned as u64))
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "Failed to seek in partial file {}: {}",
+                        output_path.display(),
+                        e
+                    )
+                })?;
+            tracing::info!(
+                "[tg-dl] resuming at offset {} (partial {} bytes, total {})",
+                aligned,
+                existing_len,
+                media.size
+            );
+            f
+        }
+        None => tokio::fs::File::create(output_path).await.map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to create file {} (the output folder may have been deleted): {}",
+                output_path.display(),
+                e
+            )
+        })?,
+    };
+    let mut downloaded: u64 = resume_from.map(|v| v as u64).unwrap_or(0);
+    let mut offset: i64 = resume_from.unwrap_or(0);
 
     loop {
         if cancel_token.is_cancelled() {
             drop(file);
             let _ = tokio::fs::remove_file(output_path).await;
             return Err(anyhow::anyhow!("Download cancelled"));
+        }
+
+        // Pause gate: while paused, wait BEFORE fetching/writing the next
+        // chunk — engine-side writes truly halt. Resuming continues this
+        // same task at the current offset. Cancel while paused aborts.
+        if let Some(gate) = pause_gate {
+            if !gate.wait_if_paused(cancel_token).await {
+                drop(file);
+                let _ = tokio::fs::remove_file(output_path).await;
+                return Err(anyhow::anyhow!("Download cancelled"));
+            }
         }
 
         let request = tl::functions::upload::GetFile {
@@ -253,7 +394,17 @@ pub async fn download_file(
                     break;
                 }
 
-                file.write_all(&f.bytes).await?;
+                // Filesystem failures (folder deleted mid-download, disk
+                // full, permissions) become a transfer error — never a
+                // panic — and the partial file is KEPT so a later resume
+                // can continue from it.
+                if let Err(e) = file.write_all(&f.bytes).await {
+                    return Err(anyhow::anyhow!(
+                        "Failed to write to {} (the output folder may have been deleted): {}",
+                        output_path.display(),
+                        e
+                    ));
+                }
                 downloaded += f.bytes.len() as u64;
                 offset += MAX_CHUNK_SIZE as i64;
 
@@ -312,9 +463,39 @@ pub async fn download_file(
         }
     }
 
-    file.flush().await?;
+    file.flush().await.map_err(|e| {
+        anyhow::anyhow!(
+            "Failed to flush {} (the output folder may have been deleted): {}",
+            output_path.display(),
+            e
+        )
+    })?;
     tracing::info!("[tg-dl] download complete: {} bytes, dc={}", downloaded, dc);
     Ok(downloaded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resume_offset;
+
+    #[test]
+    fn resume_offset_rules() {
+        assert_eq!(resume_offset(0, 10_000), None, "nothing on disk");
+        assert_eq!(resume_offset(10_000, 10_000), None, "already complete");
+        assert_eq!(resume_offset(20_000, 10_000), None, "oversized partial");
+        assert_eq!(
+            resume_offset(500, 10_000),
+            None,
+            "sub-block partial restarts"
+        );
+        assert_eq!(resume_offset(1024, 10_000), Some(1024));
+        assert_eq!(
+            resume_offset(512 * 1024 + 37, 10_000_000),
+            Some(512 * 1024),
+            "unaligned tail is rounded down to the 1024 boundary"
+        );
+        assert_eq!(resume_offset(2048, 0), None, "unknown total size");
+    }
 }
 
 pub async fn fetch_media_chunk(

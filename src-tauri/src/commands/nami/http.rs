@@ -334,6 +334,7 @@ pub async fn nami_resolve_facebook_avatar(
     if let Some(bin) = gallery_bin {
         let mut cmd = Command::new(&bin);
         cmd.args(["-j", &target_url, "--range", "1"]);
+        super::args::apply_engine_env(&mut cmd);
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::null());

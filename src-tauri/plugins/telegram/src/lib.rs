@@ -255,6 +255,54 @@ impl LibregetPlugin for TelegramPlugin {
                     commands::telegram::telegram_cancel_batch(&state, batch_id).await?;
                     Ok(serde_json::Value::Null)
                 }
+                "telegram_list_transfers" => {
+                    let res = commands::telegram::telegram_list_transfers(&state).await?;
+                    serde_json::to_value(res).map_err(|e| e.to_string())
+                }
+                "telegram_pause_transfer" => {
+                    let key: String = serde_json::from_value(
+                        args.get("key")
+                            .or(args.get("transferKey"))
+                            .cloned()
+                            .ok_or("missing 'key'")?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let paused = commands::telegram::telegram_pause_transfer(&state, &key).await?;
+                    Ok(serde_json::json!({ "paused": paused }))
+                }
+                "telegram_resume_transfer" => {
+                    let key: String = serde_json::from_value(
+                        args.get("key")
+                            .or(args.get("transferKey"))
+                            .cloned()
+                            .ok_or("missing 'key'")?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let resumed =
+                        commands::telegram::telegram_resume_transfer(host.clone(), &state, &key)
+                            .await?;
+                    Ok(serde_json::json!({ "resumed": resumed }))
+                }
+                "telegram_cancel_transfer" => {
+                    let key: String = serde_json::from_value(
+                        args.get("key")
+                            .or(args.get("transferKey"))
+                            .cloned()
+                            .ok_or("missing 'key'")?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let cancelled =
+                        commands::telegram::telegram_cancel_transfer(&state, &key).await?;
+                    Ok(serde_json::json!({ "cancelled": cancelled }))
+                }
+                "telegram_pause_all_transfers" => {
+                    let paused = commands::telegram::telegram_pause_all_transfers(&state).await?;
+                    Ok(serde_json::json!({ "paused": paused }))
+                }
+                "telegram_resume_all_transfers" => {
+                    let resumed = commands::telegram::telegram_resume_all_transfers(&state).await?;
+                    Ok(serde_json::json!({ "resumed": resumed }))
+                }
                 "telegram_get_thumbnail" => {
                     let chat_id: i64 = serde_json::from_value(
                         args.get("chat_id")
@@ -1544,6 +1592,12 @@ impl LibregetPlugin for TelegramPlugin {
             "telegram_download_media".into(),
             "telegram_download_batch".into(),
             "telegram_cancel_batch".into(),
+            "telegram_list_transfers".into(),
+            "telegram_pause_transfer".into(),
+            "telegram_resume_transfer".into(),
+            "telegram_cancel_transfer".into(),
+            "telegram_pause_all_transfers".into(),
+            "telegram_resume_all_transfers".into(),
             "telegram_get_thumbnail".into(),
             "telegram_search_media".into(),
             "telegram_search_global".into(),
@@ -1609,7 +1663,7 @@ mod tests {
     async fn all_declared_commands_are_routed_without_unknown_command() {
         let plugin = TelegramPlugin::new();
         let declared = plugin.commands();
-        assert_eq!(declared.len(), 67);
+        assert_eq!(declared.len(), 73);
 
         let formerly_missing = [
             "telegram_search_global_hits",

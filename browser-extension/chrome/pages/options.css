@@ -751,3 +751,10 @@ input:focus {
 .floating-sites .site-remove {
   padding: 4px 10px;
 }
+
+/* Hidden-video rows carry full video URLs, which are long unbroken
+   strings: let them wrap instead of pushing the Unhide button out. */
+#floating-button-hidden li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

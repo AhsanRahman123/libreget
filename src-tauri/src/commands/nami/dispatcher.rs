@@ -124,6 +124,10 @@ pub fn resolve_exec_output_path(raw_target: &str, dest_dir: &Path) -> PathBuf {
 /// Classify engine output lines for honest partial reporting.
 /// Returns Some(reason) for the first recognised interruption signal.
 pub fn classify_partial_signal(line: &str) -> Option<&'static str> {
+    // Stdout-flush noise is never an interruption signal.
+    if is_stdout_flush_noise(line) {
+        return None;
+    }
     let lower = line.to_lowercase();
     if lower.contains("429")
         || lower.contains("rate limit")
@@ -141,6 +145,166 @@ pub fn classify_partial_signal(line: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// True for the Windows stdout-flush failure lines:
+/// `[tiktok][error] Unable to download data: OSError: [Errno 22] Invalid
+/// argument` and `Exception ignored while flushing sys.stdout:`. This is
+/// console noise from the child's stdio, NOT a verdict on the stage —
+/// the stage is judged by the files it delivered/skipped. (With
+/// PYTHONUTF8 forced on spawn this should stop occurring; the
+/// classification is the safety net so one such line can never again be
+/// read as "the stage failed".)
+pub fn is_stdout_flush_noise(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    lower.contains("flushing sys.stdout")
+        || (lower.contains("errno 22") && lower.contains("invalid argument"))
+}
+
+/// Summarise captured engine error output for a result message: drop
+/// stdout-flush noise lines entirely; if nothing else remains, name the
+/// flush failure itself in plain words.
+pub fn summarize_engine_error(lines: &[String]) -> String {
+    let kept: Vec<&str> = lines
+        .iter()
+        .map(|l| l.as_str())
+        .filter(|l| !is_stdout_flush_noise(l))
+        .collect();
+    if !kept.is_empty() {
+        return kept.join("\n");
+    }
+    if !lines.is_empty() {
+        return "the download engine stopped after a Windows console output error (Errno 22 while flushing stdout)".to_string();
+    }
+    String::new()
+}
+
+/// Plain-words cause for a failed/partial stage, for the result message
+/// the frontend card renders — the user must see WHAT stopped and WHY
+/// without opening a log.
+pub fn plain_stage_cause(message: &str, partial_reason: Option<&str>) -> String {
+    let lower = message.to_lowercase();
+    if is_stdout_flush_noise(message) || lower.contains("errno 22") {
+        "the download engine hit a Windows console output error — a title with special characters broke its output"
+            .to_string()
+    } else if partial_reason == Some("rate-limit")
+        || lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("too many requests")
+    {
+        "the site rate-limited the app".to_string()
+    } else if partial_reason == Some("timeout")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+    {
+        "the connection timed out".to_string()
+    } else if lower.contains("403") || lower.contains("forbidden") {
+        "the site refused the request (HTTP 403 Forbidden)".to_string()
+    } else if lower.contains("tls") || lower.contains("ssl") {
+        "the secure connection failed (TLS error)".to_string()
+    } else if partial_reason == Some("aborted-early") {
+        "the run stopped early".to_string()
+    } else {
+        "the download engine reported an error".to_string()
+    }
+}
+
+/// One card-ready line naming the failed stage and its cause, e.g.
+/// "Videos stage stopped: the site rate-limited the app".
+pub fn stage_failure_line(stage: &str, message: &str, partial_reason: Option<&str>) -> String {
+    let label = match stage {
+        "photos" => "Photos",
+        "videos" => "Videos",
+        "stories" => "Stories",
+        "highlights" => "Highlights",
+        _ => "Media",
+    };
+    format!(
+        "{} stage stopped: {}",
+        label,
+        plain_stage_cause(message, partial_reason)
+    )
+}
+
+/// The honest partial-completion message shown on the download card.
+pub fn incomplete_result_message(total_files: u32, failures: &[String]) -> String {
+    if failures.is_empty() {
+        format!(
+            "Download completed with errors. {} files downloaded, but some stages did not complete.",
+            total_files
+        )
+    } else {
+        format!(
+            "Download completed with errors. {} files downloaded, but some stages did not complete:\n{}",
+            total_files,
+            failures.join("\n")
+        )
+    }
+}
+
+/// Engines that may run for one stage, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageEngine {
+    GalleryDl,
+    YtDlpFallback,
+}
+
+/// Whether the yt-dlp fallback stage may run after gallery-dl for this
+/// platform/stage. TikTok is a hard NO, proven by the 2026-12-09 pull of
+/// @mumtahinaaaaa: gallery-dl enumerated all 396 items perfectly while
+/// the yt-dlp fallback died on page 2 (curl (35) TLS error), got HTTP
+/// 403 for most webpage fetches, and its only 3 "downloads" were one
+/// duplicate of an already-archived video plus two photo-post audio
+/// tracks — zero new videos. gallery-dl owns TikTok pulls end-to-end
+/// (with the one stage retry below), so the two engines can also never
+/// race each other into duplicate files on this path again.
+pub fn uses_yt_dlp_fallback(platform: &str, content_type: &str) -> bool {
+    content_type == "videos" && !platform.eq_ignore_ascii_case("tiktok")
+}
+
+/// The engine plan for one stage of a pull.
+pub fn plan_stage_engines(platform: &str, content_type: &str) -> Vec<StageEngine> {
+    let mut plan = vec![StageEngine::GalleryDl];
+    if uses_yt_dlp_fallback(platform, content_type) {
+        plan.push(StageEngine::YtDlpFallback);
+    }
+    plan
+}
+
+/// A stage failure looks transient when the engine died on a
+/// momentary-looking error (console flush failure, TLS/connection
+/// trouble, timeout, generic engine error) rather than a definitive
+/// answer from the site.
+pub fn is_transient_stage_failure(result: &DownloadResult) -> bool {
+    if result.success || result.cancelled {
+        return false;
+    }
+    if matches!(
+        result.partial_reason.as_deref(),
+        Some("engine-error") | Some("timeout")
+    ) {
+        return true;
+    }
+    let lower = result.message.to_lowercase();
+    [
+        "errno 22",
+        "flushing sys.stdout",
+        "tls",
+        "ssl",
+        "connection reset",
+        "connection aborted",
+        "temporarily",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+/// One stage-level retry is allowed when a stage died having delivered
+/// ZERO new files with a transient-looking error, so a momentary death
+/// (e.g. the Errno 22 stdout flush) does not end the whole pull.
+/// `attempts_so_far` counts runs already made (1 = first run done).
+pub fn should_retry_stage(result: &DownloadResult, attempts_so_far: u32) -> bool {
+    attempts_so_far < 2 && result.files_count == 0 && is_transient_stage_failure(result)
 }
 
 /// yt-dlp announces skipped files with these phrases; gallery-dl gives no
@@ -515,7 +679,11 @@ pub async fn execute_download_workflow(
                     return Ok(r);
                 }
                 if !result.success {
-                    failures.push(format!("{}: {}", sub_type, result.message));
+                    failures.push(stage_failure_line(
+                        sub_type,
+                        &result.message,
+                        result.partial_reason.as_deref(),
+                    ));
                 }
             }
             Err(e) => {
@@ -529,7 +697,7 @@ pub async fn execute_download_workflow(
                     r.stages = stage_results;
                     return Ok(r);
                 }
-                failures.push(format!("{}: {}", sub_type, e));
+                failures.push(stage_failure_line(sub_type, &e, Some("engine-error")));
                 let username =
                     extract_username_generic(&url).unwrap_or_else(|| "unknown_user".to_string());
                 stage_results.push(StageResult {
@@ -578,11 +746,7 @@ pub async fn execute_download_workflow(
         // be masked as full success whenever any earlier stage got files.
         let mut r = DownloadResult::new(
             false,
-            format!(
-                "Download completed with errors. {} files downloaded, but some stages did not complete:\n{}",
-                total_files,
-                failures.join("\n")
-            ),
+            incomplete_result_message(total_files, &failures),
             total_files,
             false,
         );
@@ -713,7 +877,7 @@ fn run_single_stage(
         url.to_string(),
     ));
 
-    let gdl_result = run_process_stream(
+    let mut gdl_result = run_process_stream(
         app,
         gallery_bin,
         &gdl_args,
@@ -727,14 +891,55 @@ fn run_single_stage(
 
     sync_cross_engine_archives(&final_dest);
 
-    // Dual-Engine Fallback for Videos.
+    // One stage-level retry: if gallery-dl died having delivered zero new
+    // files with a transient-looking error (the Errno 22 stdout-flush
+    // death is the proven case), run the stage once more instead of
+    // ending the pull. The download archive makes the retry continue
+    // from the same place; the first attempt delivered nothing, so the
+    // retry result simply replaces it.
+    if should_retry_stage(&gdl_result, 1) && !reg.is_cancelled() {
+        let _ = app.emit(
+            &format!("download_{}", reg.id),
+            DownloadProgress {
+                message: format!(
+                    "The {} engine stopped before downloading anything (temporary error) — retrying this stage once...",
+                    media_type_name
+                ),
+                files_downloaded: base_count,
+                stage: Some(media_type_name.to_string()),
+                stage_index: Some(stage_index),
+                stage_total: Some(stage_total),
+            },
+        );
+        let retry_result = run_process_stream(
+            app,
+            gallery_bin,
+            &gdl_args,
+            reg,
+            base_count,
+            media_type_name,
+            stage_index,
+            stage_total,
+            target_context.clone(),
+        )?;
+        sync_cross_engine_archives(&final_dest);
+        gdl_result = retry_result;
+    }
+
+    // Dual-Engine Fallback for Videos — non-TikTok platforms only.
     // Run yt-dlp whenever gallery-dl did not fully succeed — not only when it
     // produced exactly zero files. The old `files_count == 0` condition let a
     // partial gallery-dl run (e.g. a handful of videos out of a whole profile)
     // suppress the fallback and report success (issue #247). The download
     // archives are cross-synced above and yt-dlp runs with --no-overwrites,
     // so files gallery-dl already fetched are not downloaded again.
-    if content_type == "videos" && !gdl_result.success && !reg.is_cancelled() {
+    // TikTok never takes this path (see uses_yt_dlp_fallback): its yt-dlp
+    // stage is broken against TikTok (TLS death, HTTP 403s) and produced
+    // cross-engine duplicates; gallery-dl owns TikTok end-to-end.
+    if uses_yt_dlp_fallback(platform_name, content_type)
+        && !gdl_result.success
+        && !reg.is_cancelled()
+    {
         if let Some(yt_executable) = yt_bin {
             let _ = app.emit(
                 &format!("download_{}", reg.id),
@@ -822,6 +1027,11 @@ fn run_process_stream(
 ) -> Result<DownloadResult, String> {
     let mut cmd = Command::new(executable);
     cmd.args(args);
+    // Force UTF-8 stdio on the Python engine child: on Windows the
+    // default locale encoding kills gallery-dl with Errno 22
+    // ("flushing sys.stdout") when a title carries emoji/special
+    // characters — the death that ended the 2026-12-09 TikTok pull.
+    super::args::apply_engine_env(&mut cmd);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -909,11 +1119,10 @@ fn run_process_stream(
                             .file_stem()
                             .and_then(|s| s.to_str())
                             .unwrap_or(file_name);
-                        let post_id = stem
-                            .split(['_', '-', ' '])
-                            .last()
-                            .unwrap_or(stem)
-                            .to_string();
+                        let post_id = crate::commands::nami::ledger::extract_post_id(stem);
+                        // file_path below is the path gallery-dl itself
+                        // reported via --exec — recorded verbatim, never
+                        // reconstructed from the title/ID.
                         let record = crate::commands::nami::ledger::NamiMediaRecord {
                             id: format!("{}_{}", plat.to_lowercase(), stem),
                             platform: plat.to_lowercase(),
@@ -957,11 +1166,7 @@ fn run_process_stream(
                             .file_stem()
                             .and_then(|s| s.to_str())
                             .unwrap_or(filename);
-                        let post_id = stem
-                            .split(['_', '-', ' '])
-                            .last()
-                            .unwrap_or(stem)
-                            .to_string();
+                        let post_id = crate::commands::nami::ledger::extract_post_id(stem);
                         if let Some((_, ref plat, ref author, ref page_url)) = target_context {
                             let record = crate::commands::nami::ledger::NamiMediaRecord {
                                 id: format!("{}_{}", plat.to_lowercase(), stem),
@@ -1128,7 +1333,7 @@ fn run_process_stream(
         // the files kept and counted) so callers can react — e.g. the video
         // stage can still run its fallback engine (issue #247).
         let err_tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
-        let err_msg = err_tail.iter().cloned().collect::<Vec<_>>().join("\n");
+        let err_msg = summarize_engine_error(&err_tail.iter().cloned().collect::<Vec<_>>());
         let mut r = DownloadResult::new(
             false,
             if !err_msg.is_empty() {
@@ -1151,7 +1356,7 @@ fn run_process_stream(
         Ok(r)
     } else {
         let err_tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
-        let err_msg = err_tail.iter().cloned().collect::<Vec<_>>().join("\n");
+        let err_msg = summarize_engine_error(&err_tail.iter().cloned().collect::<Vec<_>>());
         let mut r = DownloadResult::new(
             false,
             if !err_msg.is_empty() {
@@ -1242,6 +1447,128 @@ mod tests {
         assert_eq!(classify_partial_signal("Downloaded: a.jpg"), None);
         assert!(is_skip_line("[download] a.mp4 has already been downloaded"));
         assert!(!is_skip_line("[download] Destination: a.mp4"));
+    }
+
+    #[test]
+    fn test_stdout_flush_noise_is_non_fatal() {
+        // The exact lines from the 2026-12-09 TikTok log.
+        let err_line =
+            "[tiktok][error] Unable to download data:  OSError: [Errno 22] Invalid argument";
+        let flush_line = "Exception ignored while flushing sys.stdout:";
+        assert!(is_stdout_flush_noise(err_line));
+        assert!(is_stdout_flush_noise(flush_line));
+        assert!(is_stdout_flush_noise(
+            "OSError: [Errno 22] Invalid argument"
+        ));
+        assert!(!is_stdout_flush_noise(
+            "[tiktok][error] HTTP Error 403: Forbidden"
+        ));
+        // Flush noise is never an interruption/partial signal.
+        assert_eq!(classify_partial_signal(err_line), None);
+        assert_eq!(classify_partial_signal(flush_line), None);
+        // And it is stripped from error summaries; when it is ALL the
+        // output, the summary names the console failure in plain words.
+        let only_noise = summarize_engine_error(&[
+            err_line.to_string(),
+            flush_line.to_string(),
+            "OSError: [Errno 22] Invalid argument".to_string(),
+        ]);
+        assert!(only_noise.contains("console output error"));
+        assert!(!only_noise.contains("flushing sys.stdout"));
+        let mixed = summarize_engine_error(&[
+            flush_line.to_string(),
+            "HTTP Error 403: Forbidden".to_string(),
+        ]);
+        assert_eq!(mixed, "HTTP Error 403: Forbidden");
+    }
+
+    #[test]
+    fn test_tiktok_pull_plan_has_no_yt_dlp_stage() {
+        // TikTok: gallery-dl owns the pull end-to-end — no yt-dlp stage
+        // in the plan, for videos or anything else.
+        assert_eq!(
+            plan_stage_engines("TikTok", "videos"),
+            vec![StageEngine::GalleryDl]
+        );
+        assert_eq!(
+            plan_stage_engines("tiktok", "videos"),
+            vec![StageEngine::GalleryDl]
+        );
+        assert!(!uses_yt_dlp_fallback("TikTok", "videos"));
+        assert!(!uses_yt_dlp_fallback("TikTok", "photos"));
+        // Other platforms keep the existing fallback behaviour.
+        assert_eq!(
+            plan_stage_engines("Instagram", "videos"),
+            vec![StageEngine::GalleryDl, StageEngine::YtDlpFallback]
+        );
+        assert!(uses_yt_dlp_fallback("Instagram", "videos"));
+        assert!(!uses_yt_dlp_fallback("Instagram", "photos"));
+    }
+
+    #[test]
+    fn test_stage_retry_only_for_zero_file_transient_deaths() {
+        // The proven death shape: stage failed, zero new files, the
+        // Errno 22 flush error as the message.
+        let mut dead = DownloadResult::new(
+            false,
+            "[tiktok][error] Unable to download data: OSError: [Errno 22] Invalid argument\nException ignored while flushing sys.stdout:".to_string(),
+            0,
+            false,
+        );
+        dead.partial_reason = Some("engine-error".to_string());
+        assert!(should_retry_stage(&dead, 1));
+        // Only ONE retry.
+        assert!(!should_retry_stage(&dead, 2));
+        // A stage that delivered files is not retried (it is partial,
+        // reported honestly instead).
+        let mut partial = dead.clone();
+        partial.files_count = 3;
+        assert!(!should_retry_stage(&partial, 1));
+        // Successes and cancellations are never retried.
+        let ok = DownloadResult::new(true, "ok".to_string(), 0, false);
+        assert!(!should_retry_stage(&ok, 1));
+        let cancelled = DownloadResult::new(false, "Download cancelled".to_string(), 0, true);
+        assert!(!should_retry_stage(&cancelled, 1));
+        // A rate-limit verdict is not retried immediately.
+        let mut limited = DownloadResult::new(false, "HTTP 429".to_string(), 0, false);
+        limited.partial_reason = Some("rate-limit".to_string());
+        assert!(!should_retry_stage(&limited, 1));
+    }
+
+    #[test]
+    fn test_incomplete_message_names_stage_and_cause() {
+        // The card text itself must say which stage stopped and why —
+        // no log-diving. Built exactly the way the workflow builds it.
+        let line = stage_failure_line(
+            "videos",
+            "[tiktok][error] Unable to download data: OSError: [Errno 22] Invalid argument",
+            Some("engine-error"),
+        );
+        assert!(line.starts_with("Videos stage stopped: "), "got: {line}");
+        assert!(line.contains("console output error"), "got: {line}");
+
+        let msg = incomplete_result_message(3, &[line]);
+        assert!(msg.contains("3 files downloaded"), "got: {msg}");
+        assert!(msg.contains("Videos stage stopped: "), "got: {msg}");
+        assert!(msg.contains("console output error"), "got: {msg}");
+
+        // Other causes read plainly too.
+        assert_eq!(
+            stage_failure_line("videos", "HTTP Error 403: Forbidden", Some("engine-error")),
+            "Videos stage stopped: the site refused the request (HTTP 403 Forbidden)"
+        );
+        assert_eq!(
+            stage_failure_line("photos", "boom", Some("rate-limit")),
+            "Photos stage stopped: the site rate-limited the app"
+        );
+        assert_eq!(
+            stage_failure_line(
+                "videos",
+                "curl: (35) TLS connect error",
+                Some("engine-error")
+            ),
+            "Videos stage stopped: the secure connection failed (TLS error)"
+        );
     }
 
     #[test]

@@ -969,6 +969,8 @@ pub fn run() {
             commands::downloads::reorder_queue,
             commands::downloads::retry_download,
             commands::downloads::remove_download,
+            commands::downloads::delete_queue_download_with_file,
+            commands::downloads::delete_history_entry_with_file,
             commands::downloads::failed_download_leftovers,
             commands::downloads::update_max_concurrent,
             commands::downloads::clear_finished_downloads,
@@ -1325,6 +1327,11 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } = &event {
+                // Round 3 (item N): a graceful exit clears the flight
+                // recorder's session marker, so the next launch can tell a
+                // clean shutdown from a crash and preserve the crashed
+                // session's on-disk log for diagnosis.
+                core::flight_recorder::mark_clean_shutdown();
                 let state = app_handle.state::<AppState>();
                 let session_mutex = state.torrent_session.clone();
                 tauri::async_runtime::block_on(async move {

@@ -26,6 +26,10 @@
     // Batch items (ITEM 8): the raw "[dashsegments]…" line is an internal
     // yt-dlp status, never a user-facing status line.
     if (suppressRawStatus && /dashsegments/i.test(l)) return true;
+    // Round 3 (item D): the raw pipe-format progress line
+    // ("75.9%|eta:…|spd:…|dl:…|tot:NA…") is machine format for the
+    // progress parser — never a human status line, on any card.
+    if (l.includes("|eta:") && l.includes("|spd:")) return true;
     return !l || l.startsWith("download:") || l.startsWith("[download]") && /\d+(\.\d+)?%/.test(l);
   }
 

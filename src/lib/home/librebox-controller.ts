@@ -48,7 +48,14 @@ export function extractUrls(text: string): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
 
-  if (isUrl(trimmed)) {
+  // A single bare URL is returned as-is. Anything containing whitespace is
+  // NOT one URL — a multi-link paste starts with a URL too, and returning the
+  // whole paste as one "URL" collapsed the batch into a single download item
+  // whose url was every link space-joined (ITEM C regression). Multi-link
+  // pastes fall through to the extractor below and yield one entry per link,
+  // so the batch picker opens and takes precedence over any single link's
+  // playlist flag.
+  if (isUrl(trimmed) && !/\s/.test(trimmed)) {
     return [trimmed];
   }
 

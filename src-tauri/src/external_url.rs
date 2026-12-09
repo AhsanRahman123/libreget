@@ -127,6 +127,58 @@ pub fn normalize_external_url(value: &str) -> Option<String> {
     Some(format!("https://{}", rest))
 }
 
+/// One queue item to create for an external send (round 3, item E).
+pub struct ExternalDownloadPlan {
+    /// Queue download mode: None = video, Some("audio") = audio only.
+    pub mode: Option<String>,
+    /// Quality string in the app's own picker values ("best" | "1080p" | …).
+    pub quality: Option<String>,
+    /// Per-download audio format override (queue-level values: opus/m4a/mp3).
+    pub audio_format: Option<String>,
+}
+
+/// Translate the extension metadata's download choice into enqueue plans.
+/// No choice (every pre-round-3 sender, hotkey, scheme) → exactly one plan
+/// carrying the caller's mode, i.e. the historical behaviour. "both" → a
+/// video plan plus an audio plan for the same URL. The extension's audio
+/// quality has no engine parameter (same limit as the in-app panel), so it
+/// is accepted in the payload but not mapped here.
+pub fn external_download_plans(
+    ext_meta: Option<&crate::extension_storage::ExtensionMetadata>,
+    caller_mode: Option<String>,
+) -> Vec<ExternalDownloadPlan> {
+    let choice = match ext_meta.and_then(|m| m.download.as_ref()) {
+        Some(choice) => choice,
+        None => {
+            return vec![ExternalDownloadPlan {
+                mode: caller_mode,
+                quality: None,
+                audio_format: None,
+            }]
+        }
+    };
+    let video_plan = ExternalDownloadPlan {
+        mode: None,
+        quality: choice.quality.clone().filter(|q| !q.is_empty()),
+        audio_format: None,
+    };
+    let audio_plan = ExternalDownloadPlan {
+        mode: Some("audio".to_string()),
+        quality: None,
+        audio_format: Some(match choice.audio_format.as_deref() {
+            Some("aac") => "m4a".to_string(),
+            Some("mp3") => "mp3".to_string(),
+            // The menu's default (and its explicit choice) is Opus.
+            _ => "opus".to_string(),
+        }),
+    };
+    match choice.mode.as_deref() {
+        Some("audio") => vec![audio_plan],
+        Some("both") => vec![video_plan, audio_plan],
+        _ => vec![video_plan],
+    }
+}
+
 pub async fn queue_url_with_defaults(
     app: &AppHandle,
     url: String,
@@ -137,11 +189,21 @@ pub async fn queue_url_with_defaults(
     let settings = config::load_settings(app);
     let download_queue = state.download_queue.clone();
 
+    // Round 3 (item E): the extension's floating-button menu can attach a
+    // download choice (video quality / audio format / "both") to a send.
+    // It travels in the bridge-written extension metadata, keyed by URL —
+    // read it before the dedupe check so "both" is judged per half.
+    let ext_meta = crate::extension_storage::read_extension_metadata(&url);
+    let plans = external_download_plans(ext_meta.as_ref(), download_mode);
+
     {
         let mut q = download_queue.lock().await;
         q.max_concurrent = settings.advanced.max_concurrent_downloads.max(1);
         q.stagger_delay_ms = settings.advanced.stagger_delay_ms;
-        if q.has_url(&url) {
+        if plans
+            .iter()
+            .all(|plan| q.has_url_with_mode(&url, plan.mode.as_deref()))
+        {
             return Ok(QueueUrlOutcome::AlreadyQueued);
         }
     }
@@ -164,8 +226,6 @@ pub async fn queue_url_with_defaults(
         .as_millis() as u64;
 
     let ytdlp_path = crate::core::ytdlp::find_ytdlp_cached().await;
-
-    let ext_meta = crate::extension_storage::read_extension_metadata(&url);
 
     let has_ext_media = ext_meta
         .as_ref()
@@ -278,34 +338,51 @@ pub async fn queue_url_with_defaults(
 
     let queue_title = ext_title.clone().unwrap_or_else(|| url.clone());
 
+    // One queue item per plan: a plain send is one plan; the floating
+    // button's "Download both" is two (video half + audio half).
+    let mut new_ids: Vec<u64> = Vec::new();
+    let mut audio_overrides: Vec<(u64, String)> = Vec::new();
     {
         let mut q = download_queue.lock().await;
-        download_id = q.next_available_id(download_id);
-        q.enqueue(
-            download_id,
-            url.clone(),
-            platform_name,
-            queue_title,
-            output_dir,
-            download_mode,
-            None,
-            None,
-            ext_referer,
-            ext_headers,
-            ext_page_url,
-            ext_user_agent,
-            preview_media_info,
-            None,
-            None,
-            downloader,
-            ytdlp_path,
-            from_hotkey,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
+        for (idx, plan) in plans.iter().enumerate() {
+            download_id = q.next_available_id(download_id + idx as u64);
+            q.enqueue(
+                download_id,
+                url.clone(),
+                platform_name.clone(),
+                queue_title.clone(),
+                output_dir.clone(),
+                plan.mode.clone(),
+                plan.quality.clone(),
+                None,
+                ext_referer.clone(),
+                ext_headers.clone(),
+                ext_page_url.clone(),
+                ext_user_agent.clone(),
+                if idx == 0 {
+                    preview_media_info.clone()
+                } else {
+                    None
+                },
+                None,
+                None,
+                downloader.clone(),
+                ytdlp_path.clone(),
+                from_hotkey,
+                None,
+                None,
+                None,
+                None,
+                None,
+            );
+            // External origin: the "Download started" notification and the
+            // history treatment key off this flag (round 3, item F).
+            q.set_external(download_id);
+            new_ids.push(download_id);
+            if let Some(fmt) = &plan.audio_format {
+                audio_overrides.push((download_id, fmt.clone()));
+            }
+        }
 
         let next_ids = q.next_queued_ids();
         for nid in &next_ids {
@@ -314,6 +391,9 @@ pub async fn queue_url_with_defaults(
         let state = q.get_state();
         drop(q);
         emit_queue_state_from_state(app, state);
+    }
+    for (id, fmt) in audio_overrides {
+        queue::set_audio_format_override(id, Some(fmt));
     }
 
     let q_clone = download_queue.clone();
@@ -324,7 +404,7 @@ pub async fn queue_url_with_defaults(
             q.items
                 .iter()
                 .filter(|i| i.status == queue::QueueStatus::Active)
-                .filter(|i| i.id == download_id)
+                .filter(|i| new_ids.contains(&i.id))
                 .map(|i| i.id)
                 .collect::<Vec<_>>()
         };

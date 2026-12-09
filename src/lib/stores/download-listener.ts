@@ -78,7 +78,7 @@ type QueueItemInfo = {
 export type BatchFileStatusPayload = {
   batch_id: number;
   message_id: number;
-  status: "waiting" | "downloading" | "done" | "error" | "skipped";
+  status: "waiting" | "downloading" | "paused" | "done" | "error" | "skipped";
   percent: number;
   error: string | null;
 };

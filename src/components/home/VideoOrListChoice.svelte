@@ -37,6 +37,9 @@
       {$t(isMix ? "librebox.video_or_list_mix_list" : "librebox.video_or_list_list")}
     </button>
   </div>
+  {#if isMix}
+    <p class="mix-warning" role="note">{$t("librebox.mix_warning")}</p>
+  {/if}
 </fieldset>
 
 <style>
@@ -93,5 +96,12 @@
   button:focus-visible {
     outline: var(--focus-ring, 2px solid var(--accent));
     outline-offset: var(--focus-ring-offset, 2px);
+  }
+
+  .mix-warning {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--warning, #b45309);
   }
 </style>

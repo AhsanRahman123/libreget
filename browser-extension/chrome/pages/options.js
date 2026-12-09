@@ -24,7 +24,53 @@ import {
   loadFloatingButtonSettings,
   saveFloatingButtonSettings,
   removeDisabledSite,
+  loadHiddenVideos,
+  unhideVideoPersisted,
+  floatingButtonStorageChangeAffectsLists,
 } from "../src/floating-button.js";
+
+// ---------------------------------------------------------------------------
+// Floating-button list freshness.
+//
+// The blocked-sites and hidden-videos lists are written from other places
+// (the in-page button's menu) while this page may already be open, so a
+// list read once at open goes stale — the user had to reload the options
+// tab to see a site they had just blocked. watchFloatingButtonLists wires
+// the three re-read triggers: chrome.storage.onChanged for the two list
+// keys, the tab regaining focus, and the tab becoming visible again.
+// It lives outside the DOM wiring so tests can drive it with fakes.
+// ---------------------------------------------------------------------------
+
+export function watchFloatingButtonLists({ storage, windowTarget, documentTarget, refresh } = {}) {
+  if (typeof refresh !== "function") return () => {};
+  const disposers = [];
+
+  const onStorageChanged = (changes, areaName) => {
+    if (floatingButtonStorageChangeAffectsLists(changes, areaName)) void refresh();
+  };
+  if (storage?.onChanged?.addListener) {
+    storage.onChanged.addListener(onStorageChanged);
+    disposers.push(() => storage.onChanged.removeListener?.(onStorageChanged));
+  }
+
+  const onFocus = () => void refresh();
+  if (windowTarget?.addEventListener) {
+    windowTarget.addEventListener("focus", onFocus);
+    disposers.push(() => windowTarget.removeEventListener?.("focus", onFocus));
+  }
+
+  const onVisibility = () => {
+    if (documentTarget.visibilityState === "visible") void refresh();
+  };
+  if (documentTarget?.addEventListener) {
+    documentTarget.addEventListener("visibilitychange", onVisibility);
+    disposers.push(() => documentTarget.removeEventListener?.("visibilitychange", onVisibility));
+  }
+
+  return () => {
+    for (const dispose of disposers) dispose();
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Pure helpers for the capture-rules tables.
@@ -830,6 +876,8 @@ if (typeof document !== "undefined") {
   const positionSelect = document.getElementById("floating-button-position");
   const sitesList = document.getElementById("floating-button-sites");
   const sitesEmpty = document.getElementById("floating-button-sites-empty");
+  const hiddenList = document.getElementById("floating-button-hidden");
+  const hiddenEmpty = document.getElementById("floating-button-hidden-empty");
   const fbStatus = document.getElementById("floating-button-status");
 
   function setFbStatus(message, kind) {
@@ -865,12 +913,54 @@ if (typeof document !== "undefined") {
     }
   }
 
+  function renderHidden(hiddenVideos) {
+    if (!hiddenList) return;
+    hiddenList.replaceChildren();
+    if (hiddenEmpty) hiddenEmpty.hidden = hiddenVideos.length > 0;
+    for (const entry of hiddenVideos) {
+      const row = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = entry.title || entry.url;
+      if (entry.title && entry.url) name.title = entry.url;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "button small site-remove";
+      remove.textContent = "Unhide";
+      remove.addEventListener("click", async () => {
+        const next = await unhideVideoPersisted(entry.key);
+        renderHidden(next);
+        setFbStatus("The floating button will show on that video again.", "ok");
+      });
+      row.append(name, remove);
+      hiddenList.appendChild(row);
+    }
+  }
+
+  // Re-read both lists from storage and render them as they are NOW. The
+  // freshness watcher below calls this whenever the lists may have changed
+  // elsewhere, so the page never shows a stale "No sites blocked".
+  async function refreshFloatingButtonLists() {
+    const [settings, hiddenVideos] = await Promise.all([
+      loadFloatingButtonSettings(),
+      loadHiddenVideos(),
+    ]);
+    renderSites(settings.disabledSites);
+    renderHidden(hiddenVideos);
+  }
+
   async function initFloatingButtonSettings() {
     if (!enabledInput && !positionSelect && !sitesList) return;
     const settings = await loadFloatingButtonSettings();
     if (enabledInput) enabledInput.checked = settings.enabled;
     if (positionSelect) positionSelect.value = settings.position;
     renderSites(settings.disabledSites);
+    renderHidden(await loadHiddenVideos());
+    watchFloatingButtonLists({
+      storage: typeof chrome !== "undefined" ? chrome.storage : undefined,
+      windowTarget: typeof window !== "undefined" ? window : undefined,
+      documentTarget: typeof document !== "undefined" ? document : undefined,
+      refresh: refreshFloatingButtonLists,
+    });
   }
 
   enabledInput?.addEventListener("change", async () => {

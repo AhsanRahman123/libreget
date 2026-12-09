@@ -28,6 +28,42 @@ describe("librebox URL detection and extraction", () => {
     expect(extractUrls(text)).toEqual(["https://example.com/1", "https://example.com/2"]);
   });
 
+  it("splits a multi-link paste into separate URLs for the batch picker (ITEM C)", () => {
+    const paste =
+      "https://youtu.be/aaa111 https://youtu.be/bbb222 https://youtu.be/ccc333";
+    expect(extractUrls(paste)).toEqual([
+      "https://youtu.be/aaa111",
+      "https://youtu.be/bbb222",
+      "https://youtu.be/ccc333",
+    ]);
+  });
+
+  it("splits a newline-separated multi-link paste (ITEM C)", () => {
+    const paste = "https://youtu.be/aaa111\nhttps://youtu.be/bbb222\nhttps://youtu.be/ccc333";
+    expect(extractUrls(paste)).toEqual([
+      "https://youtu.be/aaa111",
+      "https://youtu.be/bbb222",
+      "https://youtu.be/ccc333",
+    ]);
+  });
+
+  it("keeps every link when the first pasted link carries a playlist/mix flag (ITEM C)", () => {
+    const paste =
+      "https://www.youtube.com/watch?v=abc&list=RDabc https://youtu.be/def456 https://youtu.be/ghi789";
+    expect(extractUrls(paste)).toEqual([
+      "https://www.youtube.com/watch?v=abc&list=RDabc",
+      "https://youtu.be/def456",
+      "https://youtu.be/ghi789",
+    ]);
+  });
+
+  it("yields a single URL for a single link, so no batch picker opens (ITEM C)", () => {
+    expect(extractUrls("https://www.youtube.com/watch?v=abc&list=RDabc")).toEqual([
+      "https://www.youtube.com/watch?v=abc&list=RDabc",
+    ]);
+    expect(extractUrls("https://youtu.be/aaa111")).toEqual(["https://youtu.be/aaa111"]);
+  });
+
   it("returns empty array for pure search query", () => {
     expect(extractUrls("funny cat videos 2026")).toEqual([]);
     expect(extractUrls("tutorial for beginners")).toEqual([]);

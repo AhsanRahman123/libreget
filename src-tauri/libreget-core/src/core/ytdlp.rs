@@ -1060,7 +1060,7 @@ async fn impersonate_targets() -> Option<Vec<super::impersonation::ImpersonateTa
     }
 
     let bin = ensure_ytdlp().await.ok()?;
-    let _slot = acquire_ytdlp_slot("impersonate targets").await;
+    let _slot = acquire_ytdlp_info_slot("impersonate targets").await;
     let output = tokio::task::spawn_blocking(move || {
         ytdlp_std_command(&bin)
             .arg("--list-impersonate-targets")
@@ -1105,7 +1105,7 @@ async fn probe_pot_provider(base_url: &str) -> super::pot_provider::ProviderHeal
         Err(e) => {
             return super::pot_provider::ProviderHealth::Unhealthy {
                 detail: e.to_string(),
-            }
+            };
         }
     };
 
@@ -1165,7 +1165,7 @@ pub async fn check_ytdlp_update_detailed(ytdlp: &Path) -> anyhow::Result<UpdateC
         YtdlpChannel::Nightly => "nightly",
     };
     let ytdlp = ytdlp.to_path_buf();
-    let _slot = acquire_ytdlp_slot("update check").await;
+    let _slot = acquire_ytdlp_info_slot("update check").await;
     let output = tokio::task::spawn_blocking(move || {
         ytdlp_std_command(&ytdlp)
             .args(["--update-to", channel])
@@ -1353,15 +1353,53 @@ fn ytdlp_slots() -> Arc<tokio::sync::Semaphore> {
         .clone()
 }
 
+/// Pool separado para buscas de informação (round 3, D-core).
+///
+/// Antes havia UM semáforo para tudo: um download segurava o permit só no
+/// bootstrap, mas uma busca de info segura o dela até o processo sair —
+/// com timeout de até 90 s e até 3 tentativas. Três infos lentas ocupavam
+/// os 3 permits e um download novo esperava 24–58 s por uma vaga que não
+/// tinha nada a ver com a transferência em si ("slot acquired after Xs").
+/// Info e download agora têm pools próprios: info nunca espera atrás de
+/// download e download nunca espera atrás de info. O total de bootstraps
+/// simultâneos continua limitado (3 + 2), abaixo da faixa de 6–16 que
+/// derrubava o bootstrap na B1.
+pub const YTDLP_INFO_SLOTS: usize = 2;
+
+static YTDLP_INFO_SLOT_SEMAPHORE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+
+fn ytdlp_info_slots() -> Arc<tokio::sync::Semaphore> {
+    YTDLP_INFO_SLOT_SEMAPHORE
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(YTDLP_INFO_SLOTS)))
+        .clone()
+}
+
 /// Permits livres agora (para testes e diagnóstico).
 pub fn ytdlp_slots_available() -> usize {
     ytdlp_slots().available_permits()
 }
 
+/// Permits de info livres agora (para testes e diagnóstico).
+pub fn ytdlp_info_slots_available() -> usize {
+    ytdlp_info_slots().available_permits()
+}
+
+/// Espera uma vaga de INFO para lançar um yt-dlp curto (info, playlist,
+/// versão, sondas). Nunca compete com os permits de bootstrap de download.
+pub async fn acquire_ytdlp_info_slot(what: &str) -> tokio::sync::OwnedSemaphorePermit {
+    acquire_slot_from(ytdlp_info_slots(), what).await
+}
+
 /// Espera uma vaga para lançar um yt-dlp. A espera vai para o log do download
 /// (`[libreget] waiting for a yt-dlp slot`) para a demora ter explicação.
 pub async fn acquire_ytdlp_slot(what: &str) -> tokio::sync::OwnedSemaphorePermit {
-    let sem = ytdlp_slots();
+    acquire_slot_from(ytdlp_slots(), what).await
+}
+
+async fn acquire_slot_from(
+    sem: Arc<tokio::sync::Semaphore>,
+    what: &str,
+) -> tokio::sync::OwnedSemaphorePermit {
     if let Ok(permit) = sem.clone().try_acquire_owned() {
         return permit;
     }
@@ -2071,7 +2109,7 @@ async fn latest_channel_version(channel: YtdlpChannel) -> Option<(u32, u32, u32)
 
 async fn local_ytdlp_version(path: &Path) -> Option<(u32, u32, u32)> {
     let p = path.to_path_buf();
-    let _slot = acquire_ytdlp_slot("local version").await;
+    let _slot = acquire_ytdlp_info_slot("local version").await;
     let out = tokio::task::spawn_blocking(move || {
         ytdlp_std_command(&p)
             .arg("--version")
@@ -2442,6 +2480,49 @@ fn extract_error_message(stderr: &str) -> String {
     stderr.trim().to_string()
 }
 
+/// Cache curto do JSON de info, por URL + flags (round 3, D-core).
+///
+/// Antes, um único download fazia a viagem completa do yt-dlp várias
+/// vezes: o prefetch da fila, a busca de info ao iniciar e — dentro de
+/// `download_video` — OUTRA busca só para escolher o idioma da legenda
+/// (`select_available_subtitle_lang`). Como todas passam por
+/// `get_video_info`, cachear o JSON aqui por 120 s faz uma única viagem
+/// servir a todas. Só sucessos entram; a chave inclui as flags efetivas
+/// para um chamador com cookies/flags diferentes nunca receber o JSON de
+/// outro.
+const VIDEO_INFO_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+
+static VIDEO_INFO_CACHE: OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, serde_json::Value)>>,
+> = OnceLock::new();
+
+fn video_info_cache_key(url: &str, effective_extra_flags: &[String]) -> String {
+    format!("{}\n{}", url, effective_extra_flags.join(" "))
+}
+
+fn cached_video_info(key: &str) -> Option<serde_json::Value> {
+    let cache = VIDEO_INFO_CACHE.get_or_init(|| std::sync::Mutex::new(Default::default()));
+    let mut guard = cache.lock().ok()?;
+    match guard.get(key) {
+        Some((at, json)) if at.elapsed() < VIDEO_INFO_CACHE_TTL => Some(json.clone()),
+        Some(_) => {
+            guard.remove(key);
+            None
+        }
+        None => None,
+    }
+}
+
+fn store_video_info(key: &str, json: &serde_json::Value) {
+    let cache = VIDEO_INFO_CACHE.get_or_init(|| std::sync::Mutex::new(Default::default()));
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key.to_string(), (std::time::Instant::now(), json.clone()));
+        if guard.len() > 100 {
+            guard.retain(|_, (at, _)| at.elapsed() < VIDEO_INFO_CACHE_TTL);
+        }
+    }
+}
+
 pub async fn get_video_info(
     ytdlp: &Path,
     url: &str,
@@ -2449,6 +2530,11 @@ pub async fn get_video_info(
 ) -> anyhow::Result<serde_json::Value> {
     let _timer_start = std::time::Instant::now();
     let effective_extra_flags = configured_extra_flags(extra_flags);
+    let cache_key = video_info_cache_key(url, &effective_extra_flags);
+    if let Some(json) = cached_video_info(&cache_key) {
+        tracing::debug!("[perf] get_video_info: cache hit (round-3 info cache)");
+        return Ok(json);
+    }
 
     if is_youtube_url(url) {
         yt_rate_limiter().acquire().await;
@@ -2521,7 +2607,7 @@ pub async fn get_video_info(
         args.extend(effective_extra_flags.iter().cloned());
         args.push(url.to_string());
 
-        let _slot = acquire_ytdlp_slot("video info").await;
+        let _slot = acquire_ytdlp_info_slot("video info").await;
         let child = ytdlp_command(ytdlp)
             .args(&args)
             .stdout(Stdio::piped())
@@ -2578,6 +2664,7 @@ pub async fn get_video_info(
                 continue;
             }
             tracing::debug!("[perf] get_video_info took {:?}", _timer_start.elapsed());
+            store_video_info(&cache_key, &json);
             return Ok(json);
         }
 
@@ -2629,6 +2716,44 @@ pub async fn get_video_info(
     Err(translate_ytdlp_error(&last_error))
 }
 
+/// O idioma de legenda configurado é FIXO (não "auto")? (round 3, D-core)
+///
+/// Quando o usuário escolheu um idioma fixo, a viagem extra de info só
+/// para "confirmar disponibilidade" não compra nada: o yt-dlp recebe o
+/// idioma direto em `--sub-lang` (que casa por prefixo, ex. `en` casa
+/// `en-US`) e simplesmente não baixa legenda se ela não existir. Quem
+/// resolve "auto" para o idioma da interface é a camada de settings;
+/// este provider só responde se a escolha crua era fixa. Sem provider
+/// instalado, o comportamento antigo (buscar info) é preservado.
+static CAPTION_LOCALE_FIXED_FN: OnceLock<Box<dyn Fn() -> bool + Send + Sync>> = OnceLock::new();
+
+pub fn set_caption_locale_fixed_fn(f: impl Fn() -> bool + Send + Sync + 'static) {
+    let _ = CAPTION_LOCALE_FIXED_FN.set(Box::new(f));
+}
+
+fn caption_locale_is_fixed() -> bool {
+    CAPTION_LOCALE_FIXED_FN.get().map(|f| f()).unwrap_or(false)
+}
+
+/// Escolha pura do idioma de legenda a partir de um JSON de info já
+/// obtido: devolve o primeiro idioma pedido que casa com um disponível
+/// (manuais primeiro; automáticos só entram se `include_auto`).
+pub(crate) fn pick_subtitle_lang(
+    json: &serde_json::Value,
+    requested: &[String],
+    include_auto: bool,
+) -> Option<String> {
+    let (manual, auto) = subtitle_languages_from_json(json);
+    let available: Vec<String> = if include_auto {
+        manual.iter().chain(auto.iter()).cloned().collect()
+    } else {
+        manual.clone()
+    };
+    requested
+        .iter()
+        .find_map(|lang| matching_subtitle_lang(lang, &available))
+}
+
 async fn select_available_subtitle_lang(
     ytdlp: &Path,
     url: &str,
@@ -2638,15 +2763,8 @@ async fn select_available_subtitle_lang(
     let requested = requested_caption_locales();
     let json = get_video_info(ytdlp, url, extra_flags).await?;
     let (manual, auto) = subtitle_languages_from_json(&json);
-    let available: Vec<String> = if include_auto {
-        manual.iter().chain(auto.iter()).cloned().collect()
-    } else {
-        manual.clone()
-    };
 
-    let selected = requested
-        .iter()
-        .find_map(|lang| matching_subtitle_lang(lang, &available));
+    let selected = pick_subtitle_lang(&json, &requested, include_auto);
     if selected.is_some() {
         return Ok(selected);
     }
@@ -2803,7 +2921,7 @@ pub async fn get_playlist_info(
     args.extend(effective_extra_flags.iter().cloned());
     args.push(url.to_string());
 
-    let _slot = acquire_ytdlp_slot("playlist info").await;
+    let _slot = acquire_ytdlp_info_slot("playlist info").await;
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(120),
         ytdlp_command(ytdlp)
@@ -3005,7 +3123,7 @@ pub async fn get_playlist_info_incremental(
     args.extend(configured_extra_flags(&[]));
     args.push(url.to_string());
 
-    let _slot = acquire_ytdlp_slot("playlist info").await;
+    let _slot = acquire_ytdlp_info_slot("playlist info").await;
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(120),
         ytdlp_command(ytdlp)
@@ -3157,7 +3275,9 @@ pub(crate) fn build_format_selector(
                         _ => "bv*+ba[ext=m4a]/bv*+ba/b".to_string(),
                     }
                 } else {
-                    tracing::warn!("[yt-dlp] ffmpeg not available, using combined-stream fallback (best with audio)");
+                    tracing::warn!(
+                        "[yt-dlp] ffmpeg not available, using combined-stream fallback (best with audio)"
+                    );
                     match quality_height {
                         Some(h) if h > 0 => format!("b[height<={h}]/b"),
                         _ => "b".to_string(),
@@ -3196,6 +3316,20 @@ fn build_download_format_args(
     let mut args = vec!["-f".to_string(), selector];
     // Preferred video codec (#244): YouTube only, and an explicit
     // per-download format pick or audio mode always wins over the setting.
+    //
+    // Round-3 rule (user, binding): quality/resolution is the PRIMARY
+    // constraint; the codec preference applies only WITHIN the chosen
+    // quality. The old code emitted `-S vcodec:vp9` alone, and because
+    // yt-dlp puts user sort fields before its defaults, the codec became
+    // the first sort key — on videos whose VP9 ladder stops at 360p
+    // (older uploads) that acted as a hard wall: the download landed at
+    // 360p while 720p/1080p existed in avc1. So the sort is now
+    // resolution-first (`res` before any codec term), and the codec term
+    // is emitted only where it may act as a within-quality tiebreak:
+    // at 2K/4K (target height >= 1440) or when the target is uncapped
+    // ("best"). At 1080p and below the codec term is dropped and a bare
+    // `res` sort is emitted instead, so yt-dlp's default within-resolution
+    // ordering picks the best stream at that quality, whatever its codec.
     let codec_sort = match preferred_codec.trim() {
         "vp9" => Some("vcodec:vp9"),
         "av1" => Some("vcodec:av1"),
@@ -3203,17 +3337,88 @@ fn build_download_format_args(
         _ => None,
     }
     .filter(|_| mode != "audio" && format_id.is_none() && is_youtube_url(url));
+    let codec_applies = codec_sort.is_some() && codec_preference_applies(quality_height);
     let mut sorts: Vec<String> = Vec::new();
     if let Some(short_edge) = short_edge {
         sorts.push(format!("res:{short_edge}"));
+    } else if codec_sort.is_some() {
+        // A codec preference was configured for this download: pin
+        // resolution as the first sort key whether or not the codec term
+        // itself survives, so the preference can never demote resolution.
+        sorts.push("res".to_string());
     }
-    if let Some(codec_sort) = codec_sort {
-        sorts.push(codec_sort.to_string());
+    if codec_applies {
+        if let Some(codec_sort) = codec_sort {
+            sorts.push(codec_sort.to_string());
+        }
     }
     if !sorts.is_empty() {
         args.extend(["-S".to_string(), sorts.join(",")]);
     }
     args
+}
+
+/// Whether a codec preference may influence selection at `quality_height`.
+///
+/// Only at 2K/4K (height >= 1440) or with no cap ("best"): there the codec
+/// is a within-quality tiebreak. At 1080p and below it must not influence
+/// selection at all — see the rule in `build_download_format_args`.
+pub(crate) fn codec_preference_applies(quality_height: Option<u32>) -> bool {
+    quality_height.map(|h| h >= 1440).unwrap_or(true)
+}
+
+/// One downloadable video format, reduced to what the selection policy
+/// uses. Exists so the policy can be unit-tested against real format
+/// ladders without spawning yt-dlp. `pick_format_by_policy` is the
+/// executable statement of the rule that `build_download_format_args`
+/// encodes into yt-dlp arguments; it is exercised by the proof-sample
+/// tests rather than by the download path itself.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FormatChoice {
+    pub height: u32,
+    pub vcodec: String,
+}
+
+#[allow(dead_code)]
+fn codec_family_matches(vcodec: &str, preferred_codec: &str) -> bool {
+    let v = vcodec.to_ascii_lowercase();
+    match preferred_codec.trim() {
+        "vp9" => v.starts_with("vp9") || v.starts_with("vp09"),
+        "av1" => v.starts_with("av01") || v.starts_with("av1"),
+        "h264" => v.starts_with("avc1") || v.starts_with("avc"),
+        _ => false,
+    }
+}
+
+/// The selection policy behind `build_download_format_args`, as a pure
+/// function over a format ladder: highest height at or under the target
+/// wins; the codec preference only breaks ties within that height, and
+/// only where `codec_preference_applies` allows it. Within a height with
+/// no applicable codec preference, the first-listed format wins (the
+/// caller's ladder is in yt-dlp's default order, i.e. best first).
+#[allow(dead_code)]
+pub(crate) fn pick_format_by_policy(
+    formats: &[FormatChoice],
+    quality_height: Option<u32>,
+    preferred_codec: &str,
+) -> Option<FormatChoice> {
+    let best_height = formats
+        .iter()
+        .filter(|f| f.height > 0)
+        .filter(|f| quality_height.map(|h| f.height <= h).unwrap_or(true))
+        .map(|f| f.height)
+        .max()?;
+    let winners: Vec<&FormatChoice> = formats.iter().filter(|f| f.height == best_height).collect();
+    if codec_preference_applies(quality_height) {
+        if let Some(hit) = winners
+            .iter()
+            .find(|f| codec_family_matches(&f.vcodec, preferred_codec))
+        {
+            return Some((*hit).clone());
+        }
+    }
+    winners.first().map(|f| (*f).clone())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3621,7 +3826,21 @@ pub async fn download_video(
     let include_auto_subs = include_auto_subs_setting();
     let mut selected_subtitle_lang: Option<String> = None;
     let mut should_download_subs = download_subtitles && rate_limit_429_count() < 2;
-    if should_download_subs {
+    if should_download_subs && caption_locale_is_fixed() {
+        // Round 3 (D-core): idioma fixo dispensa a viagem de info — o
+        // idioma vai direto para o `--sub-lang` mais abaixo.
+        let lang = caption_locale_setting();
+        if let Some(dl_id) = log_hook::current_download_id() {
+            log_hook::emit_log(
+                dl_id,
+                &format!(
+                    "[subtitles] using configured subtitle language: {} (fixed; availability check skipped)",
+                    lang
+                ),
+            );
+        }
+        selected_subtitle_lang = Some(lang);
+    } else if should_download_subs {
         match select_available_subtitle_lang(ytdlp, url, &effective_extra_flags, include_auto_subs)
             .await
         {
@@ -3989,7 +4208,9 @@ pub async fn download_video(
                 }
 
                 if is_subtitle_only_429 {
-                    tracing::warn!("[yt-dlp] subtitle-only 429, retrying without subtitles (keeping current player_client)");
+                    tracing::warn!(
+                        "[yt-dlp] subtitle-only 429, retrying without subtitles (keeping current player_client)"
+                    );
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 } else {
                     rate_limit_429_increment();
@@ -4172,7 +4393,9 @@ pub async fn download_video(
                 && use_cfb
             {
                 use_cfb = false;
-                tracing::warn!("[yt-dlp] cookies-from-browser failed. Use the browser extension or set a cookie file in Settings.");
+                tracing::warn!(
+                    "[yt-dlp] cookies-from-browser failed. Use the browser extension or set a cookie file in Settings."
+                );
                 COOKIE_ERROR_FLAG.store(true, std::sync::atomic::Ordering::Relaxed);
             }
 
@@ -4180,7 +4403,9 @@ pub async fn download_video(
                 && !use_cfb
                 && effective_cookie_file.is_none()
             {
-                tracing::warn!("[yt-dlp] login required. Install the browser extension and visit the site while logged in.");
+                tracing::warn!(
+                    "[yt-dlp] login required. Install the browser extension and visit the site while logged in."
+                );
             }
 
             if stderr_lower.contains("requested format") && stderr_lower.contains("not available")
@@ -4201,7 +4426,10 @@ pub async fn download_video(
                     base_args.remove(pos + 1);
                     base_args.remove(pos);
                 }
-                tracing::warn!("[yt-dlp] format/postprocessing error on attempt {}, removed -f and player_client to use yt-dlp defaults", attempt + 1);
+                tracing::warn!(
+                    "[yt-dlp] format/postprocessing error on attempt {}, removed -f and player_client to use yt-dlp defaults",
+                    attempt + 1
+                );
                 format_already_simplified = true;
             }
 
@@ -5377,6 +5605,30 @@ mod tests {
         assert_eq!(ytdlp_slots_available(), YTDLP_SLOTS);
     }
 
+    #[tokio::test]
+    async fn info_slots_are_a_separate_pool_from_download_slots() {
+        // Round 3 (D-core): info fetches must not queue behind downloads.
+        // The info pool caps at YTDLP_INFO_SLOTS on its own, and holding
+        // info permits does not consume download permits.
+        use super::{acquire_ytdlp_info_slot, ytdlp_info_slots_available, YTDLP_INFO_SLOTS};
+        let held: Vec<_> = {
+            let mut v = Vec::new();
+            for _ in 0..YTDLP_INFO_SLOTS {
+                v.push(acquire_ytdlp_info_slot("info-test").await);
+            }
+            v
+        };
+        assert_eq!(ytdlp_info_slots_available(), 0);
+        let extra = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            acquire_ytdlp_info_slot("info-test-extra"),
+        )
+        .await;
+        assert!(extra.is_err(), "info além do pool espera pela vaga de info");
+        drop(held);
+        assert_eq!(ytdlp_info_slots_available(), YTDLP_INFO_SLOTS);
+    }
+
     use super::{
         build_download_format_args, build_format_selector, parse_fragment_progress,
         parse_planned_formats, parse_stream_info, postprocess_phase, prepare_override_args,
@@ -5414,12 +5666,32 @@ mod tests {
     #[test]
     fn preferred_video_codec_sorts_youtube_formats_only() {
         let yt = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
-        // Codec sort present for a YouTube URL with "h264".
+        // Round-3 rule: at 1080p the codec term must NOT appear (it acted
+        // as a hard wall demoting resolution); only the resolution-first
+        // sort is emitted. This assertion replaces the round-2 expectation
+        // of `-S vcodec:h264` at 1080p, which encoded the buggy behaviour.
         let args = build_download_format_args(yt, None, Some(1080), "auto", true, "h264");
         assert!(
+            args.windows(2).any(|w| w[0] == "-S" && w[1] == "res"),
+            "expected -S res in {args:?}"
+        );
+        assert!(
+            !args.iter().any(|a| a.contains("vcodec")),
+            "codec term must not appear at 1080p in {args:?}"
+        );
+        // At 2160p the codec preference survives, but only AFTER `res`.
+        let args = build_download_format_args(yt, None, Some(2160), "auto", true, "vp9");
+        assert!(
             args.windows(2)
-                .any(|w| w[0] == "-S" && w[1] == "vcodec:h264"),
-            "expected -S vcodec:h264 in {args:?}"
+                .any(|w| w[0] == "-S" && w[1] == "res,vcodec:vp9"),
+            "expected -S res,vcodec:vp9 in {args:?}"
+        );
+        // Uncapped ("best") also keeps the codec as a within-quality tiebreak.
+        let args = build_download_format_args(yt, None, None, "auto", true, "vp9");
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "-S" && w[1] == "res,vcodec:vp9"),
+            "expected -S res,vcodec:vp9 in {args:?}"
         );
         // "none" -> no -S at all.
         let args = build_download_format_args(yt, None, Some(1080), "auto", true, "none");
@@ -5440,6 +5712,123 @@ mod tests {
             "vp9",
         );
         assert!(!args.iter().any(|a| a == "-S"), "unexpected -S in {args:?}");
+    }
+
+    fn ladder(spec: &[(u32, &str)]) -> Vec<super::FormatChoice> {
+        spec.iter()
+            .map(|(h, vc)| super::FormatChoice {
+                height: *h,
+                vcodec: vc.to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn policy_never_lands_on_360p_while_better_exists_in_any_codec() {
+        // "Bad Liar" (LmDT2eRe2gA): the VP9 ladder stops at 360p; 720p and
+        // 1080p exist only in avc1. The old `-S vcodec:vp9` picked 360p.
+        let formats = ladder(&[
+            (360, "avc1.64001F"),
+            (360, "vp9"),
+            (720, "avc1.64001F"),
+            (1080, "avc1.640028"),
+        ]);
+        let picked = super::pick_format_by_policy(&formats, Some(1080), "vp9")
+            .expect("a format must be picked");
+        assert_eq!(picked.height, 1080);
+        assert!(picked.vcodec.starts_with("avc1"), "{picked:?}");
+        // Uncapped "best" must also land on 1080 avc1, not 360 vp9: the
+        // best height wins first, and no VP9 exists at that height.
+        let picked =
+            super::pick_format_by_policy(&formats, None, "vp9").expect("a format must be picked");
+        assert_eq!(picked.height, 1080);
+        assert!(picked.vcodec.starts_with("avc1"), "{picked:?}");
+    }
+
+    #[test]
+    fn policy_blue_bird_picks_720_avc1_over_360_vp9() {
+        // "Blue Bird" (gvP8MxtzyAc): 360 avc1, 360 vp9, 720 avc1.
+        let formats = ladder(&[(360, "avc1.64001F"), (360, "vp9"), (720, "avc1.64001F")]);
+        for target in [Some(720), None] {
+            let picked = super::pick_format_by_policy(&formats, target, "vp9")
+                .expect("a format must be picked");
+            assert_eq!(picked.height, 720, "target {target:?}");
+            assert!(picked.vcodec.starts_with("avc1"), "{picked:?}");
+        }
+    }
+
+    #[test]
+    fn policy_full_vp9_ladder_stays_on_2160_vp9_for_best() {
+        // "Aaja Sohniya": full VP9 ladder up to 2160p. At 2K/4K the codec
+        // preference is a within-quality tiebreak, so best stays VP9.
+        let formats = ladder(&[
+            (360, "avc1.64001F"),
+            (360, "vp9"),
+            (720, "vp09.00.40.08"),
+            (1080, "vp09.00.40.08"),
+            (1440, "vp09.00.50.08"),
+            (2160, "vp09.00.50.08"),
+        ]);
+        let picked =
+            super::pick_format_by_policy(&formats, None, "vp9").expect("a format must be picked");
+        assert_eq!(picked.height, 2160);
+        assert!(picked.vcodec.starts_with("vp09"), "{picked:?}");
+        let picked = super::pick_format_by_policy(&formats, Some(2160), "vp9")
+            .expect("a format must be picked");
+        assert_eq!(picked.height, 2160);
+        assert!(picked.vcodec.starts_with("vp09"), "{picked:?}");
+    }
+
+    #[test]
+    fn policy_codec_tiebreak_only_within_quality_at_1440_plus() {
+        // Same height offered in two codecs at 1440p: preference decides.
+        let formats = ladder(&[(1440, "avc1.640028"), (1440, "vp09.00.50.08")]);
+        let picked = super::pick_format_by_policy(&formats, Some(1440), "vp9")
+            .expect("a format must be picked");
+        assert!(picked.vcodec.starts_with("vp09"), "{picked:?}");
+        // At 1080p the same ladder shape must ignore the codec preference
+        // and take the first-listed (yt-dlp default best) at that height.
+        let formats = ladder(&[(1080, "avc1.640028"), (1080, "vp09.00.40.08")]);
+        let picked = super::pick_format_by_policy(&formats, Some(1080), "vp9")
+            .expect("a format must be picked");
+        assert!(picked.vcodec.starts_with("avc1"), "{picked:?}");
+    }
+
+    #[test]
+    fn pick_subtitle_lang_uses_one_info_json_for_manual_and_auto() {
+        // Round 3 (D-core): a escolha da legenda sai do MESMO JSON de
+        // info do prefetch — manual casa por prefixo; automatico so
+        // entra com include_auto.
+        let json = serde_json::json!({
+            "subtitles": { "en-US": [{ "ext": "vtt" }], "pt-BR": [{ "ext": "vtt" }] },
+            "automatic_captions": { "bn": [{ "ext": "vtt" }] }
+        });
+        let requested = vec!["en".to_string()];
+        assert_eq!(
+            super::pick_subtitle_lang(&json, &requested, false),
+            Some("en-US".to_string())
+        );
+        let requested = vec!["bn".to_string()];
+        assert_eq!(super::pick_subtitle_lang(&json, &requested, false), None);
+        assert_eq!(
+            super::pick_subtitle_lang(&json, &requested, true),
+            Some("bn".to_string())
+        );
+    }
+
+    #[test]
+    fn video_info_cache_round_trips_by_url_and_flags() {
+        // Round 3 (D-core): uma viagem de info serve prefetch e legenda.
+        let url = "https://example.test/cache-round-trip";
+        let key = super::video_info_cache_key(url, &[]);
+        assert!(super::cached_video_info(&key).is_none());
+        let json = serde_json::json!({ "id": "cache-round-trip" });
+        super::store_video_info(&key, &json);
+        assert_eq!(super::cached_video_info(&key), Some(json));
+        // Flags diferentes = chave diferente (nunca reutiliza o JSON de
+        // outro chamador).
+        let other = super::video_info_cache_key(url, &["--cookies".to_string(), "x".to_string()]);
+        assert!(super::cached_video_info(&other).is_none());
     }
 
     #[test]
@@ -6021,7 +6410,9 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  yt-dlp.exe\n\
 
     #[test]
     fn translate_error_requested_format() {
-        let err = translate_ytdlp_error("ERROR: Requested format is not available. Use --list-formats for a list of available formats");
+        let err = translate_ytdlp_error(
+            "ERROR: Requested format is not available. Use --list-formats for a list of available formats",
+        );
         assert!(err.to_string().contains("Requested format"), "Got: {}", err);
         assert!(
             !err.to_string().contains("Video unavailable"),

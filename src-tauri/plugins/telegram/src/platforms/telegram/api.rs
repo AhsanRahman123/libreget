@@ -243,6 +243,94 @@ pub struct TelegramMediaItem {
     pub grouped_id: Option<i64>,
 }
 
+/// Extensions treated as photos when a document's MIME type is missing or
+/// generic (`application/octet-stream`, empty, ...).
+const IMAGE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "bmp", "tiff", "tif", "heic", "heif", "avif",
+];
+/// Extensions treated as videos under the same fallback rule.
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "webm", "mov", "avi", "mpeg", "mpg", "3gp", "flv", "wmv", "m4v", "ts",
+];
+/// Extensions treated as audio under the same fallback rule.
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "ogg", "opus", "flac", "wav", "aac", "m4a", "wma"];
+
+/// Classify a Telegram DOCUMENT into the media kind used by the tab
+/// filters (`"photo" | "video" | "audio" | "gif" | "round_video" |
+/// "round_voice" | "document"`).
+///
+/// Item M: channels like the user's TeleDrive hold mp4s/jpgs uploaded as
+/// documents. Telegram's server-side photo/video search filters only match
+/// messages sent *as* photo/video media, so a document must be classified
+/// by what it IS: its MIME type first (`image/*` -> photo, `video/*` ->
+/// video), and — when the MIME type is absent or generic
+/// (`application/octet-stream`) — by its filename extension. Anything else
+/// stays `"document"`. Classification never changes how the item downloads.
+pub fn classify_document_media(
+    mime_type: &str,
+    file_name: &str,
+    is_animated: bool,
+    is_round: bool,
+    is_voice: bool,
+) -> &'static str {
+    if is_round {
+        return "round_video";
+    }
+    if is_voice {
+        return "round_voice";
+    }
+    let mime = mime_type.trim().to_ascii_lowercase();
+    if is_animated || mime == "image/gif" {
+        return "gif";
+    }
+    if mime.starts_with("video/") {
+        return "video";
+    }
+    if mime.starts_with("audio/") {
+        return "audio";
+    }
+    if mime.starts_with("image/") {
+        return "photo";
+    }
+    // MIME missing/generic: fall back to the filename extension.
+    let ext = file_name
+        .rsplit_once('.')
+        .map(|(_, e)| e.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "gif" {
+        "gif"
+    } else if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        "photo"
+    } else if VIDEO_EXTENSIONS.contains(&ext.as_str()) {
+        "video"
+    } else if AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+        "audio"
+    } else {
+        "document"
+    }
+}
+
+/// Whether an item classified as `item_kind` belongs in the tab/filter
+/// `requested` (`"photo"`, `"video"` or `"photo_video"`).
+pub fn media_kind_matches_filter(requested: &str, item_kind: &str) -> bool {
+    match requested {
+        "photo" => item_kind == "photo",
+        "video" => item_kind == "video",
+        "photo_video" => item_kind == "photo" || item_kind == "video",
+        _ => true,
+    }
+}
+
+/// True for the filters whose server-side Telegram search filter misses
+/// document-sent media, so results must be merged from the document search
+/// and re-filtered by classification (item M).
+pub fn filter_needs_document_merge(media_type: Option<&str>) -> bool {
+    matches!(
+        media_type,
+        Some("photo") | Some("video") | Some("photo_video")
+    )
+}
+
 fn media_filter(media_type: Option<&str>) -> tl::enums::MessagesFilter {
     match media_type {
         Some("photo") => tl::enums::MessagesFilter::InputMessagesFilterPhotos,
@@ -314,21 +402,13 @@ fn extract_raw_media_info_with_webpage(
                 .attributes
                 .iter()
                 .any(|attr| matches!(attr, tl::enums::DocumentAttribute::Animated));
-            let mt = if doc_media.round {
-                "round_video"
-            } else if doc_media.voice {
-                "round_voice"
-            } else if is_animated || doc.mime_type == "image/gif" {
-                "gif"
-            } else if doc.mime_type.starts_with("video/") {
-                "video"
-            } else if doc.mime_type.starts_with("audio/") {
-                "audio"
-            } else if doc.mime_type.starts_with("image/") {
-                "photo"
-            } else {
-                "document"
-            };
+            let mt = classify_document_media(
+                &doc.mime_type,
+                &name,
+                is_animated,
+                doc_media.round,
+                doc_media.voice,
+            );
             Some((name, size, mt.to_string(), None))
         }
         tl::enums::MessageMedia::WebPage(wp_media) => match &wp_media.webpage {
@@ -522,6 +602,54 @@ async fn fetch_media_page(
     Ok(items)
 }
 
+/// Fetch one tab filter ("photo" / "video" / "photo_video") the item-M way:
+/// Telegram's server-side photo/video search filters only match messages
+/// sent *as* photo/video media and miss mp4s/jpgs uploaded as documents, so
+/// merge the photo, video AND document searches and keep only the items
+/// whose document classification matches the requested tab.
+async fn fetch_media_classified(
+    client: &Client,
+    input_peer: &tl::enums::InputPeer,
+    media_type: &str,
+    query: &str,
+    offset: i32,
+    limit: i32,
+    fix_extensions: bool,
+) -> anyhow::Result<Vec<TelegramMediaItem>> {
+    let (photos, videos, docs) = tokio::join!(
+        fetch_media_page(
+            client,
+            input_peer,
+            Some("photo"),
+            query,
+            offset,
+            limit,
+            fix_extensions
+        ),
+        fetch_media_page(
+            client,
+            input_peer,
+            Some("video"),
+            query,
+            offset,
+            limit,
+            fix_extensions
+        ),
+        fetch_media_page(
+            client,
+            input_peer,
+            Some("document"),
+            query,
+            offset,
+            limit,
+            fix_extensions
+        ),
+    );
+    let mut items = merge_dedup_media([photos, videos, docs, Ok(Vec::new())], limit as usize);
+    items.retain(|item| media_kind_matches_filter(media_type, &item.media_type));
+    Ok(items)
+}
+
 fn merge_dedup_media(
     results: [anyhow::Result<Vec<TelegramMediaItem>>; 4],
     limit: usize,
@@ -608,6 +736,19 @@ pub async fn list_media(
             );
             let items = merge_dedup_media([photos, videos, docs, audio], limit as usize);
             return Ok(items);
+        }
+
+        if filter_needs_document_merge(media_type) {
+            return fetch_media_classified(
+                &client,
+                &input_peer,
+                media_type.unwrap_or_default(),
+                "",
+                offset,
+                limit as i32,
+                fix_extensions,
+            )
+            .await;
         }
 
         fetch_media_page(
@@ -700,6 +841,19 @@ pub async fn search_media(
             return Ok(items);
         }
 
+        if filter_needs_document_merge(media_type) {
+            return fetch_media_classified(
+                &client,
+                &input_peer,
+                media_type.unwrap_or_default(),
+                query,
+                0,
+                limit as i32,
+                fix_extensions,
+            )
+            .await;
+        }
+
         fetch_media_page(
             &client,
             &input_peer,
@@ -726,6 +880,7 @@ pub async fn search_media(
     Ok(items)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn download_media(
     handle: &TelegramSessionHandle,
     chat_id: i64,
@@ -734,6 +889,7 @@ pub async fn download_media(
     output_path: &Path,
     progress_tx: mpsc::Sender<libreget_core::models::progress::ProgressUpdate>,
     cancel_token: &CancellationToken,
+    pause_gate: Option<std::sync::Arc<crate::state::PauseGate>>,
 ) -> anyhow::Result<u64> {
     let _t = std::time::Instant::now();
     let guard = handle.lock().await;
@@ -801,12 +957,32 @@ pub async fn download_media(
             &tmp_path,
             progress_tx.clone(),
             cancel_token,
+            pause_gate.as_ref(),
         )
         .await;
 
         match result {
             Ok(downloaded) => {
-                tokio::fs::rename(&tmp_path, output_path).await?;
+                // If the output folder was deleted while downloading, the
+                // rename must surface as a transfer error with a readable
+                // reason — never a panic or a silent "success".
+                if let Some(parent) = output_path.parent() {
+                    if !parent.as_os_str().is_empty() && !parent.exists() {
+                        return Err(anyhow::anyhow!(
+                            "Output folder no longer exists: {}",
+                            parent.display()
+                        ));
+                    }
+                }
+                tokio::fs::rename(&tmp_path, output_path)
+                    .await
+                    .map_err(|e| {
+                        anyhow::anyhow!(
+                            "Failed to move finished download into {}: {}",
+                            output_path.display(),
+                            e
+                        )
+                    })?;
                 let ts = msg_date as i64;
                 if ts > 0 {
                     let file_time = filetime::FileTime::from_unix_time(ts, 0);
@@ -818,7 +994,12 @@ pub async fn download_media(
                 return Ok(downloaded);
             }
             Err(e) => {
-                let _ = tokio::fs::remove_file(&tmp_path).await;
+                // Keep the `.tmp` partial on failure so a resume can
+                // continue from it via upload.getFile offsets; only a
+                // cancellation discards it.
+                if e.to_string().to_lowercase().contains("cancelled") {
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                }
                 let err_lower = e.to_string().to_lowercase();
                 if err_lower.contains("file_reference") && ref_attempt < MAX_REF_RETRIES {
                     tracing::warn!(
@@ -837,6 +1018,11 @@ pub async fn download_media(
 }
 
 fn is_retryable_error(err_str: &str) -> bool {
+    // A dead session is never fixed by retrying the download: the frontend
+    // must prompt a re-login (item L).
+    if super::auth::is_session_needs_relogin(err_str) {
+        return false;
+    }
     let lower = err_str.to_lowercase();
     if lower.contains("rpc error 400")
         || lower.contains("rpc error 401")
@@ -860,6 +1046,7 @@ fn is_retryable_error(err_str: &str) -> bool {
     retryable.iter().any(|p| lower.contains(p))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn download_media_with_retry(
     handle: &TelegramSessionHandle,
     chat_id: i64,
@@ -868,6 +1055,7 @@ pub async fn download_media_with_retry(
     output_path: &Path,
     progress_tx: mpsc::Sender<libreget_core::models::progress::ProgressUpdate>,
     cancel_token: &CancellationToken,
+    pause_gate: Option<std::sync::Arc<crate::state::PauseGate>>,
 ) -> anyhow::Result<u64> {
     let _t = std::time::Instant::now();
     const MAX_RETRIES: u32 = 5;
@@ -875,8 +1063,9 @@ pub async fn download_media_with_retry(
 
     for attempt in 0..MAX_RETRIES {
         let tx = progress_tx.clone();
+        let gate = pause_gate.clone();
         let result = tokio::select! {
-            r = download_media(handle, chat_id, chat_type, message_id, output_path, tx, cancel_token) => r,
+            r = download_media(handle, chat_id, chat_type, message_id, output_path, tx, cancel_token, gate) => r,
             _ = cancel_token.cancelled() => return Err(anyhow::anyhow!("Download cancelled")),
         };
 
@@ -2929,4 +3118,84 @@ async fn handle_stream_connection(
 
     let _ = socket.flush().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod classification_tests {
+    use super::{classify_document_media, filter_needs_document_merge, media_kind_matches_filter};
+
+    #[test]
+    fn document_media_classified_by_mime() {
+        // The TeleDrive case: mp4/jpg uploaded as Telegram documents.
+        assert_eq!(
+            classify_document_media("video/mp4", "movie.bin", false, false, false),
+            "video"
+        );
+        assert_eq!(
+            classify_document_media("image/jpeg", "photo.bin", false, false, false),
+            "photo"
+        );
+        assert_eq!(
+            classify_document_media("audio/mpeg", "song.bin", false, false, false),
+            "audio"
+        );
+        assert_eq!(
+            classify_document_media("application/pdf", "paper.pdf", false, false, false),
+            "document"
+        );
+    }
+
+    #[test]
+    fn document_media_classified_by_extension_when_mime_generic() {
+        assert_eq!(
+            classify_document_media("application/octet-stream", "clip.MKV", false, false, false),
+            "video"
+        );
+        assert_eq!(
+            classify_document_media("", "IMG_0001.JPG", false, false, false),
+            "photo"
+        );
+        assert_eq!(
+            classify_document_media(
+                "application/octet-stream",
+                "archive.zip",
+                false,
+                false,
+                false
+            ),
+            "document"
+        );
+        assert_eq!(
+            classify_document_media("", "no_extension", false, false, false),
+            "document"
+        );
+    }
+
+    #[test]
+    fn document_media_special_kinds_win() {
+        assert_eq!(
+            classify_document_media("image/gif", "anim.gif", false, false, false),
+            "gif"
+        );
+        assert_eq!(
+            classify_document_media("video/mp4", "round.mp4", false, true, false),
+            "round_video"
+        );
+        assert_eq!(
+            classify_document_media("audio/ogg", "voice.ogg", false, false, true),
+            "round_voice"
+        );
+    }
+
+    #[test]
+    fn tab_filter_matching() {
+        assert!(media_kind_matches_filter("photo", "photo"));
+        assert!(!media_kind_matches_filter("photo", "video"));
+        assert!(media_kind_matches_filter("photo_video", "video"));
+        assert!(!media_kind_matches_filter("video", "document"));
+        assert!(filter_needs_document_merge(Some("photo")));
+        assert!(filter_needs_document_merge(Some("video")));
+        assert!(!filter_needs_document_merge(Some("document")));
+        assert!(!filter_needs_document_merge(None));
+    }
 }

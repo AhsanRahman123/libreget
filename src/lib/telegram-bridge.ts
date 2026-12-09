@@ -1014,6 +1014,35 @@ export function telegramCancelBatch(batchId: number): Promise<null> {
   return pluginInvoke<null>("telegram", "telegram_cancel_batch", { batchId });
 }
 
+/**
+ * Pause/resume tracked transfers (ROUND 3, item 2) — plugin commands keyed
+ * by the transfers-store key ("<id>" for a single download,
+ * "<batchId>:<messageId>" for a batch file; the Rust `transfer_key()`
+ * helper produces exactly this format). The commands resolve to
+ * { paused } / { resumed } booleans: `false` means the engine has no live
+ * transfer under that key, and callers must revert their optimistic local
+ * state.
+ */
+export async function telegramPauseTransfer(key: string): Promise<boolean> {
+  const r = await pluginInvoke<{ paused: boolean }>("telegram", "telegram_pause_transfer", { key });
+  return r.paused;
+}
+
+export async function telegramResumeTransfer(key: string): Promise<boolean> {
+  const r = await pluginInvoke<{ resumed: boolean }>("telegram", "telegram_resume_transfer", { key });
+  return r.resumed;
+}
+
+export async function telegramPauseAllTransfers(): Promise<number> {
+  const r = await pluginInvoke<{ paused: number }>("telegram", "telegram_pause_all_transfers");
+  return r.paused;
+}
+
+export async function telegramResumeAllTransfers(): Promise<number> {
+  const r = await pluginInvoke<{ resumed: number }>("telegram", "telegram_resume_all_transfers");
+  return r.resumed;
+}
+
 export function telegramGetThumbnail(args: {
   chatId: number;
   chatType: TelegramChatType;

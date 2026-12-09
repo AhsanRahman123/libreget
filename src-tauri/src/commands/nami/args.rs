@@ -2,6 +2,28 @@
 #![allow(warnings)]
 
 use std::path::Path;
+use std::process::Command;
+
+/// Environment every Python engine child (gallery-dl / yt-dlp) must be
+/// spawned with. On Windows, Python's default stdio encoding is the
+/// legacy locale code page; when a title carries emoji or other
+/// characters outside it, gallery-dl dies mid-run with
+/// `OSError: [Errno 22] Invalid argument` /
+/// "Exception ignored while flushing sys.stdout" (the 2026-12-09 TikTok
+/// pull: enumeration completed, then the videos stage died before
+/// downloading a single new video). Forcing UTF-8 stdio removes that
+/// whole failure class.
+pub fn engine_env() -> Vec<(&'static str, &'static str)> {
+    vec![("PYTHONUTF8", "1"), ("PYTHONIOENCODING", "utf-8")]
+}
+
+/// Apply [`engine_env`] to a child-process command about to run a
+/// Python engine (gallery-dl / yt-dlp).
+pub fn apply_engine_env(cmd: &mut Command) {
+    for (key, value) in engine_env() {
+        cmd.env(key, value);
+    }
+}
 
 pub const GDL_ARCHIVE: &str = "archive_gallery-dl.sqlite3";
 pub const YTDLP_ARCHIVE: &str = "archive_yt-dlp.txt";
@@ -516,6 +538,30 @@ mod tests {
         let browser_cookie_pos = args.iter().position(|r| r == "--cookies-from-browser");
         assert!(browser_cookie_pos.is_some());
         assert_eq!(args[browser_cookie_pos.unwrap() + 1], "chrome");
+    }
+
+    #[test]
+    fn test_engine_env_includes_utf8_stdio() {
+        // The env construction used for every gallery-dl / yt-dlp spawn
+        // must force UTF-8 stdio, or Windows kills the engine with
+        // Errno 22 when a title carries emoji/special characters.
+        let env = engine_env();
+        assert!(env.contains(&("PYTHONUTF8", "1")));
+        assert!(env.contains(&("PYTHONIOENCODING", "utf-8")));
+
+        let mut cmd = Command::new("gallery-dl");
+        apply_engine_env(&mut cmd);
+        let applied: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().to_string(),
+                    v.map(|v| v.to_string_lossy().to_string()),
+                )
+            })
+            .collect();
+        assert!(applied.contains(&("PYTHONUTF8".to_string(), Some("1".to_string()))));
+        assert!(applied.contains(&("PYTHONIOENCODING".to_string(), Some("utf-8".to_string()))));
     }
 
     #[test]

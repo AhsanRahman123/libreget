@@ -8,13 +8,15 @@
 // corner maths) lives in that module and is unit-tested there; this file
 // only renders, tracks the page's main <video>, and forwards clicks.
 //
-// A click sends exactly what the context menu sends for a tab: a
-// `sendToLibreGet` runtime message carrying the page URL, which background.js
-// routes through the one shared send path (handleSendToApp — bridge first,
-// libreget:// scheme fallback, "Open app when downloading" re-read from
-// storage on every send, #245). There is deliberately no second send
-// implementation here, and no openApp field: the background re-reads the
-// toggle itself.
+// A click sends what the context menu sends for a tab: a `sendToLibreGet`
+// runtime message carrying the page URL — plus, for the menu's download
+// actions, a `download` choice object (mode/quality/audio format) that
+// background.js normalises and forwards into the bridge payload.
+// background.js routes everything through the one shared send path
+// (handleSendToApp — bridge first, libreget:// scheme fallback, "Open app
+// when downloading" re-read from storage on every send, #245). There is
+// deliberately no second send implementation here, and no openApp field:
+// the background re-reads the toggle itself.
 (function libregetFloatingButton() {
   "use strict";
 
@@ -25,7 +27,31 @@
   const ENABLED_KEY = "libreget_floating_button_enabled";
   const POSITION_KEY = "libreget_floating_button_position";
   const DISABLED_SITES_KEY = "libreget_floating_button_disabled_sites";
+  const HIDDEN_VIDEOS_KEY = "libreget_floating_button_hidden_videos";
   const POSITIONS = ["top-right", "top-left", "bottom-right", "bottom-left"];
+  // Download choices, mirroring FLOATING_BUTTON_VIDEO_QUALITIES /
+  // _AUDIO_FORMATS / _AUDIO_QUALITIES in src/floating-button.js (the
+  // normalisation and payload shape are decided and tested there).
+  const VIDEO_QUALITIES = [
+    { id: "best", label: "Best (highest)" },
+    { id: "2160p", label: "2160p · 4K" },
+    { id: "1440p", label: "1440p · QHD" },
+    { id: "1080p", label: "1080p · Full HD" },
+    { id: "720p", label: "720p · HD" },
+    { id: "480p", label: "480p" },
+    { id: "360p", label: "360p" },
+  ];
+  const AUDIO_FORMATS = [
+    { id: "opus", label: "Opus" },
+    { id: "aac", label: "AAC" },
+    { id: "mp3", label: "MP3" },
+  ];
+  const AUDIO_QUALITIES = [
+    { id: "best", label: "Best" },
+    { id: "192k", label: "192 kbps" },
+    { id: "128k", label: "128 kbps" },
+    { id: "96k", label: "96 kbps" },
+  ];
   const HOST_ID = "libreget-floating-button-host";
   const MIN_VIDEO_WIDTH = 160;
   const MIN_VIDEO_HEIGHT = 90;
@@ -77,6 +103,9 @@
     position: "top-right",
     disabledSites: [],
     hiddenKeys: new Set(),
+    // The menu's current download choice for this page session. Defaults
+    // are the spec defaults: highest video resolution, Opus audio.
+    selection: { quality: "best", audioFormat: "opus", audioQuality: "best" },
     video: null,
     menuOpen: false,
     sending: false,
@@ -96,13 +125,49 @@
 
   async function loadSettings() {
     try {
-      const raw = await chrome.storage.local.get([ENABLED_KEY, POSITION_KEY, DISABLED_SITES_KEY]);
+      const raw = await chrome.storage.local.get([
+        ENABLED_KEY,
+        POSITION_KEY,
+        DISABLED_SITES_KEY,
+        HIDDEN_VIDEOS_KEY,
+      ]);
       state.enabled = raw?.[ENABLED_KEY] !== false;
       state.position = POSITIONS.includes(raw?.[POSITION_KEY]) ? raw[POSITION_KEY] : "top-right";
       const list = Array.isArray(raw?.[DISABLED_SITES_KEY]) ? raw[DISABLED_SITES_KEY] : [];
       state.disabledSites = list.map(normalizeDomain).filter(Boolean);
+      // Persisted "Hide on this video" entries: the button consults this
+      // set on every refresh, so a hide survives reloads and restarts.
+      const hidden = Array.isArray(raw?.[HIDDEN_VIDEOS_KEY]) ? raw[HIDDEN_VIDEOS_KEY] : [];
+      state.hiddenKeys = new Set(
+        hidden
+          .map((entry) => (entry && typeof entry.key === "string" ? entry.key : ""))
+          .filter(Boolean)
+      );
     } catch {
       // Storage unavailable: fall back to defaults rather than vanish.
+    }
+  }
+
+  // Persist a hide for `video`: re-read the stored list first so two tabs
+  // hiding different videos do not clobber each other, then merge this
+  // video's entry in (same entry shape as normalizeHiddenVideos in
+  // src/floating-button.js).
+  async function persistHiddenVideo(video) {
+    const key = videoKeyFor(video);
+    state.hiddenKeys.add(key);
+    try {
+      const raw = await chrome.storage.local.get([HIDDEN_VIDEOS_KEY]);
+      const list = Array.isArray(raw?.[HIDDEN_VIDEOS_KEY]) ? raw[HIDDEN_VIDEOS_KEY] : [];
+      const entry = {
+        key,
+        pageUrl: location.href,
+        title: document.title || "",
+        hiddenAt: Date.now(),
+      };
+      const next = [entry, ...list.filter((e) => e?.key !== key)].slice(0, 500);
+      await chrome.storage.local.set({ [HIDDEN_VIDEOS_KEY]: next });
+    } catch {
+      // The in-memory set still hides the button for this session.
     }
   }
 
@@ -152,6 +217,16 @@
         .menu button { display:block; width:100%; text-align:left; background:transparent;
                        border-radius:5px; padding:8px 10px; font-weight:400; white-space:nowrap; }
         .menu button:hover { background:rgba(255,255,255,.12); }
+        .menu { max-height:70vh; overflow-y:auto; }
+        .group { padding:2px 4px 6px; border-bottom:1px solid rgba(255,255,255,.09);
+                 margin-bottom:2px; }
+        .group-label { display:block; color:rgba(255,255,255,.55); font-size:11px;
+                       padding:4px 6px 3px; letter-spacing:.02em; }
+        .opts { display:flex; flex-wrap:wrap; gap:3px; padding:0 2px; }
+        .opts button { display:inline-block; width:auto; padding:4px 8px; font-size:12px;
+                       border-radius:20px; background:rgba(255,255,255,.08); white-space:nowrap; }
+        .opts button:hover { background:rgba(255,255,255,.18); }
+        .opts button.sel { background:#fff; color:#111; font-weight:600; }
         .wrap { position:relative; }
       </style>
       <div class="wrap">
@@ -173,7 +248,9 @@
     menuEl = shadow.querySelector(".menu");
     mainBtn.addEventListener("click", (event) => {
       event.stopPropagation();
-      void sendDownload();
+      // The plain click is the quick path: video at the highest
+      // resolution, always — the menu is where a different choice lives.
+      void sendDownload("video", { quality: "best", audioFormat: "opus", audioQuality: "best" });
     });
     shadow.querySelector(".chev").addEventListener("click", (event) => {
       event.stopPropagation();
@@ -184,15 +261,56 @@
 
   function renderMenu() {
     const domain = normalizeDomain(location.hostname) || "this site";
-    // Same model as buildFloatingButtonMenu() in src/floating-button.js.
+    // Same model as buildFloatingButtonDownloadMenu() in
+    // src/floating-button.js: download actions with their option groups
+    // first, then Hide / Never / settings exactly as before.
+    const sel = state.selection;
+    const group = (id, label, options, current) => ({
+      id,
+      label,
+      kind: "options",
+      options: options.map((o) => ({ ...o, selected: o.id === current })),
+    });
     const items = [
-      { id: "download", label: "Download video" },
-      { id: "hide-video", label: "Hide on this video" },
-      { id: "never-site", label: `Never on ${domain}` },
-      { id: "settings", label: "Button settings..." },
+      { id: "download", label: "Download video", kind: "action" },
+      group("video-quality", "Video quality", VIDEO_QUALITIES, sel.quality),
+      { id: "download-audio", label: "Download audio", kind: "action" },
+      group("audio-format", "Audio format", AUDIO_FORMATS, sel.audioFormat),
+      group("audio-quality", "Audio quality", AUDIO_QUALITIES, sel.audioQuality),
+      { id: "download-both", label: "Download both", kind: "action" },
+      { id: "hide-video", label: "Hide on this video", kind: "action" },
+      { id: "never-site", label: `Never on ${domain}`, kind: "action" },
+      { id: "settings", label: "Button settings...", kind: "action" },
     ];
     menuEl.replaceChildren();
     for (const item of items) {
+      if (item.kind === "options") {
+        const wrap = document.createElement("div");
+        wrap.className = "group";
+        const label = document.createElement("span");
+        label.className = "group-label";
+        label.textContent = item.label;
+        const opts = document.createElement("div");
+        opts.className = "opts";
+        for (const option of item.options) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = option.label;
+          btn.classList.toggle("sel", option.selected);
+          btn.setAttribute("aria-pressed", option.selected ? "true" : "false");
+          btn.addEventListener("click", (event) => {
+            event.stopPropagation();
+            // Picking an option only changes the pending choice; the
+            // menu stays open so the user can then hit a Download action.
+            state.selection = { ...state.selection, [selectionFieldFor(item.id)]: option.id };
+            renderMenu();
+          });
+          opts.appendChild(btn);
+        }
+        wrap.append(label, opts);
+        menuEl.appendChild(wrap);
+        continue;
+      }
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = item.label;
@@ -204,6 +322,12 @@
       });
       menuEl.appendChild(btn);
     }
+  }
+
+  function selectionFieldFor(groupId) {
+    if (groupId === "video-quality") return "quality";
+    if (groupId === "audio-format") return "audioFormat";
+    return "audioQuality";
   }
 
   function toggleMenu() {
@@ -222,8 +346,12 @@
     if (label) label.textContent = text;
   }
 
-  // The one send: identical in shape to the context-menu send for a tab.
-  function sendDownload() {
+  // The one send: identical in shape to the context-menu send for a tab,
+  // plus the `download` choice object (mode + quality + audio format)
+  // when a mode is given. background.js normalises it and forwards it
+  // into the bridge enqueue payload; see buildFloatingButtonSendMessage
+  // in src/floating-button.js for the tested shape.
+  function sendDownload(mode, selection) {
     if (state.sending) return Promise.resolve();
     state.sending = true;
     setLabel("Sending…");
@@ -234,6 +362,15 @@
       referer: location.href,
       title: document.title || "",
     };
+    if (mode) {
+      const sel = selection || state.selection;
+      message.download = {
+        mode,
+        quality: sel.quality,
+        audioFormat: sel.audioFormat,
+        audioQuality: sel.audioQuality,
+      };
+    }
     return new Promise((resolve) => {
       try {
         chrome.runtime.sendMessage(message, (response) => {
@@ -254,11 +391,19 @@
 
   async function onMenuAction(id) {
     if (id === "download") {
-      await sendDownload();
+      await sendDownload("video");
+      return;
+    }
+    if (id === "download-audio") {
+      await sendDownload("audio");
+      return;
+    }
+    if (id === "download-both") {
+      await sendDownload("both");
       return;
     }
     if (id === "hide-video") {
-      if (state.video) state.hiddenKeys.add(videoKeyFor(state.video));
+      if (state.video) await persistHiddenVideo(state.video);
       refresh();
       return;
     }
@@ -347,7 +492,12 @@
   if (chrome.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
-      if (!(ENABLED_KEY in changes) && !(POSITION_KEY in changes) && !(DISABLED_SITES_KEY in changes)) {
+      if (
+        !(ENABLED_KEY in changes) &&
+        !(POSITION_KEY in changes) &&
+        !(DISABLED_SITES_KEY in changes) &&
+        !(HIDDEN_VIDEOS_KEY in changes)
+      ) {
         return;
       }
       void loadSettings().then(refresh);
