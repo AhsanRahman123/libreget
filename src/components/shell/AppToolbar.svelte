@@ -25,35 +25,39 @@
 </script>
 
 <header class="mac-titlebar" data-tauri-drag-region aria-label={pageTitle || "LibreGet"}>
+  <!-- Round 5: the page segments live in the LEADING zone, in their own
+       fixed slot right after the title (with a clear gap), so they never
+       drift with window width. The center is an empty flexible spacer. -->
   <div class="mac-titlebar-leading" data-tauri-drag-region>
     {#if pageTitle}
       <h1 class="mac-titlebar-title" data-tauri-drag-region>{pageTitle}</h1>
     {:else}
       <span class="mac-titlebar-title mac-titlebar-title--quiet" data-tauri-drag-region></span>
     {/if}
-  </div>
-
-  <div class="mac-titlebar-center" data-tauri-drag-region>
     {#if toolbar.segments && toolbar.segments.length > 0}
-      <div class="segmented" role="tablist">
-        {#each toolbar.segments as seg (seg.id)}
-          <button
-            type="button"
-            class="segmented-btn"
-            class:active={toolbar.activeSegment === seg.id}
-            role="tab"
-            aria-selected={toolbar.activeSegment === seg.id}
-            onclick={() => toolbar.onSegment?.(seg.id)}
-          >
-            {seg.label}
-            {#if seg.count !== undefined && seg.count > 0}
-              <span class="mac-nav-badge">{seg.count > 99 ? "99+" : seg.count}</span>
-            {/if}
-          </button>
-        {/each}
+      <div class="mac-titlebar-segments">
+        <div class="segmented" role="tablist">
+          {#each toolbar.segments as seg (seg.id)}
+            <button
+              type="button"
+              class="segmented-btn"
+              class:active={toolbar.activeSegment === seg.id}
+              role="tab"
+              aria-selected={toolbar.activeSegment === seg.id}
+              onclick={() => toolbar.onSegment?.(seg.id)}
+            >
+              {seg.label}
+              {#if seg.count !== undefined && seg.count > 0}
+                <span class="mac-nav-badge">{seg.count > 99 ? "99+" : seg.count}</span>
+              {/if}
+            </button>
+          {/each}
+        </div>
       </div>
     {/if}
   </div>
+
+  <div class="mac-titlebar-center" data-tauri-drag-region></div>
 
   <div class="mac-titlebar-actions">
     {#if toolbar.actions && toolbar.actions.length > 0}

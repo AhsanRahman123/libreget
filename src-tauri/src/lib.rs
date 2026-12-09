@@ -965,6 +965,7 @@ pub fn run() {
             commands::downloads::pause_download,
             commands::downloads::resume_download,
             commands::downloads::pause_all_downloads,
+            commands::downloads::cancel_all_downloads,
             commands::downloads::resume_all_downloads,
             commands::downloads::reorder_queue,
             commands::downloads::retry_download,

@@ -112,15 +112,26 @@ pub async fn detect_platform(url: String) -> Result<PlatformInfo, String> {
 
 #[cfg(not(target_os = "android"))]
 #[tauri::command]
-pub async fn get_media_formats(url: String) -> Result<Vec<FormatInfo>, String> {
+pub async fn get_media_formats(
+    url: String,
+    background: Option<bool>,
+) -> Result<Vec<FormatInfo>, String> {
     let _timer_start = std::time::Instant::now();
     let ytdlp_path = ytdlp::ensure_ytdlp()
         .await
         .map_err(|e| format!("yt-dlp unavailable: {}", e))?;
 
-    let json = ytdlp::get_video_info(&ytdlp_path, &url, &[])
-        .await
-        .map_err(|e| format!("Failed to get formats: {}", e))?;
+    // Round 5: the size-estimation loop passes `background: true` so its
+    // info fetches take the background yt-dlp slot lane and never hold
+    // up a real download's starting-phase fetch; the single-download
+    // format picker omits it and keeps the priority lane.
+    let json = if background.unwrap_or(false) {
+        ytdlp::get_video_info_with_priority(&ytdlp_path, &url, &[], ytdlp::SlotPriority::Background)
+            .await
+    } else {
+        ytdlp::get_video_info(&ytdlp_path, &url, &[]).await
+    }
+    .map_err(|e| format!("Failed to get formats: {}", e))?;
 
     tracing::debug!("[perf] get_media_formats took {:?}", _timer_start.elapsed());
     Ok(ytdlp::parse_formats(&json))
@@ -2364,6 +2375,57 @@ pub async fn pause_all_downloads(
     }
     emit_queue_state_from_state(&app, state_to_emit);
     Ok(count)
+}
+
+/// Round 5 (Cancel all): how many downloads a `cancel_all_downloads`
+/// call stopped, split by whether they were running (Active or
+/// Seeding) or still waiting (Queued).
+#[derive(Clone, Serialize)]
+pub struct CancelAllResult {
+    pub active: u32,
+    pub queued: u32,
+}
+
+#[tauri::command]
+pub async fn cancel_all_downloads(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<CancelAllResult, String> {
+    let (state_to_emit, result, seeding_torrents) = {
+        let mut q = state.download_queue.lock().await;
+        // Count BEFORE cancelling, from the live statuses: Active and
+        // Seeding were running, Queued never started. Paused items are
+        // not counted — cancel_all leaves them alone.
+        let mut result = CancelAllResult {
+            active: 0,
+            queued: 0,
+        };
+        for item in q.items.iter() {
+            match item.status {
+                queue::QueueStatus::Active | queue::QueueStatus::Seeding => {
+                    result.active += 1;
+                }
+                queue::QueueStatus::Queued => result.queued += 1,
+                _ => {}
+            }
+        }
+        let cancelled = q.cancel_all();
+        let torrents: Vec<usize> = cancelled.iter().filter_map(|(_, tid)| *tid).collect();
+        (q.get_state(), result, torrents)
+    };
+    // Seeding torrents leave the session entirely, like a single
+    // cancel of a seeding item does.
+    if let Some(session) = state.torrent_session.lock().await.as_ref() {
+        for tid in seeding_torrents {
+            let _ = session
+                .delete(librqbit::api::TorrentIdOrHash::Id(tid), false)
+                .await;
+        }
+    }
+    // Emit the queue state ONCE, and deliberately no try_start_next:
+    // everything else was cancelled too, so nothing may auto-start.
+    emit_queue_state_from_state(&app, state_to_emit);
+    Ok(result)
 }
 
 #[tauri::command]

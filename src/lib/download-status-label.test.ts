@@ -17,6 +17,12 @@ describe("classifyLogActivity (item 11)", () => {
     expect(classifyLogActivity("[info] Fetching formats")).toBe("fetching");
   });
 
+  it("recognises yt-dlp slot waits (round 5)", () => {
+    expect(classifyLogActivity("Waiting for a yt-dlp slot…")).toBe("slotwait");
+    expect(classifyLogActivity("Still waiting for a yt-dlp slot (12s)")).toBe("slotwait");
+    expect(classifyLogActivity("yt-dlp slot acquired after 8s")).toBe("slotwait");
+  });
+
   it("returns null for ordinary progress and empty lines", () => {
     expect(classifyLogActivity("[download]  42.1% of 10.00MiB at 1.2MiB/s")).toBeNull();
     expect(classifyLogActivity("")).toBeNull();
@@ -44,6 +50,16 @@ describe("effectivePhase (item 11)", () => {
 
   it("a stall during an info fetch reads as fetching info", () => {
     expect(effectivePhase({ phase: "stalled", activity: "fetching" })).toBe("fetching_info");
+  });
+
+  it("a slot wait reads as waiting for its turn, from stalled or fetching_info (round 5)", () => {
+    expect(effectivePhase({ phase: "stalled", activity: "slotwait" })).toBe("waiting_slot");
+    expect(effectivePhase({ phase: "fetching_info", activity: "slotwait" })).toBe("waiting_slot");
+  });
+
+  it("a slot wait does not override a phase that is past the info fetch (round 5)", () => {
+    expect(effectivePhase({ phase: "downloading", activity: "slotwait" })).toBe("downloading");
+    expect(effectivePhase({ phase: "merging", activity: "slotwait" })).toBe("merging");
   });
 
   it("a stall with no sign of active work stays stalled", () => {

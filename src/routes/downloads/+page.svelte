@@ -228,6 +228,23 @@
     failed: grouped.errored.length,
   });
 
+  // ── Round 5: Cancel all ────────────────────────────────────────────
+  // Status-based counts across ALL items (not the current filter):
+  // "active" = a status that is transferring right now (downloading /
+  // seeding, the same statuses the Active group holds), "queued" = the
+  // waiting line. Paused items are neither — they are already stopped,
+  // so Cancel all has nothing to cancel in them.
+  let cancelCounts = $derived.by(() => {
+    let active = 0;
+    let queued = 0;
+    for (const item of genericList) {
+      if (item.status === "downloading" || item.status === "seeding") active++;
+      else if (item.status === "queued") queued++;
+    }
+    return { active, queued };
+  });
+  let hasCancellable = $derived(cancelCounts.active + cancelCounts.queued > 0);
+
   let showSection = $derived({
     active: statusFilter === "all" || statusFilter === "active",
     queued: statusFilter === "all" || statusFilter === "queued",
@@ -578,6 +595,28 @@
     }
   }
 
+  // Round 5: Cancel all — one backend command cancels every active and
+  // queued download. The confirm names both counts (or the one side
+  // that exists). The returned counts need no display: the backend
+  // emits fresh queue state and the list refreshes itself.
+  async function cancelAllDownloads() {
+    const { active, queued } = cancelCounts;
+    if (active + queued === 0) return;
+    const confirmKey =
+      queued === 0
+        ? "downloads.cancel_all_confirm_active"
+        : active === 0
+          ? "downloads.cancel_all_confirm_queued"
+          : "downloads.cancel_all_confirm";
+    if (!confirm($t(confirmKey, { active, queued }) as string)) return;
+    try {
+      await invoke("cancel_all_downloads");
+    } catch (e: any) {
+      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+      showToast("error", msg);
+    }
+  }
+
   async function revealFile(path: string) {
     try {
       await invoke("reveal_file", { path });
@@ -842,35 +881,36 @@
 {#if hasDownloads || viewMode !== "active"}
   <div class="downloads-page downloads-mac">
     {#if viewMode === "active"}
+    <!-- Round 5: the header is TWO explicit zones at opposite ends with
+         empty space (the buffer) between them. Each zone is its own
+         visual box and never shrinks below its content, so the filter
+         pills and the control boxes can never collide — in any tab
+         state (this replaces the round-4 .header-controls container). -->
     <div class="downloads-header">
-      <div class="filter-pills segmented" role="tablist" aria-label={$t('downloads.filter_label')}>
-        {#each [
-          { value: 'all', labelKey: 'downloads.filter.all', count: filterCounts.all },
-          { value: 'active', labelKey: 'downloads.filter.active', count: filterCounts.active },
-          { value: 'queued', labelKey: 'downloads.filter.queued', count: filterCounts.queued },
-          { value: 'completed', labelKey: 'downloads.filter.completed', count: filterCounts.completed },
-          { value: 'failed', labelKey: 'downloads.filter.failed', count: filterCounts.failed },
-        ] as pill}
-          <button
-            type="button"
-            class="filter-pill segmented-btn"
-            class:active={statusFilter === pill.value}
-            role="tab"
-            aria-selected={statusFilter === pill.value}
-            onclick={() => { statusFilter = pill.value as StatusFilter; }}
-          >
-            <span>{$t(pill.labelKey)}</span>
-            <span class="filter-count">{pill.count}</span>
-          </button>
-        {/each}
+      <div class="header-zone header-zone-left">
+        <div class="filter-pills segmented" role="tablist" aria-label={$t('downloads.filter_label')}>
+          {#each [
+            { value: 'all', labelKey: 'downloads.filter.all', count: filterCounts.all },
+            { value: 'active', labelKey: 'downloads.filter.active', count: filterCounts.active },
+            { value: 'queued', labelKey: 'downloads.filter.queued', count: filterCounts.queued },
+            { value: 'completed', labelKey: 'downloads.filter.completed', count: filterCounts.completed },
+            { value: 'failed', labelKey: 'downloads.filter.failed', count: filterCounts.failed },
+          ] as pill}
+            <button
+              type="button"
+              class="filter-pill segmented-btn"
+              class:active={statusFilter === pill.value}
+              role="tab"
+              aria-selected={statusFilter === pill.value}
+              onclick={() => { statusFilter = pill.value as StatusFilter; }}
+            >
+              <span>{$t(pill.labelKey)}</span>
+              <span class="filter-count">{pill.count}</span>
+            </button>
+          {/each}
+        </div>
       </div>
-      <!-- ITEM 9 + 18 (round 4): the header controls live in their OWN
-           dedicated container with reserved space, structurally separate
-           from the filter pills, so the sort select, the totals text and
-           the simultaneous-downloads control can never collide with the
-           pills or each other — in any tab state. The container wraps as
-           whole units and stacks under the pills at narrow widths. -->
-      <div class="header-controls">
+      <div class="header-zone header-zone-right">
         <label class="speed-limit-field">
           <span class="speed-limit-label">{$t('downloads.sort_label')}</span>
           <select
@@ -901,6 +941,9 @@
             {/each}
           </select>
         </label>
+        {#if hasCancellable}
+          <button type="button" class="cancel-all-btn" onclick={cancelAllDownloads}>{$t('downloads.cancel_all')}</button>
+        {/if}
       </div>
     </div>
 
@@ -1815,48 +1858,43 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* ITEM 9 (round 4) — header overlap, structural fix.
-     Root cause (verified in code): rounds 2–3 tuned wrapping on the
-     header's right-hand group (.bulk-actions) inside the SAME flex row
-     as the filter pills. The row is `justify-content: space-between`
-     with two non-shrinking children: the segmented pills (white-space:
-     nowrap buttons, width fit-content) and the controls group. The
-     controls group itself held three nowrap units (sort label+select,
-     the totals text with white-space: nowrap, the speed-limit
-     label+select) whose combined min-content width plus the pills'
-     min-content width exceeds the content column at sidebar widths —
-     and which tab state is active changes the pills' total width (the
-     counts differ: "All 55" vs "Active 2") and whether the totals text
-     renders at all, which is why the collision showed in All/Completed
-     but not Active. Margin/wrap tuning on that shared row could never
-     guarantee separation.
-     Fix by construction: the controls now live in a DEDICATED container
-     (.header-controls) that is a sibling AFTER the pills, takes the
-     full row width on its own line (flex: 1 1 100% basis via the row's
-     wrap), keeps its units unshrinkable but free to wrap INSIDE the
-     container, and stacks vertically at narrow widths. The pills and
-     the controls can never share a line box, so they cannot overlap —
-     in every tab state. */
+  /* Round 5 — header two-zone layout (Pranto's prescribed design,
+     replacing the round-4 .header-controls fix for ITEM 9).
+     The header is a flex row whose only children are two zones at
+     opposite ends — .header-zone-left (filter pills) and
+     .header-zone-right (sort, totals, simultaneous-downloads, Cancel
+     all) — with empty space (the buffer) between them. Each zone is
+     its own visual box (surface, hairline border, rounded corners,
+     internal padding) and never shrinks below its content, so the
+     zones can never collide in any tab state; only at genuinely
+     narrow widths does the right zone wrap under the left, full-width. */
   .downloads-page .downloads-header {
     flex-wrap: wrap;
+    justify-content: space-between;
     row-gap: var(--space-2);
   }
 
-  .downloads-page .filter-pills {
-    flex-wrap: wrap;
-    min-width: 0;
+  .downloads-page .header-zone {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
     flex: 0 1 auto;
+    min-width: max-content;
+    max-width: 100%;
+    padding: var(--space-2) var(--space-3);
+    background: var(--surface);
+    border: var(--hairline) solid var(--content-border);
+    border-radius: var(--radius-md);
   }
 
-  .downloads-page .header-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+  .downloads-page .header-zone-right {
     justify-content: flex-end;
-    gap: var(--space-2) var(--space-3);
-    flex: 1 1 auto;
-    min-width: min(100%, 340px);
-    max-width: 100%;
+  }
+
+  .downloads-page .filter-pills {
+    flex-wrap: nowrap;
+    min-width: 0;
+    flex: 0 1 auto;
   }
 
   .downloads-page .downloads-stats {
@@ -1865,6 +1903,28 @@
 
   .downloads-page .speed-limit-field {
     flex: 0 0 auto;
+  }
+
+  /* Cancel all (round 5): same height as the selects in its zone,
+     danger-tinted like .bulk-btn.danger. */
+  .cancel-all-btn {
+    height: var(--control-h);
+    padding: 0 var(--space-3);
+    border: none;
+    border-radius: var(--radius-sm);
+    background: var(--fill-2);
+    color: var(--error);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    flex: 0 0 auto;
+  }
+
+  @media (hover: hover) {
+    .cancel-all-btn:hover {
+      background: var(--fill-3);
+    }
   }
 
   .downloads-page .history-hero-head {
@@ -1878,10 +1938,14 @@
       align-items: stretch;
     }
 
-    .downloads-page .header-controls {
+    .downloads-page .header-zone {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .downloads-page .header-zone-right {
       justify-content: flex-start;
-      flex-direction: column;
-      align-items: flex-start;
+      flex-wrap: wrap;
     }
   }
 

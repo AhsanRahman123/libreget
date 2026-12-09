@@ -1047,6 +1047,39 @@ pub fn reset_js_runtime_cache() {
     }
 }
 
+/// Teto de espera das sondas de manutenção que rodam em `spawn_blocking`
+/// (round 5). As três sondas seguram um permit de info enquanto o processo
+/// roda; sem teto, um processo/pipe pendurado vazava o permit para sempre —
+/// dois vazamentos travavam todas as buscas de info sem nenhum processo
+/// vivo. Com o timeout, a espera é abandonada, o permit cai junto e o
+/// resultado da thread órfã é descartado.
+const MAINTENANCE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Roda `f` em `spawn_blocking` com o teto de `MAINTENANCE_PROBE_TIMEOUT`.
+/// `None` em timeout ou em falha da task — o mesmo "sem resultado" que os
+/// chamadores já devolvem quando a sonda falha.
+async fn bounded_blocking_probe<T, F>(what: &str, f: F) -> Option<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    match tokio::time::timeout(MAINTENANCE_PROBE_TIMEOUT, tokio::task::spawn_blocking(f)).await {
+        Ok(Ok(value)) => Some(value),
+        Ok(Err(e)) => {
+            tracing::warn!("[ytdlp] maintenance probe ({}) task failed: {}", what, e);
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                "[ytdlp] maintenance probe ({}) timed out after {}s; releasing its info slot",
+                what,
+                MAINTENANCE_PROBE_TIMEOUT.as_secs()
+            );
+            None
+        }
+    }
+}
+
 /// Alvos de `--impersonate` deste binario de yt-dlp, consultados uma vez so.
 ///
 /// A lista nao muda durante a execucao e a consulta custa um processo; sem o
@@ -1060,16 +1093,15 @@ async fn impersonate_targets() -> Option<Vec<super::impersonation::ImpersonateTa
     }
 
     let bin = ensure_ytdlp().await.ok()?;
-    let _slot = acquire_ytdlp_info_slot("impersonate targets").await;
-    let output = tokio::task::spawn_blocking(move || {
+    let _slot = acquire_ytdlp_info_slot_bg("impersonate targets").await;
+    let output = bounded_blocking_probe("impersonate targets", move || {
         ytdlp_std_command(&bin)
             .arg("--list-impersonate-targets")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
     })
-    .await
-    .ok()?
+    .await?
     .ok()?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1165,15 +1197,16 @@ pub async fn check_ytdlp_update_detailed(ytdlp: &Path) -> anyhow::Result<UpdateC
         YtdlpChannel::Nightly => "nightly",
     };
     let ytdlp = ytdlp.to_path_buf();
-    let _slot = acquire_ytdlp_info_slot("update check").await;
-    let output = tokio::task::spawn_blocking(move || {
+    let _slot = acquire_ytdlp_info_slot_bg("update check").await;
+    let output = bounded_blocking_probe("update check", move || {
         ytdlp_std_command(&ytdlp)
             .args(["--update-to", channel])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
     })
-    .await??;
+    .await
+    .ok_or_else(|| anyhow!("yt-dlp update check did not complete"))??;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1374,6 +1407,35 @@ fn ytdlp_info_slots() -> Arc<tokio::sync::Semaphore> {
         .clone()
 }
 
+/// Via de fundo das buscas de info (round 5).
+///
+/// Antes UMA fila FIFO servia todo mundo: downloads de verdade, o estimador
+/// de tamanho (que dispara uma busca por entrada de playlist e abandona a
+/// chamada no timeout — a task Rust continuava na fila, na frente dos
+/// downloads), o prefetch do seletor e as sondas de manutenção. Um download
+/// esperou 59–66 s por uma vaga atrás de sondas que ninguém queria mais.
+/// Agora o trabalho de fundo (sondas de manutenção, listagem incremental de
+/// monitoramento, enumeração do Vimeo) tem pool próprio de 1 permit: ele
+/// pode esperar, mas nunca ocupa a via prioritária de quem está baixando.
+pub const YTDLP_BG_INFO_SLOTS: usize = 1;
+
+static YTDLP_BG_INFO_SLOT_SEMAPHORE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+
+fn ytdlp_bg_info_slots() -> Arc<tokio::sync::Semaphore> {
+    YTDLP_BG_INFO_SLOT_SEMAPHORE
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(YTDLP_BG_INFO_SLOTS)))
+        .clone()
+}
+
+/// Prioridade de uma busca de info: `Priority` é a via dos downloads e das
+/// buscas que o usuário está olhando; `Background` é a via das sondas e do
+/// trabalho que pode esperar sem segurar ninguém.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SlotPriority {
+    Priority,
+    Background,
+}
+
 /// Permits livres agora (para testes e diagnóstico).
 pub fn ytdlp_slots_available() -> usize {
     ytdlp_slots().available_permits()
@@ -1384,10 +1446,33 @@ pub fn ytdlp_info_slots_available() -> usize {
     ytdlp_info_slots().available_permits()
 }
 
-/// Espera uma vaga de INFO para lançar um yt-dlp curto (info, playlist,
-/// versão, sondas). Nunca compete com os permits de bootstrap de download.
+/// Permits de info de fundo livres agora (para testes e diagnóstico).
+pub fn ytdlp_bg_info_slots_available() -> usize {
+    ytdlp_bg_info_slots().available_permits()
+}
+
+/// Espera uma vaga de INFO prioritária para lançar um yt-dlp curto (info,
+/// playlist, versão, sondas). Nunca compete com os permits de bootstrap de
+/// download nem com a via de fundo.
 pub async fn acquire_ytdlp_info_slot(what: &str) -> tokio::sync::OwnedSemaphorePermit {
     acquire_slot_from(ytdlp_info_slots(), what).await
+}
+
+/// Espera uma vaga de INFO de fundo. Sondas de manutenção e listagens de
+/// monitoramento passam por aqui: esperam o quanto for, sem ocupar a via
+/// prioritária.
+pub async fn acquire_ytdlp_info_slot_bg(what: &str) -> tokio::sync::OwnedSemaphorePermit {
+    acquire_slot_from(ytdlp_bg_info_slots(), what).await
+}
+
+async fn acquire_info_slot_for(
+    priority: SlotPriority,
+    what: &str,
+) -> tokio::sync::OwnedSemaphorePermit {
+    match priority {
+        SlotPriority::Priority => acquire_ytdlp_info_slot(what).await,
+        SlotPriority::Background => acquire_ytdlp_info_slot_bg(what).await,
+    }
 }
 
 /// Espera uma vaga para lançar um yt-dlp. A espera vai para o log do download
@@ -1396,9 +1481,34 @@ pub async fn acquire_ytdlp_slot(what: &str) -> tokio::sync::OwnedSemaphorePermit
     acquire_slot_from(ytdlp_slots(), what).await
 }
 
+/// De quanto em quanto tempo uma espera por vaga volta a se anunciar no log.
+/// Antes a espera só dizia uma vez que estava esperando e depois ficava
+/// muda para sempre — uma espera de 60 s parecia um travamento.
+const SLOT_WAIT_REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(20);
+
 async fn acquire_slot_from(
     sem: Arc<tokio::sync::Semaphore>,
     what: &str,
+) -> tokio::sync::OwnedSemaphorePermit {
+    let dl_id = log_hook::current_download_id();
+    let report = move |msg: &str| {
+        tracing::info!("{}", msg);
+        if let Some(id) = dl_id {
+            log_hook::emit_log(id, msg);
+        }
+    };
+    acquire_slot_from_with_reporter(sem, what, SLOT_WAIT_REPORT_INTERVAL, Some(&report)).await
+}
+
+/// Núcleo da espera por vaga, com o intervalo de anúncio e o destino dos
+/// anúncios parametrizados para os testes poderem encurtar e capturar.
+/// Enquanto espera, a cada `report_interval` emite pelo `reporter` (no
+/// caminho público: tracing + log do download) a linha "still waiting".
+async fn acquire_slot_from_with_reporter(
+    sem: Arc<tokio::sync::Semaphore>,
+    what: &str,
+    report_interval: std::time::Duration,
+    reporter: Option<&(dyn Fn(&str) + Send + Sync)>,
 ) -> tokio::sync::OwnedSemaphorePermit {
     if let Ok(permit) = sem.clone().try_acquire_owned() {
         return permit;
@@ -1412,10 +1522,32 @@ async fn acquire_slot_from(
             &format!("[libreget] waiting for a yt-dlp slot ({})", what),
         );
     }
-    let permit = sem
-        .acquire_owned()
-        .await
-        .unwrap_or_else(|_| panic!("yt-dlp slot semaphore closed"));
+    let report_interval = report_interval.max(std::time::Duration::from_millis(1));
+    let acquire = sem.acquire_owned();
+    tokio::pin!(acquire);
+    let permit = loop {
+        tokio::select! {
+            res = &mut acquire => {
+                break res.unwrap_or_else(|_| panic!("yt-dlp slot semaphore closed"));
+            }
+            _ = tokio::time::sleep(report_interval) => {
+                let msg = format!(
+                    "[libreget] still waiting for a yt-dlp slot ({}) — {}s so far; other lookups are ahead of this one",
+                    what,
+                    started.elapsed().as_secs()
+                );
+                match reporter {
+                    Some(report) => report(&msg),
+                    None => {
+                        tracing::info!("{}", msg);
+                        if let Some(id) = dl_id {
+                            log_hook::emit_log(id, &msg);
+                        }
+                    }
+                }
+            }
+        }
+    };
     let waited = started.elapsed();
     tracing::info!("[yt-dlp] slot acquired after {:?} ({})", waited, what);
     if let Some(id) = dl_id {
@@ -2109,16 +2241,15 @@ async fn latest_channel_version(channel: YtdlpChannel) -> Option<(u32, u32, u32)
 
 async fn local_ytdlp_version(path: &Path) -> Option<(u32, u32, u32)> {
     let p = path.to_path_buf();
-    let _slot = acquire_ytdlp_info_slot("local version").await;
-    let out = tokio::task::spawn_blocking(move || {
+    let _slot = acquire_ytdlp_info_slot_bg("local version").await;
+    let out = bounded_blocking_probe("local version", move || {
         ytdlp_std_command(&p)
             .arg("--version")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
     })
-    .await
-    .ok()?
+    .await?
     .ok()?;
     parse_ytdlp_version(&String::from_utf8_lossy(&out.stdout))
 }
@@ -2528,6 +2659,15 @@ pub async fn get_video_info(
     url: &str,
     extra_flags: &[String],
 ) -> anyhow::Result<serde_json::Value> {
+    get_video_info_with_priority(ytdlp, url, extra_flags, SlotPriority::Priority).await
+}
+
+pub async fn get_video_info_with_priority(
+    ytdlp: &Path,
+    url: &str,
+    extra_flags: &[String],
+    priority: SlotPriority,
+) -> anyhow::Result<serde_json::Value> {
     let _timer_start = std::time::Instant::now();
     let effective_extra_flags = configured_extra_flags(extra_flags);
     let cache_key = video_info_cache_key(url, &effective_extra_flags);
@@ -2607,7 +2747,7 @@ pub async fn get_video_info(
         args.extend(effective_extra_flags.iter().cloned());
         args.push(url.to_string());
 
-        let _slot = acquire_ytdlp_info_slot("video info").await;
+        let _slot = acquire_info_slot_for(priority, "video info").await;
         let child = ytdlp_command(ytdlp)
             .args(&args)
             .stdout(Stdio::piped())
@@ -2886,6 +3026,15 @@ pub async fn get_playlist_info(
     url: &str,
     extra_flags: &[String],
 ) -> anyhow::Result<(String, Vec<PlaylistEntry>)> {
+    get_playlist_info_with_priority(ytdlp, url, extra_flags, SlotPriority::Priority).await
+}
+
+pub async fn get_playlist_info_with_priority(
+    ytdlp: &Path,
+    url: &str,
+    extra_flags: &[String],
+    priority: SlotPriority,
+) -> anyhow::Result<(String, Vec<PlaylistEntry>)> {
     let effective_extra_flags = configured_extra_flags(extra_flags);
     if is_youtube_url(url) {
         yt_rate_limiter().acquire().await;
@@ -2921,7 +3070,7 @@ pub async fn get_playlist_info(
     args.extend(effective_extra_flags.iter().cloned());
     args.push(url.to_string());
 
-    let _slot = acquire_ytdlp_info_slot("playlist info").await;
+    let _slot = acquire_info_slot_for(priority, "playlist info").await;
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(120),
         ytdlp_command(ytdlp)
@@ -3123,7 +3272,7 @@ pub async fn get_playlist_info_incremental(
     args.extend(configured_extra_flags(&[]));
     args.push(url.to_string());
 
-    let _slot = acquire_ytdlp_info_slot("playlist info").await;
+    let _slot = acquire_ytdlp_info_slot_bg("playlist info").await;
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(120),
         ytdlp_command(ytdlp)
@@ -6086,6 +6235,165 @@ mod tests {
         assert!(extra.is_err(), "info além do pool espera pela vaga de info");
         drop(held);
         assert_eq!(ytdlp_info_slots_available(), YTDLP_INFO_SLOTS);
+    }
+
+    /// Espera (com teto) até `available()` voltar a `full`. Os testes de
+    /// pool global rodam em paralelo com outros testes que usam o mesmo
+    /// pool, então a contagem pode demorar um pouco a assentar — mas tem
+    /// que assentar: permit que não volta é vazamento.
+    #[cfg(test)]
+    async fn wait_until_permits_back(available: fn() -> usize, full: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while available() != full {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "permits não voltaram a {full} (ficaram {})",
+                available()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn background_lane_is_independent_and_permits_return_on_error() {
+        // Round 5: a via de fundo tem pool próprio. Esgotar uma via não
+        // trava a outra, e um escopo que sai com erro devolve os permits
+        // das duas vias.
+        use super::{
+            acquire_ytdlp_info_slot, acquire_ytdlp_info_slot_bg, ytdlp_bg_info_slots_available,
+            ytdlp_info_slots_available, YTDLP_BG_INFO_SLOTS, YTDLP_INFO_SLOTS,
+        };
+
+        // Escopo que pega um permit de cada via e sai com erro: ao final,
+        // os dois pools voltam ao total.
+        async fn failing_scope() -> anyhow::Result<()> {
+            let _prio = acquire_ytdlp_info_slot("lane-test-scope").await;
+            let _bg = acquire_ytdlp_info_slot_bg("lane-test-scope").await;
+            Err(anyhow::anyhow!("falha simulada"))
+        }
+        assert!(failing_scope().await.is_err());
+        wait_until_permits_back(ytdlp_bg_info_slots_available, YTDLP_BG_INFO_SLOTS).await;
+        wait_until_permits_back(ytdlp_info_slots_available, YTDLP_INFO_SLOTS).await;
+
+        // Esgota a via de fundo: a prioritária continua andando.
+        let mut bg_held = Vec::new();
+        for _ in 0..YTDLP_BG_INFO_SLOTS {
+            bg_held.push(acquire_ytdlp_info_slot_bg("lane-test-bg").await);
+        }
+        assert_eq!(ytdlp_bg_info_slots_available(), 0);
+        let prio = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            acquire_ytdlp_info_slot("lane-test-prio"),
+        )
+        .await;
+        assert!(
+            prio.is_ok(),
+            "via prioritária não pode esperar atrás da via de fundo esgotada"
+        );
+        drop(prio);
+        drop(bg_held);
+        wait_until_permits_back(ytdlp_bg_info_slots_available, YTDLP_BG_INFO_SLOTS).await;
+
+        // Esgota a prioritária: a de fundo continua andando. Os permits
+        // prioritários são pegos um a um com `try_acquire` + retry, sem
+        // segurar permit enquanto espera — assim um teste vizinho usando
+        // o mesmo pool termina o seu ciclo em vez de travar com este.
+        let sem = super::ytdlp_info_slots();
+        let mut prio_held = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while prio_held.len() < YTDLP_INFO_SLOTS {
+            match sem.clone().try_acquire_owned() {
+                Ok(p) => prio_held.push(p),
+                Err(_) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "não consegui esgotar a via prioritária para o teste"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            }
+        }
+        let bg = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            acquire_ytdlp_info_slot_bg("lane-test-bg-2"),
+        )
+        .await;
+        assert!(
+            bg.is_ok(),
+            "via de fundo não pode esperar atrás da via prioritária esgotada"
+        );
+        drop(bg);
+        drop(prio_held);
+        wait_until_permits_back(ytdlp_info_slots_available, YTDLP_INFO_SLOTS).await;
+        wait_until_permits_back(ytdlp_bg_info_slots_available, YTDLP_BG_INFO_SLOTS).await;
+    }
+
+    #[tokio::test]
+    async fn waiter_cancellation_frees_the_queue_place() {
+        // Round 5: uma espera cancelada (a chamada que a tela abandonou no
+        // timeout) não pode ficar na fila segurando a vez dos outros.
+        // Pool local de 1 permit para o teste não tocar nos pools globais.
+        use super::acquire_slot_from;
+        use std::sync::Arc;
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let held = acquire_slot_from(sem.clone(), "cancel-test").await;
+        let waiter_sem = sem.clone();
+        let waiter =
+            tokio::spawn(async move { acquire_slot_from(waiter_sem, "cancel-test-waiter").await });
+        // Dá tempo de o waiter entrar na fila, depois cancela a espera.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        waiter.abort();
+        let _ = waiter.await;
+        drop(held);
+        let fresh = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            acquire_slot_from(sem.clone(), "cancel-test-fresh"),
+        )
+        .await;
+        assert!(
+            fresh.is_ok(),
+            "uma aquisição nova tem que completar depois do cancelamento do waiter"
+        );
+    }
+
+    #[tokio::test]
+    async fn still_waiting_reporter_fires_while_pool_is_exhausted() {
+        // Round 5: espera longa não fica muda — o repórter de "still
+        // waiting" dispara a cada intervalo enquanto não há vaga.
+        use super::acquire_slot_from_with_reporter;
+        use std::sync::{Arc, Mutex};
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let _held = acquire_slot_from_with_reporter(
+            sem.clone(),
+            "reporter-test",
+            std::time::Duration::from_millis(10),
+            None,
+        )
+        .await;
+        let reports: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = reports.clone();
+        let reporter = move |msg: &str| {
+            if let Ok(mut v) = captured.lock() {
+                v.push(msg.to_string());
+            }
+        };
+        let waiting = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            acquire_slot_from_with_reporter(
+                sem.clone(),
+                "reporter-test",
+                std::time::Duration::from_millis(20),
+                Some(&reporter),
+            ),
+        )
+        .await;
+        assert!(waiting.is_err(), "sem vaga, a aquisição continua esperando");
+        let msgs = reports.lock().unwrap();
+        assert!(
+            msgs.iter()
+                .any(|m| m.contains("still waiting for a yt-dlp slot (reporter-test)")),
+            "o repórter tinha que anunciar a espera ao menos uma vez; veio: {msgs:?}"
+        );
     }
 
     use super::{

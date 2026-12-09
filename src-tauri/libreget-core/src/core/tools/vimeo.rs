@@ -742,7 +742,7 @@ async fn ytdlp_bin() -> Result<PathBuf> {
 
 /// Roda o yt-dlp e devolve o stdout inteiro. Usado só pela enumeração.
 async fn run_json(bin: &Path, args: &[String], secrets: &[&str]) -> Result<String> {
-    let _slot = crate::core::ytdlp::acquire_ytdlp_info_slot("vimeo-list").await;
+    let _slot = crate::core::ytdlp::acquire_ytdlp_info_slot_bg("vimeo-list").await;
     let mut cmd = crate::core::ytdlp::ytdlp_command(bin);
     cmd.args(args).stdin(std::process::Stdio::null());
     let out = cmd

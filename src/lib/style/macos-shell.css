@@ -31,7 +31,11 @@
 
 .mac-titlebar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* Round 5 two-zone layout: leading (title + segments) sizes to its
+     content, the center is an empty flexible spacer, actions hug the
+     trailing edge. Nothing can overlap: the leading column may shrink
+     only by truncating the title — the segments never shrink or wrap. */
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-3);
   height: var(--titlebar-height);
@@ -59,6 +63,8 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .mac-titlebar-title--quiet {
@@ -66,16 +72,32 @@
   font-weight: 500;
 }
 
+/* The segments' fixed slot in the leading zone: a clear gap after the
+   title, and a flex basis that never shrinks or wraps. */
+.mac-titlebar-segments {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-inline-start: var(--space-3);
+}
+
+.mac-titlebar-segments .segmented {
+  flex-wrap: nowrap;
+}
+
+.mac-titlebar-segments .segmented-btn {
+  height: 28px;
+  min-width: 28px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .mac-titlebar-center {
   display: flex;
   align-items: center;
   justify-content: center;
   min-width: 0;
-}
-
-.mac-titlebar-center .segmented-btn {
-  height: 28px;
-  min-width: 28px;
+  flex: 1;
 }
 
 .mac-titlebar-actions {

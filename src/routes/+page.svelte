@@ -238,7 +238,7 @@
             // as done-without-estimate, and let progress move on. The list
             // itself never waits on this: estimation runs behind it.
             const fmts = await Promise.race([
-              invoke<FormatInfo[]>("get_media_formats", { url: u }),
+              invoke<FormatInfo[]>("get_media_formats", { url: u, background: true }),
               new Promise<never>((_, reject) =>
                 setTimeout(() => reject(new Error("estimate timeout")), ESTIMATE_TIMEOUT_MS)
               ),

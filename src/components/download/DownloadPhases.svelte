@@ -58,6 +58,7 @@
     switch (displayPhase) {
       case "preparing":
       case "fetching_info":
+      case "waiting_slot":
       case "queued_starting":
       case "queued":
         return 0;
@@ -100,6 +101,7 @@
       case "stalled":
       case "solving_checks":
       case "retrying":
+      case "waiting_slot":
       case "downloading_video":
       case "downloading_audio":
       case "queued_starting":

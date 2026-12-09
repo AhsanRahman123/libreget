@@ -1078,6 +1078,35 @@ impl DownloadQueue {
         resumed
     }
 
+    /// Cancel every Active, Queued, or Seeding item (round 5, Cancel
+    /// all). Paused items are NOT touched — a paused download is a
+    /// deliberate park, not something a blanket cancel may end.
+    /// Complete/Error/Cancelled items are already terminal. Returns
+    /// (id, torrent_id) for each item actually cancelled, mirroring
+    /// `pause_all`/`resume_all`; the caller deletes any seeding
+    /// torrents from the torrent session.
+    pub fn cancel_all(&mut self) -> Vec<(u64, Option<usize>)> {
+        let ids: Vec<u64> = self
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.status,
+                    QueueStatus::Active | QueueStatus::Queued | QueueStatus::Seeding
+                )
+            })
+            .map(|i| i.id)
+            .collect();
+        let mut cancelled = Vec::new();
+        for id in ids {
+            let (did, tid) = self.cancel_inner(id);
+            if did {
+                cancelled.push((id, tid));
+            }
+        }
+        cancelled
+    }
+
     pub fn reorder(&mut self, ids_in_order: Vec<u64>) -> bool {
         let mut slots: Vec<Option<QueueItem>> = self.items.drain(..).map(Some).collect();
 
@@ -2024,11 +2053,34 @@ async fn spawn_download_inner(
             } else {
                 libreget_core::core::ytdlp::DEFAULT_VIDEO_INFO_TOTAL_TIMEOUT_SECS
             };
-            let info_result = tokio::time::timeout(
+            let timed_fetch = tokio::time::timeout(
                 std::time::Duration::from_secs(info_timeout_secs),
                 scoped_info_future,
-            )
-            .await;
+            );
+            // Round 5: the fetch races the item's cancel token, so a
+            // cancel that lands while this item is still waiting for an
+            // info slot frees it immediately instead of after the fetch.
+            let info_result = match race_info_fetch(timed_fetch, cancel_token.clone()).await {
+                InfoFetchOutcome::Fetched(r) => r,
+                InfoFetchOutcome::Cancelled => {
+                    append_download_log(
+                        &app,
+                        item_id,
+                        "[libreget] cancelled while fetching video info",
+                    );
+                    // Same exit as the starting-phase gate below: the
+                    // item stays/lands in Cancelled, state is emitted,
+                    // and the freed slot starts the next queued item.
+                    let state = {
+                        let mut q = queue.lock().await;
+                        q.mark_cancelled(item_id);
+                        q.get_state()
+                    };
+                    emit_queue_state_from_state(&app, state);
+                    try_start_next(app, queue).await;
+                    return;
+                }
+            };
 
             match info_result {
                 Ok(Ok(i)) => {
@@ -2820,6 +2872,30 @@ async fn validate_download_output(path: &std::path::Path) -> Result<(), String> 
         Ok(())
     } else {
         Err(OUTPUT_MISSING_ERROR.to_string())
+    }
+}
+
+/// Outcome of racing the starting-phase info fetch against the item's
+/// cancel token (round 5). Before this, the fetch only observed its
+/// timeout: a cancelled item kept waiting for a yt-dlp info slot (the
+/// estimator's background fetches included) and only stopped at the
+/// starting-phase gate after the fetch finished.
+enum InfoFetchOutcome<T> {
+    Fetched(T),
+    Cancelled,
+}
+
+/// Race `fut` against `token` being cancelled. `biased` polling checks
+/// the token first, so a cancel that fired before (or while) the future
+/// completes always wins — the fetch result is dropped, never used.
+async fn race_info_fetch<F>(fut: F, token: CancellationToken) -> InfoFetchOutcome<F::Output>
+where
+    F: std::future::Future,
+{
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => InfoFetchOutcome::Cancelled,
+        out = fut => InfoFetchOutcome::Fetched(out),
     }
 }
 
@@ -3715,5 +3791,162 @@ mod fork_round3_tests {
             !json.contains("\"warning\""),
             "unset warning is omitted: {json}"
         );
+    }
+}
+
+#[cfg(test)]
+mod fork_round5_tests {
+    use super::{race_info_fetch, DownloadQueue, InfoFetchOutcome, QueueItem, QueueStatus};
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
+
+    fn item(id: u64, status: QueueStatus) -> QueueItem {
+        QueueItem {
+            id,
+            url: format!("https://example.test/v{}", id),
+            platform: "youtube".to_string(),
+            title: format!("Video {}", id),
+            status,
+            cancel_token: CancellationToken::new(),
+            output_dir: "/tmp".to_string(),
+            download_mode: None,
+            quality: None,
+            format_id: None,
+            referer: None,
+            extra_headers: None,
+            page_url: None,
+            user_agent: None,
+            percent: 0.0,
+            speed_bytes_per_sec: 0.0,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            file_path: None,
+            file_size_bytes: None,
+            file_count: None,
+            media_info: None,
+            downloader: Arc::new(crate::platforms::noop::NoopDownloader::new()),
+            ytdlp_path: None,
+            from_hotkey: false,
+            torrent_id: None,
+            kind: None,
+            external: false,
+            thumbnail_url_override: None,
+            retry_count: 0,
+            max_retries: 3,
+            resume_state: None,
+            concurrent_segments: None,
+            segment_size_bytes: None,
+            eta_seconds: None,
+            cookie_slug: None,
+            custom_ytdlp_args: None,
+            torrent_files: None,
+            scheduled_at_ms: None,
+            stop_at_ms: None,
+            phase: None,
+            current_stream: None,
+            streams_done: Vec::new(),
+            planned_formats: None,
+            fragment_index: None,
+            fragment_count: None,
+            started_at_ms: None,
+            ytdlp_argv_override: None,
+            skip_reason: None,
+            warning: None,
+            origin_label: None,
+        }
+    }
+
+    fn queue_with(statuses: Vec<QueueStatus>) -> DownloadQueue {
+        let mut q = DownloadQueue::new(3);
+        for (i, s) in statuses.into_iter().enumerate() {
+            q.items.push(item(9_500_000 + i as u64, s));
+        }
+        q
+    }
+
+    #[test]
+    fn cancel_all_cancels_only_active_queued_and_seeding() {
+        let mut q = queue_with(vec![
+            QueueStatus::Active,
+            QueueStatus::Queued,
+            QueueStatus::Seeding,
+            QueueStatus::Paused,
+            QueueStatus::Complete { success: true },
+            QueueStatus::Error {
+                message: "boom".to_string(),
+                retryable: true,
+            },
+        ]);
+        // The seeding item carries a torrent the caller must delete.
+        q.items[2].torrent_id = Some(77);
+        let tokens: Vec<CancellationToken> =
+            q.items.iter().map(|i| i.cancel_token.clone()).collect();
+
+        let cancelled = q.cancel_all();
+
+        // Exactly the Active/Queued/Seeding ids come back, in queue
+        // order, with the seeding torrent id attached.
+        let ids: Vec<u64> = q.items.iter().map(|i| i.id).collect();
+        assert_eq!(
+            cancelled,
+            vec![(ids[0], None), (ids[1], None), (ids[2], Some(77))]
+        );
+        // The three cancelled items are Cancelled with fired tokens.
+        for idx in 0..3 {
+            assert_eq!(q.items[idx].status, QueueStatus::Cancelled);
+            assert!(tokens[idx].is_cancelled());
+        }
+        // Paused/Complete/Error are untouched, tokens unfired.
+        assert_eq!(q.items[3].status, QueueStatus::Paused);
+        assert_eq!(q.items[4].status, QueueStatus::Complete { success: true });
+        assert!(matches!(q.items[5].status, QueueStatus::Error { .. }));
+        for idx in 3..6 {
+            assert!(!tokens[idx].is_cancelled());
+        }
+        // Nothing left for the starter, and a second call is a no-op.
+        assert!(q.next_queued_ids().is_empty());
+        assert_eq!(q.active_count(), 0);
+        assert!(q.cancel_all().is_empty());
+    }
+
+    #[tokio::test]
+    async fn info_fetch_race_cancel_mid_wait_wins_promptly() {
+        // The fetch cancels the token itself, then never completes:
+        // the race must still return Cancelled instead of hanging.
+        let token = CancellationToken::new();
+        let canceller = token.clone();
+        let fetch = async move {
+            canceller.cancel();
+            std::future::pending::<()>().await;
+            unreachable!()
+        };
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            race_info_fetch(fetch, token),
+        )
+        .await
+        .expect("race must resolve promptly once the token fires");
+        assert!(matches!(outcome, InfoFetchOutcome::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn info_fetch_race_ready_future_returns_fetched() {
+        let token = CancellationToken::new();
+        let outcome = race_info_fetch(async { 42u32 }, token).await;
+        match outcome {
+            InfoFetchOutcome::Fetched(v) => assert_eq!(v, 42),
+            InfoFetchOutcome::Cancelled => panic!("ready future must win over a live token"),
+        }
+    }
+
+    #[tokio::test]
+    async fn info_fetch_race_cancel_fired_first_beats_ready_future() {
+        // Token already cancelled before the race starts: even a
+        // future that is ready immediately must yield Cancelled
+        // (biased polling checks the token first — deterministic).
+        let token = CancellationToken::new();
+        token.cancel();
+        let outcome = race_info_fetch(async { 42u32 }, token).await;
+        assert!(matches!(outcome, InfoFetchOutcome::Cancelled));
     }
 }

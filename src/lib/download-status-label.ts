@@ -12,7 +12,13 @@
  * only when nothing indicates active work.
  */
 
-export type LogActivity = "challenge" | "retry" | "fetching" | null;
+export type LogActivity = "challenge" | "retry" | "fetching" | "slotwait" | null;
+
+const SLOTWAIT_PATTERNS = [
+  /waiting for a yt-dlp slot/i,
+  /still waiting for a yt-dlp slot/i,
+  /yt-dlp slot acquired after/i,
+];
 
 const CHALLENGE_PATTERNS = [
   /solving .*challenge/i,
@@ -37,6 +43,7 @@ const FETCHING_PATTERNS = [
 /** Classify what the engine is doing from its latest log line. */
 export function classifyLogActivity(line: string | null | undefined): LogActivity {
   if (!line) return null;
+  if (SLOTWAIT_PATTERNS.some((p) => p.test(line))) return "slotwait";
   if (CHALLENGE_PATTERNS.some((p) => p.test(line))) return "challenge";
   if (RETRY_PATTERNS.some((p) => p.test(line))) return "retry";
   if (FETCHING_PATTERNS.some((p) => p.test(line))) return "fetching";
@@ -54,12 +61,22 @@ export type EffectivePhaseInput = {
 
 /**
  * The phase the card should DISPLAY. Any non-"stalled" phase passes
- * through untouched. For "stalled": a retry in progress (attempt > 1 or a
- * retry log line) shows "retrying"; active challenge solving shows
- * "solving_checks"; an info fetch shows "fetching_info". Only a stall
- * with no sign of active work stays "stalled".
+ * through untouched, with one exception (round 5): an item whose latest
+ * log line says it is waiting for a yt-dlp slot shows "waiting_slot"
+ * while its raw phase is "stalled" OR "fetching_info" — it is queued
+ * behind other info fetches, not stalled and not yet fetching. For
+ * "stalled": a retry in progress (attempt > 1 or a retry log line)
+ * shows "retrying"; active challenge solving shows "solving_checks";
+ * an info fetch shows "fetching_info". Only a stall with no sign of
+ * active work stays "stalled".
  */
 export function effectivePhase(input: EffectivePhaseInput): string {
+  if (
+    input.activity === "slotwait" &&
+    (input.phase === "stalled" || input.phase === "fetching_info")
+  ) {
+    return "waiting_slot";
+  }
   if (input.phase !== "stalled") return input.phase;
   if ((input.attempt ?? 1) > 1) return "retrying";
   switch (input.activity) {
