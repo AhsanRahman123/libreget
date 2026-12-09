@@ -89,6 +89,14 @@ export type GenericDownloadItem = BaseItem & {
   batchIndex?: number | null;
   batchCount?: number | null;
   batchCurrentTitle?: string | null;
+  /** Real on-disk size reported by the backend (file_size_bytes). */
+  fileSizeBytes?: number | null;
+  /** Round 4: set when a "completed" item was already on disk (a skip). */
+  skipReason?: string | null;
+  /** Round 4: non-fatal note for the card (e.g. subtitles rate-limited). */
+  warning?: string | null;
+  /** Round 4 (item 19): where the item came from, e.g. "Playlist: yo new". */
+  originLabel?: string | null;
 };
 
 export type GenericProgressExtra = {
@@ -328,6 +336,9 @@ type QueueItemInfo = {
   batch_index?: number | null;
   batch_count?: number | null;
   batch_current_title?: string | null;
+  skip_reason?: string | null;
+  warning?: string | null;
+  origin_label?: string | null;
 };
 
 function queueStatusToDownloadStatus(status: { type: string; data?: unknown }): DownloadStatus {
@@ -447,6 +458,10 @@ export function syncQueueState(items: QueueItemInfo[]) {
       batchIndex: qi.batch_index ?? null,
       batchCount: qi.batch_count ?? null,
       batchCurrentTitle: qi.batch_current_title ?? null,
+      fileSizeBytes: qi.file_size_bytes ?? null,
+      skipReason: qi.skip_reason ?? null,
+      warning: qi.warning ?? null,
+      originLabel: qi.origin_label ?? null,
     });
 
     if (dlStatus === "downloading" || dlStatus === "seeding") {

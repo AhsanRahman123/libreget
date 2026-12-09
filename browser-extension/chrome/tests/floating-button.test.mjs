@@ -14,10 +14,13 @@ import {
   HiddenVideos,
   addDisabledSite,
   addHiddenVideo,
+  availableVideoQualityOptions,
   buildFloatingButtonDownloadMenu,
   buildFloatingButtonMenu,
   buildFloatingButtonSendMessage,
   buildSendDownload,
+  canonicalPageIdentity,
+  clampMenuPosition,
   floatingButtonCornerStyle,
   floatingButtonStorageChangeAffectsLists,
   hideVideoPersisted,
@@ -32,6 +35,7 @@ import {
   normalizeHiddenVideos,
   normalizeSendDownload,
   normalizeSiteDomain,
+  qualityHeightForLevel,
   removeDisabledSite,
   removeHiddenVideo,
   saveFloatingButtonSettings,
@@ -201,21 +205,67 @@ test("buildFloatingButtonMenu lists the four actions with the current domain", (
 
 // --- Hide on this video ---------------------------------------------------------
 
-test("videoKeyFor prefers the video source over the page URL", () => {
+test("videoKeyFor keys by the page's stable identity, never the media src", () => {
+  // The round-3 bug: the key came from the element's currentSrc — a
+  // per-load blob URL on YouTube — so it never matched after a reload.
+  // Different srcs (fresh blob URLs on every load) must give the SAME key.
+  const page = "https://www.youtube.com/watch?v=LmDT2eRe2gA";
+  const firstLoad = videoKeyFor({ src: "blob:https://www.youtube.com/1111-aaaa", pageUrl: page });
+  const secondLoad = videoKeyFor({ src: "blob:https://www.youtube.com/2222-bbbb", pageUrl: page });
+  assert.equal(firstLoad, "page:https://youtube.com/watch?v=LmDT2eRe2gA");
+  assert.equal(secondLoad, firstLoad);
+  // A signed direct-media URL expiring between loads changes nothing either.
   assert.equal(
-    videoKeyFor({ src: "https://cdn.example.com/v.mp4", pageUrl: "https://example.com/watch" }),
-    "src:https://cdn.example.com/v.mp4"
+    videoKeyFor({ src: "https://cdn.example.com/v.mp4?sig=old", pageUrl: page }),
+    videoKeyFor({ src: "https://cdn.example.com/v.mp4?sig=new", pageUrl: page })
   );
-  assert.equal(
-    videoKeyFor({ src: "", pageUrl: "https://example.com/watch" }),
-    "page:https://example.com/watch"
+  // Different videos on the same site get different keys.
+  assert.notEqual(
+    videoKeyFor({ pageUrl: "https://www.youtube.com/watch?v=AAAAAAAAAAA" }),
+    videoKeyFor({ pageUrl: "https://www.youtube.com/watch?v=BBBBBBBBBBB" })
   );
   assert.equal(videoKeyFor({}), "page:");
 });
 
+test("canonicalPageIdentity collapses the same video's many URL shapes", () => {
+  const watch = "https://youtube.com/watch?v=LmDT2eRe2gA";
+  assert.equal(canonicalPageIdentity("https://www.youtube.com/watch?v=LmDT2eRe2gA"), watch);
+  assert.equal(canonicalPageIdentity("https://youtu.be/LmDT2eRe2gA?si=share"), watch);
+  assert.equal(canonicalPageIdentity("https://www.youtube.com/shorts/LmDT2eRe2gA"), watch);
+  // Volatile params (a radio list, a timestamp, an index) do not split
+  // one video into several identities.
+  assert.equal(
+    canonicalPageIdentity("https://www.youtube.com/watch?v=LmDT2eRe2gA&list=RDxyz&index=3&t=42s"),
+    watch
+  );
+  assert.equal(
+    canonicalPageIdentity("https://www.tiktok.com/@someone/video/7692879210150464788?lang=en"),
+    "https://tiktok.com/@someone/video/7692879210150464788"
+  );
+  assert.equal(
+    canonicalPageIdentity("https://www.instagram.com/reel/ABC123_x/?igsh=tracking"),
+    "https://instagram.com/reel/ABC123_x"
+  );
+  assert.equal(
+    canonicalPageIdentity("https://x.com/someone/status/1234567890?s=20"),
+    "https://x.com/someone/status/1234567890"
+  );
+  // Generic fallback: origin + path, only the `v` param kept.
+  assert.equal(
+    canonicalPageIdentity("https://videos.example.com/watch/42?utm_source=share"),
+    "https://videos.example.com/watch/42"
+  );
+  assert.equal(
+    canonicalPageIdentity("https://videos.example.com/play?v=42&ref=home"),
+    "https://videos.example.com/play?v=42"
+  );
+  assert.equal(canonicalPageIdentity(""), "");
+  assert.equal(canonicalPageIdentity(null), "");
+});
+
 test("HiddenVideos tracks hidden keys for the page session", () => {
   const hidden = new HiddenVideos();
-  const key = videoKeyFor({ src: "https://cdn.example.com/v.mp4", pageUrl: "https://example.com/" });
+  const key = videoKeyFor({ pageUrl: "https://example.com/watch/1" });
   assert.equal(hidden.isHidden(key), false);
   hidden.hide(key);
   assert.equal(hidden.isHidden(key), true);
@@ -278,25 +328,29 @@ test("FLOATING_BUTTON_MATCHES covers the five named sites and stays host-scoped"
 
 // --- Hidden-video persistence -------------------------------------------------
 
-test("normalizeHiddenVideos drops junk, dedupes by key and sorts newest first", () => {
+test("normalizeHiddenVideos drops junk and legacy src: keys, dedupes and sorts newest first", () => {
   const out = normalizeHiddenVideos([
     { key: "page:https://example.com/a", hiddenAt: 100 },
-    { key: "src:https://cdn.example.com/v.mp4", hiddenAt: 300, title: "Clip" },
+    { key: "page:https://example.com/b", hiddenAt: 300, title: "Clip" },
     { key: "page:https://example.com/a", hiddenAt: 200 },
     { key: "bogus", hiddenAt: 999 },
-    { key: "src:", hiddenAt: 999 },
-    "src:https://cdn.example.com/other.mp4",
+    { key: "page:", hiddenAt: 999 },
+    // Legacy round-3 entries keyed by a per-load media src can never
+    // match a video again — normalisation drops them on read.
+    { key: "src:blob:https://www.youtube.com/1111-aaaa", hiddenAt: 400 },
+    { key: "src:https://cdn.example.com/v.mp4", hiddenAt: 500 },
+    "page:https://example.com/c",
     null,
     42,
   ]);
   assert.deepEqual(
     out.map((e) => e.key),
-    ["src:https://cdn.example.com/v.mp4", "page:https://example.com/a"]
+    ["page:https://example.com/b", "page:https://example.com/a"]
   );
   // The later entry for the same key wins.
   assert.equal(out[1].hiddenAt, 200);
   // url defaults to the key without its prefix.
-  assert.equal(out[0].url, "https://cdn.example.com/v.mp4");
+  assert.equal(out[0].url, "https://example.com/b");
   assert.equal(out[0].title, "Clip");
   assert.deepEqual(normalizeHiddenVideos("nope"), []);
   assert.deepEqual(normalizeHiddenVideos(undefined), []);
@@ -305,18 +359,18 @@ test("normalizeHiddenVideos drops junk, dedupes by key and sorts newest first", 
 test("hidden videos: add / check / remove round-trip on plain lists", () => {
   let list = [];
   list = addHiddenVideo(list, {
-    key: videoKeyFor({ src: "https://cdn.example.com/v.mp4", pageUrl: "https://example.com/" }),
-    pageUrl: "https://example.com/",
+    key: videoKeyFor({ pageUrl: "https://www.youtube.com/watch?v=abc" }),
+    pageUrl: "https://www.youtube.com/watch?v=abc",
     hiddenAt: 10,
   });
   assert.equal(list.length, 1);
-  assert.equal(isVideoHidden(list, "src:https://cdn.example.com/v.mp4"), true);
-  assert.equal(isVideoHidden(list, "src:https://cdn.example.com/other.mp4"), false);
+  assert.equal(isVideoHidden(list, "page:https://youtube.com/watch?v=abc"), true);
+  assert.equal(isVideoHidden(list, "page:https://youtube.com/watch?v=other"), false);
   // Re-hiding the same video updates instead of duplicating.
-  list = addHiddenVideo(list, { key: "src:https://cdn.example.com/v.mp4", hiddenAt: 20 });
+  list = addHiddenVideo(list, { key: "page:https://youtube.com/watch?v=abc", hiddenAt: 20 });
   assert.equal(list.length, 1);
   assert.equal(list[0].hiddenAt, 20);
-  list = removeHiddenVideo(list, "src:https://cdn.example.com/v.mp4");
+  list = removeHiddenVideo(list, "page:https://youtube.com/watch?v=abc");
   assert.deepEqual(list, []);
 });
 
@@ -324,7 +378,6 @@ test("hidden videos survive a storage round-trip (hide persists across reloads)"
   const storage = fakeStorage();
   const stored = await hideVideoPersisted(
     {
-      src: "https://cdn.example.com/v.mp4",
       pageUrl: "https://www.youtube.com/watch?v=abc",
       title: "Some video",
       hiddenAt: 1234,
@@ -334,19 +387,25 @@ test("hidden videos survive a storage round-trip (hide persists across reloads)"
   assert.equal(stored.length, 1);
   // The raw stored value is the normalised entry list under its own key.
   assert.deepEqual(storage.data[FLOATING_BUTTON_HIDDEN_VIDEOS_KEY], stored);
-  assert.equal(stored[0].key, "src:https://cdn.example.com/v.mp4");
+  assert.equal(stored[0].key, "page:https://youtube.com/watch?v=abc");
   assert.equal(stored[0].pageUrl, "https://www.youtube.com/watch?v=abc");
 
-  // A fresh load (what a reloaded page's button consults) still hides it.
+  // A fresh load (what a reloaded page's button consults) still hides it:
+  // the key is rebuilt from the page URL alone, so a new blob src on the
+  // reloaded page changes nothing.
   const reloaded = await loadHiddenVideos(storage);
   assert.deepEqual(reloaded, stored);
-  assert.equal(isVideoHidden(reloaded, "src:https://cdn.example.com/v.mp4"), true);
+  const keyAfterReload = videoKeyFor({
+    src: "blob:https://www.youtube.com/9999-zzzz",
+    pageUrl: "https://www.youtube.com/watch?v=abc&list=RDxyz&t=9s",
+  });
+  assert.equal(isVideoHidden(reloaded, keyAfterReload), true);
   const hidden = new HiddenVideos(reloaded.map((e) => e.key));
-  assert.equal(hidden.isHidden("src:https://cdn.example.com/v.mp4"), true);
+  assert.equal(hidden.isHidden("page:https://youtube.com/watch?v=abc"), true);
 
-  // A src-less video keys by page and also persists.
+  // Another page persists alongside it.
   await hideVideoPersisted(
-    { src: "", pageUrl: "https://example.com/watch/1", hiddenAt: 2000 },
+    { pageUrl: "https://example.com/watch/1", hiddenAt: 2000 },
     storage
   );
   const after = await loadHiddenVideos(storage);
@@ -354,9 +413,31 @@ test("hidden videos survive a storage round-trip (hide persists across reloads)"
   assert.equal(isVideoHidden(after, "page:https://example.com/watch/1"), true);
 
   // Unhide removes exactly that entry from storage.
-  const afterUnhide = await unhideVideoPersisted("src:https://cdn.example.com/v.mp4", storage);
+  const afterUnhide = await unhideVideoPersisted("page:https://youtube.com/watch?v=abc", storage);
   assert.equal(afterUnhide.length, 1);
   assert.equal(isVideoHidden(await loadHiddenVideos(storage), "page:https://example.com/watch/1"), true);
+});
+
+test("legacy src:-keyed hides are cleaned out of storage on the next write", async () => {
+  const storage = fakeStorage({
+    [FLOATING_BUTTON_HIDDEN_VIDEOS_KEY]: [
+      { key: "src:blob:https://www.youtube.com/1111-aaaa", hiddenAt: 10 },
+      { key: "page:https://example.com/keep", hiddenAt: 20 },
+    ],
+  });
+  // Reads already ignore the dead entry.
+  const loaded = await loadHiddenVideos(storage);
+  assert.deepEqual(loaded.map((e) => e.key), ["page:https://example.com/keep"]);
+  // And the next persisted hide writes a list with no trace of it.
+  const next = await hideVideoPersisted(
+    { pageUrl: "https://example.com/new", hiddenAt: 30 },
+    storage
+  );
+  assert.deepEqual(
+    next.map((e) => e.key),
+    ["page:https://example.com/new", "page:https://example.com/keep"]
+  );
+  assert.deepEqual(storage.data[FLOATING_BUTTON_HIDDEN_VIDEOS_KEY], next);
 });
 
 test("saveHiddenVideos writes the normalised list and nothing else", async () => {
@@ -537,6 +618,130 @@ test("buildFloatingButtonDownloadMenu defaults mark best / Opus / best selected"
   assert.deepEqual(selectedOf("video-quality"), ["best"]);
   assert.deepEqual(selectedOf("audio-format"), ["opus"]);
   assert.deepEqual(selectedOf("audio-quality"), ["best"]);
+});
+
+// --- Menu viewport clamping -----------------------------------------------------
+
+const MENU = { width: 220, height: 300 };
+const SCREEN = { width: 1280, height: 800 };
+
+test("clampMenuPosition keeps the default spot when it already fits", () => {
+  // Button at the video's top-right: right-aligned, below the button.
+  const pos = clampMenuPosition({
+    anchor: { left: 1000, right: 1130, top: 100, bottom: 134 },
+    menuSize: MENU,
+    viewport: SCREEN,
+  });
+  assert.deepEqual(pos, { left: 910, top: 140, flipped: false });
+});
+
+test("clampMenuPosition pulls the menu in from the left edge (button top-left)", () => {
+  // The round-3 clipping case: button at the video's top-left corner —
+  // the right-aligned default would start at 142 - 220 = -78, off-screen.
+  const pos = clampMenuPosition({
+    anchor: { left: 12, right: 142, top: 12, bottom: 46 },
+    menuSize: MENU,
+    viewport: SCREEN,
+  });
+  assert.equal(pos.left, 8);
+  assert.equal(pos.top, 52);
+  assert.equal(pos.flipped, false);
+  assert.ok(pos.left + MENU.width <= SCREEN.width - 8);
+});
+
+test("clampMenuPosition flips above the button when it would overflow the bottom", () => {
+  const pos = clampMenuPosition({
+    anchor: { left: 1000, right: 1130, top: 700, bottom: 734 },
+    menuSize: MENU,
+    viewport: SCREEN,
+  });
+  assert.equal(pos.flipped, true);
+  assert.equal(pos.top, 700 - 6 - 300);
+  assert.ok(pos.top + MENU.height <= SCREEN.height);
+});
+
+test("clampMenuPosition clamps a flipped menu that still does not fit", () => {
+  // Menu taller than the space above AND below: it lands at the margin,
+  // never at a negative coordinate.
+  const pos = clampMenuPosition({
+    anchor: { left: 0, right: 130, top: 390, bottom: 424 },
+    menuSize: { width: 220, height: 780 },
+    viewport: SCREEN,
+  });
+  assert.equal(pos.top, 8);
+  assert.equal(pos.left, 8);
+});
+
+test("clampMenuPosition keeps an oversized menu inside on the right too", () => {
+  const pos = clampMenuPosition({
+    anchor: { left: 1200, right: 1330, top: 100, bottom: 134 },
+    menuSize: MENU,
+    viewport: SCREEN,
+  });
+  assert.equal(pos.left, SCREEN.width - MENU.width - 8);
+});
+
+// --- The video's real quality ladder ----------------------------------------------
+
+test("qualityHeightForLevel reads player level shapes", () => {
+  assert.equal(qualityHeightForLevel(1080), 1080);
+  assert.equal(qualityHeightForLevel("hd1080"), 1080);
+  assert.equal(qualityHeightForLevel("720p"), 720);
+  assert.equal(qualityHeightForLevel("large"), 480);
+  assert.equal(qualityHeightForLevel("medium"), 360);
+  assert.equal(qualityHeightForLevel("small"), 240);
+  assert.equal(qualityHeightForLevel("auto"), null);
+  assert.equal(qualityHeightForLevel(""), null);
+  assert.equal(qualityHeightForLevel(null), null);
+  assert.equal(qualityHeightForLevel(0), null);
+});
+
+test("availableVideoQualityOptions offers only the heights the video has", () => {
+  // Bad Liar's real ladder ends at 1080p: no 2160p / 1440p may be offered.
+  const options = availableVideoQualityOptions(["hd1080", "hd720", "large", "medium", "small", "auto"]);
+  assert.deepEqual(
+    options.map((o) => o.id),
+    ["best", "1080p", "720p", "480p", "360p"]
+  );
+  // A full 4K ladder keeps every rung.
+  assert.deepEqual(
+    availableVideoQualityOptions([2160, 1440, 1080, 720, 480, 360]).map((o) => o.id),
+    ["best", "2160p", "1440p", "1080p", "720p", "480p", "360p"]
+  );
+});
+
+test("availableVideoQualityOptions falls back to the generic ladder when unknown", () => {
+  const generic = ["best", "2160p", "1440p", "1080p", "720p", "480p", "360p"];
+  assert.deepEqual(availableVideoQualityOptions(null).map((o) => o.id), generic);
+  assert.deepEqual(availableVideoQualityOptions(undefined).map((o) => o.id), generic);
+  assert.deepEqual(availableVideoQualityOptions([]).map((o) => o.id), generic);
+  assert.deepEqual(availableVideoQualityOptions(["auto"]).map((o) => o.id), generic);
+  assert.deepEqual(availableVideoQualityOptions("hd1080").map((o) => o.id), generic);
+});
+
+test("buildFloatingButtonDownloadMenu filters its quality group to the real ladder", () => {
+  const menu = buildFloatingButtonDownloadMenu(
+    "youtube.com",
+    { quality: "2160p" },
+    ["hd1080", "hd720", "medium"]
+  );
+  const quality = menu.find((i) => i.id === "video-quality");
+  assert.deepEqual(
+    quality.options.map((o) => o.id),
+    ["best", "1080p", "720p", "360p"]
+  );
+  // The pending 2160p choice is not offered, so "best" is the marked one
+  // instead of an impossible selection travelling to the app.
+  assert.deepEqual(
+    quality.options.filter((o) => o.selected).map((o) => o.id),
+    ["best"]
+  );
+  // Without ladder knowledge the menu is exactly the round-3 menu.
+  const generic = buildFloatingButtonDownloadMenu("youtube.com", { quality: "720p" });
+  assert.deepEqual(
+    generic.find((i) => i.id === "video-quality").options.map((o) => o.id),
+    ["best", "2160p", "1440p", "1080p", "720p", "480p", "360p"]
+  );
 });
 
 // --- Options-page freshness -------------------------------------------------------

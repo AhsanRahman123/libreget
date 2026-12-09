@@ -22,9 +22,32 @@ pub fn get_settings(app: tauri::AppHandle) -> Result<AppSettings, String> {
     Ok(load_settings_migrated(&app))
 }
 
+/// Round 4 (item 18): one concurrency truth — when Settings saves a new
+/// `max_concurrent_downloads`, the live queue adopts it immediately
+/// (raise → queued items start; lower → running downloads are untouched,
+/// the gate just admits no new ones). The header control
+/// (`update_max_concurrent`) writes the same value back into settings.
+fn poke_queue_limit(app: &tauri::AppHandle, limit: u32) {
+    let limit = crate::commands::downloads::clamp_max_concurrent(limit);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        use tauri::Manager as _;
+        let state = app.state::<crate::AppState>();
+        let queue = state.download_queue.clone();
+        let state_to_emit = {
+            let mut q = queue.lock().await;
+            q.max_concurrent = limit;
+            q.get_state()
+        };
+        crate::core::queue::emit_queue_state_from_state(&app, state_to_emit);
+        crate::core::queue::try_start_next(app, queue).await;
+    });
+}
+
 #[tauri::command]
 pub fn update_settings(app: tauri::AppHandle, partial: String) -> Result<AppSettings, String> {
     let mut current = load_settings_migrated(&app);
+    let old_max_concurrent = current.advanced.max_concurrent_downloads;
     let old_hotkey_enabled = current.download.hotkey_enabled;
     let old_hotkey_binding = current.download.hotkey_binding.clone();
     let old_clip_hotkey_enabled = current.download.clip_hotkey_enabled;
@@ -41,6 +64,10 @@ pub fn update_settings(app: tauri::AppHandle, partial: String) -> Result<AppSett
     merge_json(&mut current_val, &patch);
     current = serde_json::from_value(current_val).map_err(|e| format!("Deserialize: {}", e))?;
     config::save_settings(&app, &current).map_err(|e| format!("Save: {}", e))?;
+
+    if old_max_concurrent != current.advanced.max_concurrent_downloads {
+        poke_queue_limit(&app, current.advanced.max_concurrent_downloads);
+    }
 
     crate::core::http_client::init_proxy(current.proxy.clone());
     crate::core::http_fetcher::set_global_max_concurrent_segments(
@@ -79,6 +106,7 @@ pub fn update_settings(app: tauri::AppHandle, partial: String) -> Result<AppSett
 pub fn reset_settings(app: tauri::AppHandle) -> Result<AppSettings, String> {
     let defaults = AppSettings::default();
     config::save_settings(&app, &defaults).map_err(|e| format!("Save: {}", e))?;
+    poke_queue_limit(&app, defaults.advanced.max_concurrent_downloads);
     hotkey::reregister(&app);
     let _ = crate::commands::autostart::apply_autostart(&app, defaults.start_with_system);
     Ok(defaults)

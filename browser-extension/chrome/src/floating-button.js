@@ -200,14 +200,92 @@ export function buildFloatingButtonMenu(domain) {
   ];
 }
 
-// Identity of a video for "Hide on this video": its source when it has one,
-// otherwise the page it sits on. The key is what gets persisted (below), so
-// a hide survives page reloads and browser restarts.
-export function videoKeyFor({ src, pageUrl } = {}) {
-  const source = typeof src === "string" ? src.trim() : "";
-  if (source) return `src:${source}`;
-  const page = typeof pageUrl === "string" ? pageUrl.trim() : "";
-  return `page:${page}`;
+// Identity of a video for "Hide on this video": the PAGE's stable identity
+// — the canonical watch URL / video ID — never the media element's src.
+// Round 3 keyed hides by the element's currentSrc ("src:…"), which on
+// YouTube is a per-load blob URL (and on direct-media sites an expiring
+// signed URL), so a stored key could never match after a reload and the
+// hide silently came back. The src is therefore ignored entirely here.
+//
+// canonicalPageIdentity reduces a page URL to the part that names the
+// video and nothing else: known video patterns collapse to their canonical
+// watch URL (a youtu.be share link, a /shorts/ link and the watch page are
+// the SAME video), and the generic fallback keeps origin + path plus only
+// the identity-bearing `v` query param — volatile params (list, index, t,
+// feature, tracking…) never split one video into several identities.
+export function canonicalPageIdentity(pageUrl) {
+  const raw = typeof pageUrl === "string" ? pageUrl.trim() : "";
+  if (!raw) return "";
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return raw;
+  }
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const base = `${url.protocol}//${host}`;
+  const matches = (domain) => host === domain || host.endsWith(`.${domain}`);
+
+  // YouTube: watch?v=, youtu.be/<id>, /shorts/<id>, /live/<id>, /embed/<id>
+  // are all the same video.
+  if (matches("youtube.com") || matches("youtube-nocookie.com") || host === "youtu.be") {
+    let id = "";
+    if (host === "youtu.be") id = path.split("/")[1] || "";
+    else if (path === "/watch") id = url.searchParams.get("v") || "";
+    else {
+      const m = path.match(/^\/(?:shorts|live|embed|v)\/([\w-]+)/);
+      if (m) id = m[1];
+    }
+    if (id) return `${host === "youtu.be" ? "https://youtube.com" : base}/watch?v=${id}`;
+  }
+  // TikTok: /@user/video/<id> (and /photo/<id>) — keep the path through the id.
+  if (matches("tiktok.com")) {
+    const m = path.match(/^\/@[^/]+\/(?:video|photo)\/\d+/);
+    if (m) return `${base}${m[0]}`;
+  }
+  // Instagram: /reel/<code>, /reels/<code>, /p/<code>, /tv/<code>.
+  if (matches("instagram.com") || matches("ddinstagram.com")) {
+    const m = path.match(/^\/(?:reel|reels|p|tv)\/[\w-]+/);
+    if (m) return `${base}${m[0]}`;
+  }
+  // Facebook: /watch?v=<id>, /videos/<id>, /reel/<id>.
+  if (matches("facebook.com")) {
+    if (path === "/watch" && url.searchParams.get("v")) {
+      return `${base}/watch?v=${url.searchParams.get("v")}`;
+    }
+    const m = path.match(/^\/(?:videos|reel)\/\d+/);
+    if (m) return `${base}${m[0]}`;
+  }
+  // X / Twitter: /<user>/status/<id>.
+  if (matches("twitter.com") || matches("x.com")) {
+    const m = path.match(/^\/[^/]+\/status\/\d+/);
+    if (m) return `${base}${m[0]}`;
+  }
+  // Vimeo: /<id>. Bilibili: /video/<id>. Twitch: /videos/<id>.
+  if (matches("vimeo.com")) {
+    const m = path.match(/^\/\d+/);
+    if (m) return `${base}${m[0]}`;
+  }
+  if (matches("bilibili.com")) {
+    const m = path.match(/^\/video\/[\w-]+/);
+    if (m) return `${base}${m[0]}`;
+  }
+  if (matches("twitch.tv")) {
+    const m = path.match(/^\/videos\/\d+/);
+    if (m) return `${base}${m[0]}`;
+  }
+  // Generic fallback: origin + path, keeping only the `v` param (the one
+  // identity-bearing query param on watch-style URLs).
+  const v = url.searchParams.get("v");
+  return `${base}${path}${v ? `?v=${encodeURIComponent(v)}` : ""}`;
+}
+
+// The persisted hide key: always a "page:" key over the canonical page
+// identity. `src` is accepted (old callers pass it) and deliberately
+// ignored — see canonicalPageIdentity above.
+export function videoKeyFor({ pageUrl } = {}) {
+  return `page:${canonicalPageIdentity(pageUrl)}`;
 }
 
 export class HiddenVideos {
@@ -245,18 +323,24 @@ export class HiddenVideos {
 // how disabled sites are stored: one normalised array the content script,
 // the background and the options page all read and write. An entry is
 //   { key, url, pageUrl, title, hiddenAt }
-// where `key` is a videoKeyFor() identity ("src:…" or "page:…"), `url` is
-// the key without its prefix (what the options page shows), `pageUrl` is
-// the page the video was hidden on, `title` the page title at hide time and
-// `hiddenAt` a unix-ms timestamp. The list is capped so a user who hides a
-// video a day cannot grow storage without bound; the oldest hides fall off.
+// where `key` is a videoKeyFor() identity (always "page:…" over the
+// canonical page identity), `url` is the key without its prefix (what the
+// options page shows), `pageUrl` is the page the video was hidden on,
+// `title` the page title at hide time and `hiddenAt` a unix-ms timestamp.
+// The list is capped so a user who hides a video a day cannot grow storage
+// without bound; the oldest hides fall off.
+//
+// Legacy round-3 entries keyed "src:…" (per-load blob / signed media URLs)
+// can never match a video again, so normalisation DROPS them: they vanish
+// from every read, and the next saveHiddenVideos write removes them from
+// storage for good.
 
 export const MAX_HIDDEN_VIDEOS = 500;
 
 export function normalizeHiddenVideoEntry(entry) {
   if (!entry || typeof entry !== "object") return null;
   const key = typeof entry.key === "string" ? entry.key.trim() : "";
-  if (!key.startsWith("src:") && !key.startsWith("page:")) return null;
+  if (!key.startsWith("page:")) return null;
   const bare = key.slice(key.indexOf(":") + 1).trim();
   if (!bare) return null;
   return {
@@ -313,11 +397,11 @@ export async function saveHiddenVideos(hiddenVideos, storage) {
 }
 
 // Hide one video and persist it in one step: builds the key from the
-// video's src/page, merges into the stored list (re-read first, so two
-// tabs hiding different videos do not clobber each other) and returns the
-// stored list.
-export async function hideVideoPersisted({ src, pageUrl, title, hiddenAt } = {}, storage) {
-  const key = videoKeyFor({ src, pageUrl });
+// page's stable identity (the media src is never part of it), merges into
+// the stored list (re-read first, so two tabs hiding different videos do
+// not clobber each other) and returns the stored list.
+export async function hideVideoPersisted({ pageUrl, title, hiddenAt } = {}, storage) {
+  const key = videoKeyFor({ pageUrl });
   const current = await loadHiddenVideos(storage);
   return saveHiddenVideos(
     addHiddenVideo(current, {
@@ -365,6 +449,57 @@ export const FLOATING_BUTTON_VIDEO_QUALITIES = Object.freeze([
   Object.freeze({ id: "480p", label: "480p" }),
   Object.freeze({ id: "360p", label: "360p" }),
 ]);
+
+// --- The video's real quality ladder ---------------------------------------
+// The generic ladder above lists every height LibreGet can ask for, but a
+// given video rarely offers all of them (round 3 offered 2160p/1440p for a
+// video whose real ladder ends at 1080p). When the page itself can say
+// which heights exist — the YouTube player element's
+// getAvailableQualityLevels() is the source the content script reads — the
+// menu must offer only those. Heights arrive as numbers (720), strings
+// ("720p", "hd720") or YouTube's size names ("large" = 480p, …).
+
+const YOUTUBE_QUALITY_HEIGHTS = Object.freeze({
+  hd2160: 2160,
+  hd1440: 1440,
+  hd1080: 1080,
+  hd720: 720,
+  large: 480,
+  medium: 360,
+  small: 240,
+  tiny: 144,
+});
+
+export function qualityHeightForLevel(level) {
+  if (typeof level === "number") return Number.isFinite(level) && level > 0 ? level : null;
+  if (typeof level !== "string") return null;
+  const text = level.trim().toLowerCase();
+  if (!text || text === "auto") return null;
+  if (Object.hasOwn(YOUTUBE_QUALITY_HEIGHTS, text)) return YOUTUBE_QUALITY_HEIGHTS[text];
+  const digits = text.match(/(\d{3,4})/);
+  return digits ? Number(digits[1]) : null;
+}
+
+// The quality options to offer for one video. `levels` is whatever the
+// page reported (see above); when it names at least one ladder height, the
+// result is "Best (highest)" plus exactly the offered heights — Best is
+// always available because it resolves against the real ladder in the app.
+// When nothing reliable is known (null/empty/no recognisable level), the
+// full generic ladder is returned so the menu never breaks or shrinks on
+// a guess.
+export function availableVideoQualityOptions(levels) {
+  if (!Array.isArray(levels)) return [...FLOATING_BUTTON_VIDEO_QUALITIES];
+  const heights = new Set();
+  for (const level of levels) {
+    const height = qualityHeightForLevel(level);
+    if (height) heights.add(height);
+  }
+  if (heights.size === 0) return [...FLOATING_BUTTON_VIDEO_QUALITIES];
+  const offered = FLOATING_BUTTON_VIDEO_QUALITIES.filter(
+    (option) => option.id === "best" || heights.has(Number.parseInt(option.id, 10))
+  );
+  return offered.length > 1 ? offered : [...FLOATING_BUTTON_VIDEO_QUALITIES];
+}
 
 export const FLOATING_BUTTON_AUDIO_FORMATS = Object.freeze([
   Object.freeze({ id: "opus", label: "Opus" }),
@@ -447,10 +582,15 @@ export function buildFloatingButtonSendMessage({ url, platform, referer, title, 
 // first, then the original items (Hide / Never / settings) untouched.
 // Option groups are data, like the rest of the menu — the content script
 // renders them as selectable rows and marks the current choice.
-export function buildFloatingButtonDownloadMenu(domain, selection) {
+export function buildFloatingButtonDownloadMenu(domain, selection, availableLevels) {
   const sel = normalizeDownloadSelection(selection);
   const options = (list, current) =>
     list.map((option) => ({ id: option.id, label: option.label, selected: option.id === current }));
+  // With a known real ladder, offer only its heights; a pending selection
+  // the video does not have falls back to "best" instead of travelling to
+  // the app as an impossible choice.
+  const qualities = availableVideoQualityOptions(availableLevels);
+  const quality = qualities.some((option) => option.id === sel.quality) ? sel.quality : "best";
   const [, ...rest] = buildFloatingButtonMenu(domain);
   return [
     { id: "download", label: "Download video", kind: "action" },
@@ -458,7 +598,7 @@ export function buildFloatingButtonDownloadMenu(domain, selection) {
       id: "video-quality",
       label: "Video quality",
       kind: "options",
-      options: options(FLOATING_BUTTON_VIDEO_QUALITIES, sel.quality),
+      options: options(qualities, quality),
     },
     { id: "download-audio", label: "Download audio", kind: "action" },
     {
@@ -496,6 +636,38 @@ export function floatingButtonCornerStyle(position, rect, buttonSize, viewport, 
   left = Math.min(Math.max(0, left), maxLeft);
   top = Math.min(Math.max(0, top), maxTop);
   return { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` };
+}
+
+// Where the dropdown menu's top-left corner must go (viewport
+// coordinates) so the menu is ALWAYS fully inside the viewport. Default
+// placement mirrors the CSS: right edge aligned with the anchor (the
+// button), opening below it. The result is then clamped inside the
+// viewport with `margin` to spare on the left/right, and flipped above
+// the anchor when it would overflow the bottom (and clamped again if
+// even the flipped spot does not fit). Pure maths — the content script
+// measures the real menu and applies the returned point.
+export function clampMenuPosition({ anchor, menuSize, viewport, margin = 8, gap = 6 } = {}) {
+  const width = Math.max(0, menuSize?.width || 0);
+  const height = Math.max(0, menuSize?.height || 0);
+  const viewWidth = Math.max(0, viewport?.width || 0);
+  const viewHeight = Math.max(0, viewport?.height || 0);
+  const anchorLeft = anchor?.left || 0;
+  const anchorRight = anchor?.right ?? anchorLeft;
+  const anchorTop = anchor?.top || 0;
+  const anchorBottom = anchor?.bottom ?? anchorTop;
+
+  let left = anchorRight - width;
+  let top = anchorBottom + gap;
+  let flipped = false;
+  if (top + height > viewHeight - margin) {
+    top = anchorTop - gap - height;
+    flipped = true;
+  }
+  const maxLeft = Math.max(margin, viewWidth - width - margin);
+  left = Math.min(Math.max(margin, left), maxLeft);
+  const maxTop = Math.max(margin, viewHeight - height - margin);
+  top = Math.min(Math.max(margin, top), maxTop);
+  return { left: Math.round(left), top: Math.round(top), flipped };
 }
 
 // --- Content-script registration (background/service-worker side) ---------

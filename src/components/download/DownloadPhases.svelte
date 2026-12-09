@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
   import type { CommandRecord, StreamInfo } from "$lib/stores/download-store.svelte";
+  import { effectivePhase, type LogActivity } from "$lib/download-status-label";
 
   type Props = {
     phase: string;
@@ -11,6 +12,8 @@
     fragmentCount?: number | null;
     command?: CommandRecord | null;
     downloadMode?: string | null;
+    /** Activity from the item's latest log line (item 11). */
+    activity?: LogActivity;
   };
 
   let {
@@ -22,7 +25,17 @@
     fragmentCount = null,
     command = null,
     downloadMode = null,
+    activity = null,
   }: Props = $props();
+
+  // ITEM 11: the raw phase flips to "stalled" after ~6 s without byte
+  // progress even while the engine is solving JS challenges or waiting to
+  // retry. The DISPLAY phase corrects that from the attempt count and the
+  // latest log line's activity; only a stall with no sign of work keeps
+  // the "Stalled" label.
+  let displayPhase = $derived(
+    effectivePhase({ phase, attempt: command?.attempt ?? null, activity }),
+  );
 
   type Step = "info" | "video" | "audio" | "download" | "merge" | "finish";
 
@@ -42,7 +55,7 @@
 
   let activeIndex = $derived.by(() => {
     const last = steps.length - 1;
-    switch (phase) {
+    switch (displayPhase) {
       case "preparing":
       case "fetching_info":
       case "queued_starting":
@@ -73,7 +86,7 @@
   });
 
   let phaseKey = $derived.by(() => {
-    switch (phase) {
+    switch (displayPhase) {
       case "preparing":
       case "fetching_info":
       case "starting":
@@ -85,10 +98,12 @@
       case "postprocessing":
       case "finalizing":
       case "stalled":
+      case "solving_checks":
+      case "retrying":
       case "downloading_video":
       case "downloading_audio":
       case "queued_starting":
-        return `downloads.phase_${phase}`;
+        return `downloads.phase_${displayPhase}`;
       default:
         return "downloads.phase_downloading";
     }
@@ -124,7 +139,7 @@
 <div class="phases" data-phase={phase}>
   <ol class="phase-rail" aria-label={$t(phaseKey)}>
     {#each steps as step, i (step)}
-      <li class="phase-step" class:done={i < activeIndex} class:active={i === activeIndex} class:stalled={phase === "stalled" && i === activeIndex}>
+      <li class="phase-step" class:done={i < activeIndex} class:active={i === activeIndex} class:stalled={displayPhase === "stalled" && i === activeIndex}>
         <span class="phase-dot" aria-hidden="true">
           {#if i < activeIndex}
             <svg viewBox="0 0 12 12" width="8" height="8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5l2.3 2.3L9.5 4" /></svg>
@@ -135,7 +150,7 @@
     {/each}
   </ol>
   <p class="phase-text">
-    <span class="phase-now" class:phase-warn={phase === "stalled" || phase === "waiting_rate_limit"}>{$t(phaseKey)}</span>
+    <span class="phase-now" class:phase-warn={displayPhase === "stalled" || displayPhase === "waiting_rate_limit"}>{$t(phaseKey)}</span>
     {#each details as d (d)}
       <span class="phase-sep" aria-hidden="true">·</span><span class="phase-detail">{d}</span>
     {/each}

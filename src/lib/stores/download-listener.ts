@@ -73,6 +73,9 @@ type QueueItemInfo = {
   file_count: number | null;
   thumbnail_url: string | null;
   eta_seconds?: number | null;
+  skip_reason?: string | null;
+  warning?: string | null;
+  origin_label?: string | null;
 };
 
 export type BatchFileStatusPayload = {

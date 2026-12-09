@@ -115,3 +115,41 @@ export function sumEstimates(estimates: Iterable<number | null | undefined>): nu
 export function estimateCacheKey(url: string, opts: EstimateOptions): string {
   return `${url}\n${opts.quality}\n${opts.mode}\n${opts.preferredCodec ?? "none"}`;
 }
+
+/**
+ * Estimate label state (round 4, item 15). The label must never go blank
+ * while a run is in flight, and a run where every lookup failed must say
+ * so plainly instead of silently disappearing.
+ *
+ * `totalCount` is fixed when the run starts (computed ONCE from the
+ * fetched list) — the denominator never changes mid-run.
+ */
+export type EstimateRunState = {
+  running: boolean;
+  done: number;
+  totalCount: number;
+  total: number;
+  /** Lookups that threw/timed out during the last completed run. */
+  failures: number;
+};
+
+export type EstimateDisplay =
+  | { kind: "hidden" }
+  | { kind: "progress"; done: number; total: number }
+  | { kind: "total"; total: number }
+  | { kind: "failed" };
+
+export function estimateDisplay(s: EstimateRunState): EstimateDisplay {
+  if (s.running) return { kind: "progress", done: s.done, total: s.totalCount };
+  if (s.done > 0 && s.failures >= s.done) return { kind: "failed" };
+  if (s.totalCount > 0 && s.total > 0) return { kind: "total", total: s.total };
+  return { kind: "hidden" };
+}
+
+/** Short plain-words reason for an estimate failure, for the label. */
+export function estimateFailureReason(error: unknown): string {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  if (/timeout/i.test(msg)) return "timeout";
+  if (/unavailable|not found|private|deleted/i.test(msg)) return "unavailable";
+  return "error";
+}

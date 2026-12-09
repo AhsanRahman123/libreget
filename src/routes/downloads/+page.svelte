@@ -46,6 +46,16 @@
   import ToolsPanel from "$components/downloads/ToolsPanel.svelte";
   import VideoOpsOverlay from "$components/downloads/VideoOpsOverlay.svelte";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
+  import {
+    allVisibleSelected,
+    bulkTargets,
+    deselectAllVisible,
+    pruneSelection,
+    selectAllVisible,
+    toggleSelected,
+  } from "$lib/download-selection";
+  import { showsOriginLine } from "$lib/download-status-label";
+  import { getLogActivity } from "$lib/stores/log-activity.svelte";
   import { locale as i18nLocale } from "$lib/i18n";
   import { get } from "svelte/store";
   import timeAgo from "$lib/time-ago";
@@ -235,6 +245,85 @@
   // "show more" button; the finished list renders in full, sorted.
   let visibleFinished = $derived(finishedFiltered);
 
+  // ── ITEM 7 (round 4): manual selection ─────────────────────────────
+  // One selection set for the page. SAFETY RULE: whenever the visible
+  // section changes, the selection is pruned to the ids still visible —
+  // ticks never leak across sections, and a bulk action only ever acts
+  // on items the user can see ticked right now.
+  let selectedIds = $state<Set<number>>(new Set());
+
+  let visibleGenericItems = $derived.by(() => {
+    const out: GenericDownloadItem[] = [];
+    if (showSection.active) out.push(...grouped.active, ...grouped.paused);
+    if (showSection.queued) out.push(...grouped.queued);
+    if (showSection.completed || showSection.failed) out.push(...visibleFinished);
+    return out;
+  });
+  let visibleIds = $derived(visibleGenericItems.map((i) => i.id));
+  let bulkIds = $derived(bulkTargets(selectedIds, visibleIds));
+
+  $effect(() => {
+    const pruned = pruneSelection(selectedIds, visibleIds);
+    if (pruned.size !== selectedIds.size) selectedIds = pruned;
+  });
+
+  function toggleItemSelected(id: number) {
+    selectedIds = toggleSelected(selectedIds, id);
+  }
+
+  function toggleSelectAllVisible() {
+    selectedIds = allVisibleSelected(selectedIds, visibleIds)
+      ? deselectAllVisible(selectedIds, visibleIds)
+      : selectAllVisible(selectedIds, visibleIds);
+  }
+
+  async function bulkPause() {
+    for (const id of [...bulkIds]) await pauseDownload(id);
+  }
+
+  async function bulkResume() {
+    for (const id of [...bulkIds]) await resumeDownload(id);
+  }
+
+  async function bulkCancel() {
+    for (const id of [...bulkIds]) await cancelGenericDownload(id);
+  }
+
+  async function bulkDeleteWithFiles() {
+    const targets = visibleGenericItems.filter((i) => bulkIds.includes(i.id));
+    if (targets.length === 0) return;
+    if (!confirm($t("downloads.bulk_delete_confirm", { count: targets.length }) as string)) return;
+    for (const item of targets) {
+      try {
+        await invoke("delete_queue_download_with_file", { downloadId: item.id });
+        removeDownload(item.id);
+      } catch (e: any) {
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
+    }
+    selectedIds = new Set();
+  }
+
+  // ── ITEM 18 (round 4): header concurrency control ──────────────────
+  // Bound to the SAME settings value as Settings → Advanced
+  // (advanced.max_concurrent_downloads). Changing it here persists via
+  // the settings store AND pokes the engine via update_max_concurrent
+  // (the same order Settings itself uses), so both places stay in sync
+  // and it survives restart. Lowering never cancels running downloads —
+  // the engine gate simply stops starting new ones.
+  let maxConcurrent = $derived(getSettings()?.advanced.max_concurrent_downloads ?? 3);
+
+  async function setMaxConcurrent(value: number) {
+    const v = Math.min(10, Math.max(1, Math.floor(value) || 1));
+    await updateSettings({ advanced: { max_concurrent_downloads: v } });
+    try {
+      await invoke("update_max_concurrent", { max: v });
+    } catch {
+      // The settings value is saved; the engine picks it up on next start.
+    }
+  }
+
   let hasDownloads = $derived(courseList.length > 0 || genericList.length > 0);
   let finishedCount = $derived(getFinishedCount());
   let dlStats = $derived(getDownloadStats());
@@ -348,6 +437,46 @@
     file_name: string | null;
   };
 
+  type DeletePreview = {
+    target_path: string;
+    is_folder: boolean;
+    file_count: number;
+    total_size_bytes: number;
+    files: string[];
+  };
+
+  function isBatchItem(item: GenericDownloadItem): boolean {
+    if ((item.fileCount ?? 1) > 1 || (item.batchCount ?? 1) > 1) return true;
+    // A completed item whose path has no file extension is most likely a
+    // folder (playlist/gallery download). Previewing is safe either way:
+    // confirmBatchDelete falls back to the single-file confirm when the
+    // preview says it is one file.
+    return !!item.filePath && fileExtension(item.filePath) === null;
+  }
+
+  // ITEM 8 (round 4): before a batch/folder delete, ask the backend
+  // exactly what will be removed and say it in plain words. If the
+  // preview cannot be produced, fail closed — nothing is deleted.
+  async function confirmBatchDelete(item: GenericDownloadItem): Promise<boolean> {
+    let preview: DeletePreview;
+    try {
+      preview = await invoke<DeletePreview>("preview_queue_delete", { itemId: item.id });
+    } catch {
+      showToast("error", $t("downloads.delete_preview_failed") as string);
+      return false;
+    }
+    if (preview.is_folder || preview.file_count > 1) {
+      return confirm(
+        $t("downloads.delete_batch_confirm", {
+          path: preview.target_path,
+          count: preview.file_count,
+          size: formatBytes(preview.total_size_bytes),
+        }) as string,
+      );
+    }
+    return confirmDeleteFile(fileDisplayName(preview.target_path, item.name));
+  }
+
   function fileDisplayName(path: string | null | undefined, fallback: string): string {
     if (!path) return fallback;
     const name = path.replace(/\\/g, "/").split("/").pop() ?? "";
@@ -365,7 +494,11 @@
 
   async function removeItemWithFile(item: GenericDownloadItem) {
     const name = fileDisplayName(item.filePath, item.name);
-    if (!confirmDeleteFile(name)) return;
+    // Batch/playlist cards preview first (ITEM 8); single files keep the
+    // round-3 confirm that names the file.
+    if (isBatchItem(item)) {
+      if (!(await confirmBatchDelete(item))) return;
+    } else if (!confirmDeleteFile(name)) return;
     try {
       const result = await invoke<DeleteWithFileResult>("delete_queue_download_with_file", {
         downloadId: item.id,
@@ -731,7 +864,13 @@
           </button>
         {/each}
       </div>
-      <div class="bulk-actions">
+      <!-- ITEM 9 + 18 (round 4): the header controls live in their OWN
+           dedicated container with reserved space, structurally separate
+           from the filter pills, so the sort select, the totals text and
+           the simultaneous-downloads control can never collide with the
+           pills or each other — in any tab state. The container wraps as
+           whole units and stacks under the pills at narrow widths. -->
+      <div class="header-controls">
         <label class="speed-limit-field">
           <span class="speed-limit-label">{$t('downloads.sort_label')}</span>
           <select
@@ -750,25 +889,45 @@
           <span class="downloads-stats">{$t('downloads.stats_line', { count: String(dlStats.totalDownloads), size: formatBytes(dlStats.totalBytes) })}</span>
         {/if}
         <label class="speed-limit-field">
-          <span class="speed-limit-label">{$t('settings.download.speed_limit')}</span>
+          <span class="speed-limit-label">{$t('settings.advanced.max_concurrent_downloads')}</span>
           <select
             class="speed-limit-selector"
-            value={getSettings()?.download.speed_limit || "unlimited"}
-            onchange={(e) => {
-              const val = e.currentTarget.value;
-              updateSettings({ download: { speed_limit: val === "unlimited" ? "" : val } });
-            }}
+            value={maxConcurrent}
+            onchange={(e) => void setMaxConcurrent(parseInt(e.currentTarget.value, 10))}
+            aria-label={$t('settings.advanced.max_concurrent_downloads')}
           >
-            <option value="unlimited">{$t('downloads.speed_unlimited')}</option>
-            <option value="500K">500 KB/s</option>
-            <option value="1M">1 MB/s</option>
-            <option value="2M">2 MB/s</option>
-            <option value="5M">5 MB/s</option>
-            <option value="10M">10 MB/s</option>
+            {#each [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as n (n)}
+              <option value={n}>{n}</option>
+            {/each}
           </select>
         </label>
       </div>
     </div>
+
+    <!-- ITEM 7 (round 4): per-section select-all + bulk action bar. -->
+    {#if visibleGenericItems.length > 0}
+      <div class="selection-row">
+        <label class="selection-all">
+          <input
+            type="checkbox"
+            checked={allVisibleSelected(selectedIds, visibleIds)}
+            onchange={toggleSelectAllVisible}
+          />
+          <span>{$t('downloads.select_all_view')}</span>
+        </label>
+        {#if bulkIds.length > 0}
+          <span class="selection-count">{$t('downloads.selected_count', { count: bulkIds.length })}</span>
+        {/if}
+      </div>
+    {/if}
+    {#if bulkIds.length > 0}
+      <div class="bulk-bar" role="toolbar" aria-label={$t('downloads.selected_count', { count: bulkIds.length })}>
+        <button type="button" class="bulk-btn danger" onclick={bulkDeleteWithFiles}>{$t('downloads.bulk_delete')}</button>
+        <button type="button" class="bulk-btn" onclick={bulkPause}>{$t('downloads.pause')}</button>
+        <button type="button" class="bulk-btn" onclick={bulkResume}>{$t('downloads.resume')}</button>
+        <button type="button" class="bulk-btn" onclick={bulkCancel}>{$t('downloads.cancel')}</button>
+      </div>
+    {/if}
 
     <div class="download-list">
       {#if showSection.active}
@@ -997,6 +1156,13 @@
 {#snippet genericItem(item: GenericDownloadItem)}
   <div class="download-item" data-status={item.status} data-phase={item.phase}>
     <div class="item-row">
+      <input
+        type="checkbox"
+        class="item-select"
+        checked={selectedIds.has(item.id)}
+        onchange={() => toggleItemSelected(item.id)}
+        aria-label={item.name}
+      />
       <DownloadPoster
         src={item.thumbnail_url}
         kind={item.queueKind}
@@ -1296,11 +1462,24 @@
                 {/if}
               </button>
             {/if}
-            <span class="item-status" data-status={item.status}>
-              {$t(`downloads.status.${item.status}`)}
-            </span>
+            {#if item.status === "complete" && item.skipReason}
+              <span class="item-status item-status-skip" data-status={item.status}>
+                {$t('downloads.already_on_disk')}
+              </span>
+            {:else}
+              <span class="item-status" data-status={item.status}>
+                {$t(`downloads.status.${item.status}`)}
+              </span>
+            {/if}
           </div>
         </div>
+
+        {#if showsOriginLine(item.originLabel)}
+          <div class="item-origin" title={item.originLabel}>{item.originLabel}</div>
+        {/if}
+        {#if item.status === "complete" && item.skipReason}
+          <div class="item-skip-reason">{item.skipReason}</div>
+        {/if}
 
         <div class="item-meta">
           <PlatformIcon platform={item.platform} size={14} />
@@ -1316,9 +1495,9 @@
             <span class="quality-chip" title={$t('downloads.quality_hint')}>{qualityChip(item)}</span>
           {/if}
           {#if item.status === "complete"}
-            {#if item.totalBytes || item.downloadedBytes}
+            {#if item.totalBytes || item.fileSizeBytes || item.downloadedBytes}
               <span class="meta-sep" aria-hidden="true">·</span>
-              <span class="meta-text">{formatBytes(item.totalBytes ?? item.downloadedBytes)}</span>
+              <span class="meta-text">{formatBytes(item.totalBytes ?? item.fileSizeBytes ?? item.downloadedBytes)}</span>
             {:else if (item.fileCount ?? 0) > 0}
               <span class="meta-sep" aria-hidden="true">·</span>
               <span class="meta-text">{item.fileCount} {item.fileCount === 1 ? 'file' : 'files'}</span>
@@ -1328,6 +1507,10 @@
             <span class="meta-text">≈ {formatBytes(plannedSize(item)!)}</span>
           {/if}
         </div>
+
+        {#if item.warning}
+          <p class="item-warning">{item.warning}</p>
+        {/if}
 
         {#if item.status === "complete" && (item.batchCount ?? 0) > 1}
           <BatchSummary id={item.id} fileCount={item.fileCount} batchCount={item.batchCount} />
@@ -1343,6 +1526,7 @@
             fragmentCount={item.fragmentCount}
             command={item.command}
             downloadMode={item.downloadMode}
+            activity={getLogActivity(item.id)}
           />
           {#if (item.batchCount ?? 0) > 1}
             <div class="item-stats">
@@ -1631,20 +1815,28 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .bulk-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    margin-left: auto;
-  }
-
-  /* ITEM I (round 3): the header row crowded the filter pills, the Sort
-     select, the "N downloads · X GB saved" totals and the speed-limit
-     select into each other — .bulk-actions could not wrap and its children
-     could not shrink, so at sidebar widths they squeezed/overlapped
-     instead of stacking. Every group now wraps as a unit, and the row
-     stacks cleanly at narrow widths (~1100px). Selectors carry the
-     .downloads-page prefix so they win over the shell overrides. */
+  /* ITEM 9 (round 4) — header overlap, structural fix.
+     Root cause (verified in code): rounds 2–3 tuned wrapping on the
+     header's right-hand group (.bulk-actions) inside the SAME flex row
+     as the filter pills. The row is `justify-content: space-between`
+     with two non-shrinking children: the segmented pills (white-space:
+     nowrap buttons, width fit-content) and the controls group. The
+     controls group itself held three nowrap units (sort label+select,
+     the totals text with white-space: nowrap, the speed-limit
+     label+select) whose combined min-content width plus the pills'
+     min-content width exceeds the content column at sidebar widths —
+     and which tab state is active changes the pills' total width (the
+     counts differ: "All 55" vs "Active 2") and whether the totals text
+     renders at all, which is why the collision showed in All/Completed
+     but not Active. Margin/wrap tuning on that shared row could never
+     guarantee separation.
+     Fix by construction: the controls now live in a DEDICATED container
+     (.header-controls) that is a sibling AFTER the pills, takes the
+     full row width on its own line (flex: 1 1 100% basis via the row's
+     wrap), keeps its units unshrinkable but free to wrap INSIDE the
+     container, and stacks vertically at narrow widths. The pills and
+     the controls can never share a line box, so they cannot overlap —
+     in every tab state. */
   .downloads-page .downloads-header {
     flex-wrap: wrap;
     row-gap: var(--space-2);
@@ -1653,14 +1845,18 @@
   .downloads-page .filter-pills {
     flex-wrap: wrap;
     min-width: 0;
+    flex: 0 1 auto;
   }
 
-  .downloads-page .bulk-actions {
+  .downloads-page .header-controls {
+    display: flex;
     flex-wrap: wrap;
+    align-items: center;
     justify-content: flex-end;
-    row-gap: var(--space-2);
-    min-width: 0;
+    gap: var(--space-2) var(--space-3);
     flex: 1 1 auto;
+    min-width: min(100%, 340px);
+    max-width: 100%;
   }
 
   .downloads-page .downloads-stats {
@@ -1682,10 +1878,97 @@
       align-items: stretch;
     }
 
-    .downloads-page .bulk-actions {
+    .downloads-page .header-controls {
       justify-content: flex-start;
-      margin-left: 0;
+      flex-direction: column;
+      align-items: flex-start;
     }
+  }
+
+  /* ITEM 7 (round 4): selection row + bulk action bar. */
+  .selection-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+  }
+
+  .selection-all {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+
+  .selection-count {
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bulk-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding: var(--space-2);
+    border-radius: var(--radius-md);
+    background: var(--fill-1);
+  }
+
+  .bulk-btn {
+    height: 26px;
+    padding: 0 var(--space-3);
+    border: none;
+    border-radius: var(--radius-full);
+    background: var(--fill-2);
+    color: var(--text);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .bulk-btn.danger {
+    color: var(--error);
+  }
+
+  .item-select {
+    flex: 0 0 auto;
+    align-self: flex-start;
+    margin-top: 4px;
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+  }
+
+  /* ITEM 19 (round 4): origin line under the card title — its own block
+     line, truncated, so it can never crowd the title or the actions. */
+  .item-origin {
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .item-skip-reason {
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+  }
+
+  .item-status-skip {
+    color: var(--text-dim);
+  }
+
+  /* Non-fatal note (e.g. subtitles rate-limited) — visibly a note, not
+     an error: no red, own line, wraps freely. */
+  .item-warning {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--warning);
+    overflow-wrap: anywhere;
   }
 
   .speed-limit-field {

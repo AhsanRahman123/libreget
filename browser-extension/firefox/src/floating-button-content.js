@@ -93,9 +93,144 @@
     return "generic";
   }
 
-  function videoKeyFor(video) {
-    const src = (video && (video.currentSrc || video.src)) || "";
-    return src ? `src:${src}` : `page:${location.href}`;
+  // The hide identity is the PAGE's stable identity — the canonical watch
+  // URL / video ID — never the video element's src: on YouTube that src is
+  // a per-load blob URL, so a key built from it could never match after a
+  // reload (the round-3 bug). Miniature of canonicalPageIdentity +
+  // videoKeyFor in src/floating-button.js; keep the two in sync.
+  function videoKeyFor() {
+    return `page:${canonicalPageIdentity(location.href)}`;
+  }
+
+  function canonicalPageIdentity(pageUrl) {
+    let url;
+    try {
+      url = new URL(pageUrl);
+    } catch {
+      return pageUrl || "";
+    }
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const base = `${url.protocol}//${host}`;
+    const matches = (domain) => host === domain || host.endsWith(`.${domain}`);
+    if (matches("youtube.com") || matches("youtube-nocookie.com") || host === "youtu.be") {
+      let id = "";
+      if (host === "youtu.be") id = path.split("/")[1] || "";
+      else if (path === "/watch") id = url.searchParams.get("v") || "";
+      else {
+        const m = path.match(/^\/(?:shorts|live|embed|v)\/([\w-]+)/);
+        if (m) id = m[1];
+      }
+      if (id) return `${host === "youtu.be" ? "https://youtube.com" : base}/watch?v=${id}`;
+    }
+    if (matches("tiktok.com")) {
+      const m = path.match(/^\/@[^/]+\/(?:video|photo)\/\d+/);
+      if (m) return `${base}${m[0]}`;
+    }
+    if (matches("instagram.com") || matches("ddinstagram.com")) {
+      const m = path.match(/^\/(?:reel|reels|p|tv)\/[\w-]+/);
+      if (m) return `${base}${m[0]}`;
+    }
+    if (matches("facebook.com")) {
+      if (path === "/watch" && url.searchParams.get("v")) {
+        return `${base}/watch?v=${url.searchParams.get("v")}`;
+      }
+      const m = path.match(/^\/(?:videos|reel)\/\d+/);
+      if (m) return `${base}${m[0]}`;
+    }
+    if (matches("twitter.com") || matches("x.com")) {
+      const m = path.match(/^\/[^/]+\/status\/\d+/);
+      if (m) return `${base}${m[0]}`;
+    }
+    if (matches("vimeo.com")) {
+      const m = path.match(/^\/\d+/);
+      if (m) return `${base}${m[0]}`;
+    }
+    if (matches("bilibili.com")) {
+      const m = path.match(/^\/video\/[\w-]+/);
+      if (m) return `${base}${m[0]}`;
+    }
+    if (matches("twitch.tv")) {
+      const m = path.match(/^\/videos\/\d+/);
+      if (m) return `${base}${m[0]}`;
+    }
+    const v = url.searchParams.get("v");
+    return `${base}${path}${v ? `?v=${encodeURIComponent(v)}` : ""}`;
+  }
+
+  // The heights this video ACTUALLY offers, when the page can say so.
+  // YouTube's player element exposes getAvailableQualityLevels() on the
+  // DOM node itself, which the isolated world can call; its level names
+  // map to heights as in availableVideoQualityOptions in
+  // src/floating-button.js. Anything unknown returns the full generic
+  // ladder, so the menu never shrinks on a guess. Other sites expose no
+  // reliable in-page ladder (a <video>'s videoHeight is only the current
+  // rendition), so they keep the generic ladder too.
+  const YT_QUALITY_HEIGHTS = {
+    hd2160: 2160, hd1440: 1440, hd1080: 1080, hd720: 720,
+    large: 480, medium: 360, small: 240, tiny: 144,
+  };
+
+  function availableVideoQualities() {
+    let heights = null;
+    try {
+      const player = document.querySelector("#movie_player");
+      if (player && typeof player.getAvailableQualityLevels === "function") {
+        const levels = player.getAvailableQualityLevels();
+        if (Array.isArray(levels) && levels.length) {
+          heights = levels
+            .map((level) => {
+              const text = String(level).trim().toLowerCase();
+              if (Object.hasOwn(YT_QUALITY_HEIGHTS, text)) return YT_QUALITY_HEIGHTS[text];
+              const digits = text.match(/(\d{3,4})/);
+              return digits ? Number(digits[1]) : null;
+            })
+            .filter(Boolean);
+          if (!heights.length) heights = null;
+        }
+      }
+    } catch {
+      heights = null;
+    }
+    if (!heights) return VIDEO_QUALITIES;
+    const offered = VIDEO_QUALITIES.filter(
+      (q) => q.id === "best" || heights.includes(Number.parseInt(q.id, 10))
+    );
+    return offered.length > 1 ? offered : VIDEO_QUALITIES;
+  }
+
+  // Where the open menu's top-left corner must go (viewport coordinates)
+  // so it is always fully inside the viewport: default is right-aligned
+  // with the button and below it, clamped in from the left/right edges,
+  // flipped above the button when it would overflow the bottom. Miniature
+  // of clampMenuPosition in src/floating-button.js; keep the two in sync.
+  const MENU_MARGIN = 8;
+  const MENU_GAP = 6;
+
+  function menuViewportPosition(anchorRect, menuRect) {
+    let left = anchorRect.right - menuRect.width;
+    let top = anchorRect.bottom + MENU_GAP;
+    if (top + menuRect.height > innerHeight - MENU_MARGIN) {
+      top = anchorRect.top - MENU_GAP - menuRect.height;
+    }
+    const maxLeft = Math.max(MENU_MARGIN, innerWidth - menuRect.width - MENU_MARGIN);
+    left = Math.min(Math.max(MENU_MARGIN, left), maxLeft);
+    const maxTop = Math.max(MENU_MARGIN, innerHeight - menuRect.height - MENU_MARGIN);
+    top = Math.min(Math.max(MENU_MARGIN, top), maxTop);
+    return { left: Math.round(left), top: Math.round(top) };
+  }
+
+  function positionMenu() {
+    if (!menuEl || !rootEl || !state.menuOpen) return;
+    const anchor = rootEl.getBoundingClientRect();
+    const menuRect = menuEl.getBoundingClientRect();
+    if (!menuRect.width || !menuRect.height) return;
+    const pos = menuViewportPosition(anchor, menuRect);
+    // The menu is absolutely positioned inside .wrap, so translate the
+    // viewport point into wrap-relative offsets.
+    menuEl.style.left = `${pos.left - anchor.left}px`;
+    menuEl.style.top = `${pos.top - anchor.top}px`;
+    menuEl.style.right = "auto";
   }
 
   const state = {
@@ -137,23 +272,26 @@
       state.disabledSites = list.map(normalizeDomain).filter(Boolean);
       // Persisted "Hide on this video" entries: the button consults this
       // set on every refresh, so a hide survives reloads and restarts.
+      // Only "page:" keys can ever match (videoKeyFor builds nothing
+      // else); legacy round-3 "src:" entries are ignored here and dropped
+      // from storage by the module's normalisation on the next write.
       const hidden = Array.isArray(raw?.[HIDDEN_VIDEOS_KEY]) ? raw[HIDDEN_VIDEOS_KEY] : [];
       state.hiddenKeys = new Set(
         hidden
           .map((entry) => (entry && typeof entry.key === "string" ? entry.key : ""))
-          .filter(Boolean)
+          .filter((key) => key.startsWith("page:"))
       );
     } catch {
       // Storage unavailable: fall back to defaults rather than vanish.
     }
   }
 
-  // Persist a hide for `video`: re-read the stored list first so two tabs
-  // hiding different videos do not clobber each other, then merge this
-  // video's entry in (same entry shape as normalizeHiddenVideos in
-  // src/floating-button.js).
-  async function persistHiddenVideo(video) {
-    const key = videoKeyFor(video);
+  // Persist a hide for the current page's video: re-read the stored list
+  // first so two tabs hiding different videos do not clobber each other,
+  // then merge this page's entry in (same entry shape as
+  // normalizeHiddenVideos in src/floating-button.js).
+  async function persistHiddenVideo() {
+    const key = videoKeyFor();
     state.hiddenKeys.add(key);
     try {
       const raw = await chrome.storage.local.get([HIDDEN_VIDEOS_KEY]);
@@ -164,7 +302,14 @@
         title: document.title || "",
         hiddenAt: Date.now(),
       };
-      const next = [entry, ...list.filter((e) => e?.key !== key)].slice(0, 500);
+      // Legacy "src:"-keyed entries are dropped on this write: they can
+      // never match a video again (see videoKeyFor above).
+      const next = [
+        entry,
+        ...list.filter(
+          (e) => typeof e?.key === "string" && e.key.startsWith("page:") && e.key !== key
+        ),
+      ].slice(0, 500);
       await chrome.storage.local.set({ [HIDDEN_VIDEOS_KEY]: next });
     } catch {
       // The in-memory set still hides the button for this session.
@@ -271,9 +416,15 @@
       kind: "options",
       options: options.map((o) => ({ ...o, selected: o.id === current })),
     });
+    // Offer only the qualities this video actually has when the page can
+    // say so (YouTube player); a pending choice the video does not have
+    // falls back to "best" rather than being sent as an impossible pick.
+    const qualities = availableVideoQualities();
+    const quality = qualities.some((q) => q.id === sel.quality) ? sel.quality : "best";
+    if (quality !== sel.quality) state.selection = { ...sel, quality };
     const items = [
       { id: "download", label: "Download video", kind: "action" },
-      group("video-quality", "Video quality", VIDEO_QUALITIES, sel.quality),
+      group("video-quality", "Video quality", qualities, quality),
       { id: "download-audio", label: "Download audio", kind: "action" },
       group("audio-format", "Audio format", AUDIO_FORMATS, sel.audioFormat),
       group("audio-quality", "Audio quality", AUDIO_QUALITIES, sel.audioQuality),
@@ -334,11 +485,20 @@
     state.menuOpen = !state.menuOpen;
     if (state.menuOpen) renderMenu();
     menuEl.classList.toggle("open", state.menuOpen);
+    // Measure the now-visible menu and shift/flip it fully into the
+    // viewport — the CSS default (right-aligned, below) clips off the
+    // left edge when the button sits at the video's top-left.
+    if (state.menuOpen) positionMenu();
   }
 
   function closeMenu() {
     state.menuOpen = false;
-    if (menuEl) menuEl.classList.remove("open");
+    if (menuEl) {
+      menuEl.classList.remove("open");
+      menuEl.style.left = "";
+      menuEl.style.top = "";
+      menuEl.style.right = "";
+    }
   }
 
   function setLabel(text) {
@@ -403,7 +563,7 @@
       return;
     }
     if (id === "hide-video") {
-      if (state.video) await persistHiddenVideo(state.video);
+      if (state.video) await persistHiddenVideo();
       refresh();
       return;
     }
@@ -449,6 +609,9 @@
     top = Math.min(Math.max(0, top), Math.max(0, innerHeight - size.height));
     hostEl.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
     hostEl.style.display = "block";
+    // The button just moved (scroll/resize/reposition): an open menu
+    // must follow it and stay fully inside the viewport.
+    if (state.menuOpen) positionMenu();
   }
 
   function refresh() {
@@ -459,7 +622,7 @@
     }
     const video = findMainVideo();
     state.video = video;
-    if (!video || state.hiddenKeys.has(videoKeyFor(video))) {
+    if (!video || state.hiddenKeys.has(videoKeyFor())) {
       if (hostEl) hostEl.style.display = "none";
       return;
     }

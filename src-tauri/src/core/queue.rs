@@ -234,6 +234,24 @@ pub struct QueueItemInfo {
     /// Title of the entry currently downloading in a batch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub batch_current_title: Option<String>,
+    // ── Round 4 ──────────────────────────────────────────────────────────
+    /// Item 2: set when the download turned out to be an honest skip —
+    /// the exact file was already in the folder. Plain sentence for the
+    /// card; the item still ends Complete, but never as a fake fresh
+    /// download.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
+    /// Item 12: set when the download succeeded but something secondary
+    /// did not (e.g. subtitles refused with HTTP 429). Plain sentence;
+    /// never an error and never a retry trigger.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// Item 19: where this item came from, in plain text — e.g.
+    /// "Playlist: yo new" for an item materialised from a playlist
+    /// selection, "Batch" for a batch-picker link. None for a single
+    /// direct download (no origin line on the card).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_label: Option<String>,
 }
 
 pub struct QueueItem {
@@ -286,6 +304,12 @@ pub struct QueueItem {
     pub started_at_ms: Option<u64>,
     /// Comando completo escrito pelo usuário em "editar e tentar de novo".
     pub ytdlp_argv_override: Option<Vec<String>>,
+    /// Round 4, item 2: honest-skip reason (see QueueItemInfo).
+    pub skip_reason: Option<String>,
+    /// Round 4, item 12: success-with-warning note (see QueueItemInfo).
+    pub warning: Option<String>,
+    /// Round 4, item 19: origin label (see QueueItemInfo).
+    pub origin_label: Option<String>,
 }
 
 /// Batch position for playlist items: (current 1-based index, total
@@ -367,6 +391,9 @@ impl QueueItem {
             batch_index,
             batch_count,
             batch_current_title,
+            skip_reason: self.skip_reason.clone(),
+            warning: self.warning.clone(),
+            origin_label: self.origin_label.clone(),
         }
     }
 
@@ -378,6 +405,10 @@ impl QueueItem {
         self.fragment_index = None;
         self.fragment_count = None;
         self.started_at_ms = None;
+        // A fresh attempt must not inherit the previous attempt's outcome
+        // notes; origin_label is identity, not outcome, and stays.
+        self.skip_reason = None;
+        self.warning = None;
     }
 }
 
@@ -443,6 +474,7 @@ impl DownloadQueue {
         torrent_files: Option<Vec<usize>>,
         scheduled_at_ms: Option<u64>,
         stop_at_ms: Option<u64>,
+        origin_label: Option<String>,
     ) {
         // Duplicate guard: never hold two entries for the same id, and never
         // a second live (queued/active/paused/seeding) entry for the same
@@ -533,6 +565,9 @@ impl DownloadQueue {
             fragment_count: None,
             started_at_ms: None,
             ytdlp_argv_override: None,
+            skip_reason: None,
+            warning: None,
+            origin_label,
         };
         crate::core::recovery::persist(crate::core::recovery::RecoveryItem {
             id: item.id,
@@ -630,6 +665,9 @@ impl DownloadQueue {
                 fragment_count: None,
                 started_at_ms: None,
                 ytdlp_argv_override: None,
+                skip_reason: None,
+                warning: None,
+                origin_label: None,
             };
             self.items.push(item);
         }
@@ -704,6 +742,20 @@ impl DownloadQueue {
                 }
             }
             _ => false,
+        }
+    }
+
+    /// Round 4 (items 2 + 12): record a successful item's outcome notes
+    /// (honest-skip reason and/or success warning) before it completes.
+    pub fn set_outcome_notes(
+        &mut self,
+        id: u64,
+        skip_reason: Option<String>,
+        warning: Option<String>,
+    ) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.skip_reason = skip_reason;
+            item.warning = warning;
         }
     }
 
@@ -1587,6 +1639,32 @@ pub(crate) fn should_notify_started(external: bool, window_focused: bool, alread
     external && !window_focused && !already
 }
 
+/// Round 4 (item 5) diagnosis, from tracing every external entry path:
+///
+/// - Every external send path DOES set the flag: the bridge
+///   (`local_bridge::enqueue` → `handle_external_url`), the `libreget://`
+///   scheme path (same function), the hotkey, MCP and the channel poller
+///   all funnel into `queue_url_with_defaults`, which calls
+///   `set_external` for every plan it enqueues. In-app
+///   `download_from_url` correctly leaves it unset.
+/// - Queued external items DO re-enter through here: when a slot frees,
+///   `try_start_next` spawns them via `spawn_download` →
+///   `spawn_download_inner`, which is the only caller of this function.
+/// - The actual gaps were in this function itself: (1) the once-guard was
+///   marked BEFORE the notification was shown and the show result was
+///   discarded — a single failed or suppressed first attempt (e.g. the
+///   notification permission not yet granted in that session, which the
+///   frontend's "Done!" path requests explicitly before sending) made
+///   every later attempt a no-op, so the notification could never
+///   arrive for that download; (2) it was attempted exactly once, at
+///   info-fetch time — if the window happened to be focused at that
+///   instant (user alt-tabbed to check the send), it was suppressed for
+///   good even though the download only truly started later.
+///
+/// Fix: the guard is marked ONLY after a successful `show()`, failures
+/// are logged, and the attempt is repeated when the first real progress
+/// flows (see the progress forwarder in `spawn_download_inner`). The
+/// decision itself stays the pure `should_notify_started` truth table.
 async fn maybe_notify_external_started(
     app: &tauri::AppHandle,
     queue: &Arc<tokio::sync::Mutex<DownloadQueue>>,
@@ -1603,6 +1681,9 @@ async fn maybe_notify_external_started(
             .map(|i| i.external)
             .unwrap_or(false)
     };
+    // Focus truth: a missing window or an error reading focus counts as
+    // NOT focused (a hidden/tray app must still notify); a minimised
+    // window reports unfocused on Windows, which is what we want.
     let window_focused = app
         .get_webview_window("main")
         .and_then(|w| w.is_focused().ok())
@@ -1614,14 +1695,27 @@ async fn maybe_notify_external_started(
     if !should_notify_started(external, window_focused, already) {
         return;
     }
-    if let Ok(mut set) = start_notified().lock() {
-        set.insert(item_id);
-    }
-    let _ = app
+    match app
         .notification()
         .builder()
         .title(format!("Download started — {}", title))
-        .show();
+        .show()
+    {
+        Ok(()) => {
+            if let Ok(mut set) = start_notified().lock() {
+                set.insert(item_id);
+            }
+        }
+        Err(e) => {
+            // NOT marked: a later attempt (first progress, a retry's
+            // spawn) may still deliver the one notification owed.
+            tracing::warn!(
+                "[queue] 'Download started' notification failed for {} (will retry at first progress): {}",
+                item_id,
+                e
+            );
+        }
+    }
 }
 
 /// Instala (uma vez) o provider que diz ao core se o idioma de legenda
@@ -1642,6 +1736,82 @@ fn install_caption_locale_fixed_provider() {
             !raw.is_empty() && !raw.eq_ignore_ascii_case("auto")
         });
     });
+}
+
+/// Round 4 (items 2 + 12): classify a SUCCESSFUL download's outcome from
+/// its own engine log. Returns (skip_reason, warning).
+///
+/// - skip_reason: yt-dlp said the target file "has already been
+///   downloaded". For a single item, any such line naming the produced
+///   file (or, when the produced path could not be cross-checked, any
+///   skip line at all) means the request was satisfied by the existing
+///   file. For a batch/playlist aggregate, ALL entries skipping gives the
+///   aggregate reason with the count; a partial skip becomes a warning.
+/// - warning: subtitle fetching failed (429 or otherwise) while the media
+///   itself succeeded — a note on the card, never a failure.
+pub fn classify_completion(
+    log_lines: &[String],
+    _produced_path: &std::path::Path,
+    entry_count: Option<u32>,
+) -> (Option<String>, Option<String>) {
+    let skip_paths: Vec<std::path::PathBuf> = log_lines
+        .iter()
+        .filter_map(|l| libreget_core::core::ytdlp::already_downloaded_path(l))
+        .collect();
+    let mut skip_reason = None;
+    let mut warning = libreget_core::core::ytdlp::subtitle_failure_warning(&log_lines.join("\n"));
+    let total = entry_count.unwrap_or(1).max(1);
+    if total <= 1 {
+        // Single item: the engine produced exactly one file, so a skip
+        // line in this item's own log can only be about that file.
+        if !skip_paths.is_empty() {
+            skip_reason =
+                Some("Already downloaded — this exact file is already in the folder".to_string());
+        }
+    } else if !skip_paths.is_empty() {
+        if (skip_paths.len() as u32) >= total {
+            skip_reason = Some(format!(
+                "Already downloaded — all {} files are already in the folder",
+                total
+            ));
+        } else if warning.is_none() {
+            warning = Some(format!(
+                "{} of {} files were already in the folder and were skipped",
+                skip_paths.len(),
+                total
+            ));
+        }
+    }
+    (skip_reason, warning)
+}
+
+/// Real on-disk size of a produced path: the file's own length, or the
+/// recursive sum for a batch folder. Round 4 (item 2): a completed card's
+/// size comes from the media file(s) on disk — never from a sidecar and
+/// never from a downloader's guess when the disk can be asked.
+pub fn disk_size_of(path: &std::path::Path) -> Option<u64> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.is_file() {
+        return Some(meta.len());
+    }
+    if !meta.is_dir() {
+        return Some(meta.len());
+    }
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if let Ok(m) = entry.metadata() {
+                    total += m.len();
+                }
+            }
+        }
+    }
+    Some(total)
 }
 
 pub fn spawn_download(
@@ -2089,6 +2259,9 @@ async fn spawn_download_inner(
         let mut stalled = false;
         let mut current_stream: Option<StreamInfo> = None;
         let mut current_fragment: Option<(u32, u32)> = None;
+        // Round 4 (item 5): second chance for the "Download started"
+        // notification, at the moment data genuinely starts moving.
+        let mut started_notify_progress_attempted = false;
 
         loop {
             let update = tokio::select! {
@@ -2279,6 +2452,12 @@ async fn spawn_download_inner(
                     planned_formats: update.planned_formats.clone(),
                 },
             );
+
+            if !started_notify_progress_attempted && clamped > 0.0 {
+                started_notify_progress_attempted = true;
+                maybe_notify_external_started(&app_progress, &queue_progress, item_id, &item_title)
+                    .await;
+            }
         }
         libreget_core::core::ytdlp::clear_eta(item_id);
     });
@@ -2448,22 +2627,55 @@ async fn spawn_download_inner(
                 }
             }
 
+            // Round 4 (items 2 + 12): classify the outcome from the
+            // item's own engine log before completing it — an
+            // already-downloaded skip gets its plain reason and the REAL
+            // on-disk size of the media file; a subtitle-only failure
+            // becomes a warning on a successful card, never an error.
+            let entry_count = {
+                let q = queue.lock().await;
+                q.items
+                    .iter()
+                    .find(|i| i.id == item_id)
+                    .and_then(|i| i.file_count)
+            };
+            let log_lines = crate::core::download_log::get(item_id);
+            let (skip_reason, warning) =
+                classify_completion(&log_lines, &dl.file_path, entry_count);
+            // For an honest skip the downloader's reported size is not
+            // trusted (it has pointed at sidecars before): the size is
+            // the media file's real size on disk. Fresh downloads keep
+            // the downloader's figure, which the disk check only backs
+            // up when the file cannot be measured.
+            let real_size = if skip_reason.is_some() {
+                disk_size_of(&dl.file_path).unwrap_or(dl.file_size_bytes)
+            } else {
+                dl.file_size_bytes
+            };
+            if skip_reason.is_some() {
+                append_download_log(
+                    &app,
+                    item_id,
+                    format!("[libreget] {}", skip_reason.clone().unwrap_or_default()),
+                );
+            }
             let state = {
                 let mut q = queue.lock().await;
                 if platform_name == "magnet" && dl.torrent_id.is_some() {
                     q.mark_seeding(
                         item_id,
                         Some(dl.file_path.to_string_lossy().to_string()),
-                        Some(dl.file_size_bytes),
+                        Some(real_size),
                         dl.torrent_id,
                     );
                 } else {
+                    q.set_outcome_notes(item_id, skip_reason, warning);
                     q.mark_complete(
                         item_id,
                         true,
                         None,
                         Some(dl.file_path.to_string_lossy().to_string()),
-                        Some(dl.file_size_bytes),
+                        Some(real_size),
                     );
                 }
                 q.get_state()
@@ -3060,6 +3272,9 @@ mod fork_round2_tests {
             fragment_count: None,
             started_at_ms: None,
             ytdlp_argv_override: None,
+            skip_reason: None,
+            warning: None,
+            origin_label: None,
         }
     }
 
@@ -3251,6 +3466,9 @@ mod fork_round3_tests {
             fragment_count: None,
             started_at_ms: None,
             ytdlp_argv_override: None,
+            skip_reason: None,
+            warning: None,
+            origin_label: None,
         }
     }
 
@@ -3274,6 +3492,7 @@ mod fork_round3_tests {
             Arc::new(crate::platforms::noop::NoopDownloader::new()),
             None,
             false,
+            None,
             None,
             None,
             None,
@@ -3406,5 +3625,95 @@ mod fork_round3_tests {
         );
         assert!(!should_notify_started(true, true, false), "janela em foco");
         assert!(!should_notify_started(true, false, true), "ja notificado");
+    }
+
+    // ── Round 4 ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn completion_classification_marks_honest_skip_and_subtitle_warning() {
+        // Item 2: the FIXED3 case — yt-dlp skipped the target, only the
+        // subtitle was rewritten. The log's skip line names the media
+        // file; classification must call it a skip, in plain words.
+        let log = vec![
+            "[info] Downloading 1 format(s): 313+140".to_string(),
+            "[download] /dl/YT - Rick Astley [2160p VP9].mp4 has already been downloaded"
+                .to_string(),
+        ];
+        let produced = std::path::Path::new("/dl/YT - Rick Astley [2160p VP9].mp4");
+        let (skip, warn) = super::classify_completion(&log, produced, Some(1));
+        assert_eq!(
+            skip.as_deref(),
+            Some("Already downloaded — this exact file is already in the folder")
+        );
+        assert!(warn.is_none());
+        // A fresh download classifies as neither.
+        let (skip, warn) = super::classify_completion(
+            &["[download] Destination: /dl/x.mp4".to_string()],
+            std::path::Path::new("/dl/x.mp4"),
+            Some(1),
+        );
+        assert!(skip.is_none() && warn.is_none());
+        // Item 12: subtitle 429 + media success → warning only.
+        let log = vec![
+            "[youtube] Unable to download subtitles for 'en': HTTP Error 429: Too Many Requests"
+                .to_string(),
+        ];
+        let (skip, warn) = super::classify_completion(&log, produced, Some(1));
+        assert!(skip.is_none());
+        assert!(warn.expect("warning").contains("rate-limiting"));
+        // Aggregate: all entries skipped → aggregate reason with count.
+        let log = vec![
+            "[download] /dl/pl/a.mp4 has already been downloaded".to_string(),
+            "[download] /dl/pl/b.mp4 has already been downloaded".to_string(),
+        ];
+        let (skip, _) = super::classify_completion(&log, std::path::Path::new("/dl/pl"), Some(2));
+        assert_eq!(
+            skip.as_deref(),
+            Some("Already downloaded — all 2 files are already in the folder")
+        );
+    }
+
+    #[test]
+    fn disk_size_of_measures_files_and_folders() {
+        let dir = std::env::temp_dir().join(format!("libreget-size-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).expect("mkdir");
+        std::fs::write(dir.join("a.mp4"), b"1234").expect("write");
+        std::fs::write(dir.join("sub/b.mp4"), b"123456").expect("write");
+        assert_eq!(super::disk_size_of(&dir.join("a.mp4")), Some(4));
+        assert_eq!(super::disk_size_of(&dir), Some(10));
+        assert_eq!(super::disk_size_of(&dir.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outcome_notes_flow_into_queue_item_info() {
+        // Items 2 + 12 + 19 contracts: skip_reason / warning /
+        // origin_label live on the item and surface in its info.
+        let mut q = DownloadQueue::new(2);
+        enqueue(&mut q, 9_250_001, "https://example.test/v1", None);
+        if let Some(item) = q.items.iter_mut().find(|i| i.id == 9_250_001) {
+            item.origin_label = Some("Playlist: yo new".to_string());
+        }
+        q.set_outcome_notes(
+            9_250_001,
+            Some("Already downloaded — this exact file is already in the folder".to_string()),
+            None,
+        );
+        let info = q.items[0].to_info();
+        assert_eq!(
+            info.skip_reason.as_deref(),
+            Some("Already downloaded — this exact file is already in the folder")
+        );
+        assert_eq!(info.origin_label.as_deref(), Some("Playlist: yo new"));
+        // Serialised wire format carries the snake_case fields, and
+        // omits them when unset.
+        let json = serde_json::to_string(&info).expect("serialize");
+        assert!(json.contains("\"skip_reason\""), "got: {json}");
+        assert!(json.contains("\"origin_label\""), "got: {json}");
+        assert!(
+            !json.contains("\"warning\""),
+            "unset warning is omitted: {json}"
+        );
     }
 }

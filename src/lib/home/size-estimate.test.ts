@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   estimateCacheKey,
+  estimateDisplay,
   estimateFormatSize,
   sumEstimates,
   type EstimableFormat,
@@ -54,5 +55,36 @@ describe("sumEstimates / estimateCacheKey", () => {
     const b = estimateCacheKey("https://x/1", { quality: "1080p", mode: "auto" });
     expect(a).not.toBe(b);
     expect(a).toBe(estimateCacheKey("https://x/1", { quality: "720p", mode: "auto" }));
+  });
+});
+
+describe("estimateDisplay (item 15)", () => {
+  it("always shows live progress while a run is in flight — never blank", () => {
+    expect(estimateDisplay({ running: true, done: 0, totalCount: 47, total: 0, failures: 0 }))
+      .toEqual({ kind: "progress", done: 0, total: 47 });
+    expect(estimateDisplay({ running: true, done: 46, totalCount: 47, total: 5, failures: 0 }))
+      .toEqual({ kind: "progress", done: 46, total: 47 });
+  });
+
+  it("the denominator is whatever the run started with (fixed at fetch time)", () => {
+    // A mid-run selection change must not rewrite a running label: the run
+    // state carries its own totalCount from start to finish.
+    const midRun = { running: true, done: 45, totalCount: 47, total: 10, failures: 0 };
+    expect(estimateDisplay(midRun)).toEqual({ kind: "progress", done: 45, total: 47 });
+  });
+
+  it("a run where every lookup failed says so instead of vanishing", () => {
+    expect(estimateDisplay({ running: false, done: 3, totalCount: 3, total: 0, failures: 3 }))
+      .toEqual({ kind: "failed" });
+  });
+
+  it("a finished run with a total shows the total", () => {
+    expect(estimateDisplay({ running: false, done: 3, totalCount: 3, total: 1234, failures: 1 }))
+      .toEqual({ kind: "total", total: 1234 });
+  });
+
+  it("nothing to estimate stays hidden", () => {
+    expect(estimateDisplay({ running: false, done: 0, totalCount: 0, total: 0, failures: 0 }))
+      .toEqual({ kind: "hidden" });
   });
 });

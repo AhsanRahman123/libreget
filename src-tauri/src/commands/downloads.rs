@@ -183,6 +183,38 @@ pub struct PlaylistEntryInfo {
     pub index: u32,
     pub title: String,
     pub url: String,
+    /// Round 4 (item 17): true when the entry cannot be downloaded —
+    /// deleted/private/placeholder title or no usable URL — so the
+    /// picker can start it unticked and out of the selected count.
+    pub unavailable: bool,
+    /// Round 4 (item 19): the entry's own thumbnail, so the playlist
+    /// picker shows the video itself, not a bare link. The flat
+    /// playlist fetch carries no thumbnail field, so for YouTube
+    /// entries it is derived from the video id; `None` elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+}
+
+/// Round 4 (item 17): is this flat-playlist entry unavailable? Matches
+/// what `ytdlp::get_playlist_info` actually yields for dead entries:
+/// yt-dlp flat output carries the literal titles "[Deleted video]" /
+/// "[Private video]" for removed entries, an empty title when the entry
+/// has none, and `parse_playlist_dump` substitutes "unknown" when the
+/// title field is absent. An entry with no usable (http/magnet) URL is
+/// likewise unavailable.
+pub fn playlist_entry_unavailable(title: &str, url: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty()
+        || t == "[Deleted video]"
+        || t == "[Private video]"
+        || t == "NA"
+        || t == "N/A"
+        || t.eq_ignore_ascii_case("unknown")
+    {
+        return true;
+    }
+    let u = url.trim();
+    !(u.starts_with("http://") || u.starts_with("https://") || u.starts_with("magnet:"))
 }
 
 #[derive(Clone, Serialize)]
@@ -845,10 +877,20 @@ pub async fn playlist_entries(url: String) -> Result<Vec<PlaylistEntryInfo>, Str
     Ok(entries
         .into_iter()
         .enumerate()
-        .map(|(i, e)| PlaylistEntryInfo {
-            index: (i + 1) as u32,
-            title: e.title,
-            url: e.url,
+        .map(|(i, e)| {
+            let unavailable = playlist_entry_unavailable(&e.title, &e.url);
+            let thumbnail_url = if unavailable {
+                None
+            } else {
+                youtube_thumbnail_for_url(&e.url)
+            };
+            PlaylistEntryInfo {
+                index: (i + 1) as u32,
+                title: e.title,
+                url: e.url,
+                unavailable,
+                thumbnail_url,
+            }
         })
         .collect())
 }
@@ -897,6 +939,249 @@ fn apply_playlist_selection(
     }
     info.available_qualities = filtered;
     Ok(Some(info))
+}
+
+/// One playlist entry chosen by the user, ready to become its OWN queue
+/// item (round 4, item 19). Selections no longer ride inside one opaque
+/// aggregate playlist item: each selected entry materialises as an
+/// individual queue item with its own title, thumbnail and URL, governed
+/// by the same spawn gate and concurrency limit as any single download.
+#[cfg(not(target_os = "android"))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectedEntry {
+    pub index: u32,
+    pub title: String,
+    pub url: String,
+    pub thumbnail_url: Option<String>,
+}
+
+/// The `list=` playlist id carried by a URL, if any (round 4, item 4).
+#[cfg(not(target_os = "android"))]
+pub fn extract_list_param(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    parsed
+        .query_pairs()
+        .find(|(k, v)| k == "list" && !v.is_empty())
+        .map(|(_, v)| v.into_owned())
+}
+
+/// Where a playlist selection can be resolved from (round 4, item 4 —
+/// the watch-URL join). Pure decision logic, unit-tested; the fetch
+/// itself happens in `download_from_url`.
+#[cfg(not(target_os = "android"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionSource {
+    /// Cached info already IS the playlist: filter it.
+    CachedPlaylist,
+    /// Cached info is a single video, but the URL carries a playlist id:
+    /// resolve the playlist through `get_playlist_info` and apply the
+    /// selection against THAT.
+    FetchPlaylist,
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn selection_source(cached_is_playlist: bool, url: &str) -> Result<SelectionSource, String> {
+    if cached_is_playlist {
+        return Ok(SelectionSource::CachedPlaylist);
+    }
+    if extract_list_param(url).is_some() {
+        return Ok(SelectionSource::FetchPlaylist);
+    }
+    Err(
+        "Playlist selection could not be applied: this URL did not resolve to a playlist and carries no playlist (list=) of its own. Refusing to download just the single item."
+            .to_string(),
+    )
+}
+
+/// Entries of a cached playlist MediaInfo as (index, title, url,
+/// thumbnail). Labels are `"<n>. <title>"` for playlists (see the
+/// playlist builders); the prefix is stripped for the item title.
+#[cfg(not(target_os = "android"))]
+fn entries_from_cached_info(info: &MediaInfo) -> Vec<SelectedEntry> {
+    info.available_qualities
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let label = q.label.trim();
+            let title = match label.split_once(". ") {
+                Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) => rest.to_string(),
+                _ => label.to_string(),
+            };
+            SelectedEntry {
+                index: (i + 1) as u32,
+                title,
+                url: q.url.clone(),
+                thumbnail_url: youtube_thumbnail_for_url(&q.url),
+            }
+        })
+        .collect()
+}
+
+/// YouTube's per-video thumbnail, derivable from the entry's video id —
+/// the flat playlist fetch carries no thumbnail field.
+#[cfg(not(target_os = "android"))]
+fn youtube_thumbnail_for_url(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let id = if host.contains("youtu.be") {
+        parsed
+            .path()
+            .trim_matches('/')
+            .split('/')
+            .next()
+            .map(|s| s.to_string())
+    } else if host.contains("youtube") {
+        parsed
+            .query_pairs()
+            .find(|(k, _)| k == "v")
+            .map(|(_, v)| v.into_owned())
+    } else {
+        None
+    }?;
+    if id.is_empty() {
+        None
+    } else {
+        Some(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", id))
+    }
+}
+
+/// Filter (index, title, url, thumbnail) entries to the user's 1-based
+/// selection. Matching nothing is an explicit error, never a silent
+/// fall-back to the whole list or the single video.
+#[cfg(not(target_os = "android"))]
+pub fn filter_selected_entries(
+    entries: &[SelectedEntry],
+    playlist_items: &[u32],
+) -> Result<Vec<SelectedEntry>, String> {
+    let set: std::collections::HashSet<u32> = playlist_items.iter().copied().collect();
+    let chosen: Vec<SelectedEntry> = entries
+        .iter()
+        .filter(|e| set.contains(&e.index))
+        .cloned()
+        .collect();
+    if chosen.is_empty() {
+        return Err(
+            "Playlist selection could not be applied: none of the selected items exist in this playlist."
+                .to_string(),
+        );
+    }
+    Ok(chosen)
+}
+
+/// Round 4 (item 3) defence in depth: the two halves of "Download both"
+/// are two separate `download_from_url` calls, dispatched sequentially
+/// by the frontend with the SAME selection on the first (video) call.
+/// If the audio companion call arrives without a selection, the most
+/// recent selection recorded for the same URL + output folder (within a
+/// short window — the halves are dispatched seconds apart) is applied
+/// to it, so the audio half can never silently walk the whole playlist
+/// the way it did in FIXED3 test 8.
+#[cfg(not(target_os = "android"))]
+static RECENT_SELECTIONS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (Vec<u32>, std::time::Instant)>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(not(target_os = "android"))]
+fn recent_selections(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, (Vec<u32>, std::time::Instant)>> {
+    RECENT_SELECTIONS.get_or_init(|| std::sync::Mutex::new(Default::default()))
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn record_recent_selection(url: &str, output_dir: &str, selection: &[u32]) {
+    if selection.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = recent_selections().lock() {
+        map.insert(
+            format!("{}\n{}", url, output_dir),
+            (selection.to_vec(), std::time::Instant::now()),
+        );
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn recent_selection(url: &str, output_dir: &str) -> Option<Vec<u32>> {
+    let map = recent_selections().lock().ok()?;
+    let (sel, at) = map.get(&format!("{}\n{}", url, output_dir))?;
+    if at.elapsed() < std::time::Duration::from_secs(60) {
+        Some(sel.clone())
+    } else {
+        None
+    }
+}
+
+/// Enqueue one queue item per selected entry (round 4, item 19). Every
+/// item carries the entry's own URL and title, a preview MediaInfo (its
+/// thumbnail; the real info is fetched when the item starts, like any
+/// single download), the request's mode/quality, and the origin label
+/// ("Playlist: <title>"). Returns the new item ids in selection order.
+/// Entries already queued in the same mode are skipped by the queue's
+/// own duplicate guard and by the explicit check here.
+#[cfg(not(target_os = "android"))]
+#[allow(clippy::too_many_arguments)]
+pub fn enqueue_selected_entries(
+    q: &mut queue::DownloadQueue,
+    first_id: u64,
+    entries: &[SelectedEntry],
+    platform_name: &str,
+    output_dir: &str,
+    download_mode: Option<String>,
+    quality: Option<String>,
+    referer: Option<String>,
+    downloader: Arc<dyn crate::platforms::traits::PlatformDownloader>,
+    ytdlp_path: Option<std::path::PathBuf>,
+    cookie_slug: Option<String>,
+    custom_ytdlp_args: Option<Vec<String>>,
+    scheduled_at: Option<u64>,
+    stop_at: Option<u64>,
+    origin_label: Option<String>,
+) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for (i, entry) in entries.iter().enumerate() {
+        if q.has_url_with_mode(&entry.url, download_mode.as_deref()) {
+            continue;
+        }
+        let id = q.next_available_id(first_id + i as u64);
+        let preview = MediaInfo {
+            title: entry.title.clone(),
+            author: String::new(),
+            platform: platform_name.to_string(),
+            duration_seconds: None,
+            thumbnail_url: entry.thumbnail_url.clone(),
+            available_qualities: Vec::new(),
+            media_type: MediaType::Video,
+            file_size_bytes: None,
+        };
+        q.enqueue(
+            id,
+            entry.url.clone(),
+            platform_name.to_string(),
+            entry.title.clone(),
+            output_dir.to_string(),
+            download_mode.clone(),
+            quality.clone(),
+            None,
+            referer.clone(),
+            None,
+            None,
+            None,
+            Some(preview),
+            None,
+            None,
+            downloader.clone(),
+            ytdlp_path.clone(),
+            false,
+            cookie_slug.clone(),
+            custom_ytdlp_args.clone(),
+            None,
+            scheduled_at,
+            stop_at,
+            origin_label.clone(),
+        );
+        ids.push(id);
+    }
+    ids
 }
 
 #[cfg(not(target_os = "android"))]
@@ -977,11 +1262,145 @@ pub async fn download_from_url(
     let title = url.clone();
     let ytdlp_path = ytdlp::find_ytdlp_cached().await;
 
+    // ── Round 4 (items 4 + 19 + 3): a playlist selection materialises as
+    // ONE QUEUE ITEM PER SELECTED ENTRY — never one opaque aggregate.
+    // The selection is resolved from the cached playlist info when there
+    // is one, and otherwise (watch URL: the cached info is the single
+    // video) by joining through `get_playlist_info` on the URL's list=
+    // id. An audio companion call that arrives without a selection
+    // inherits the selection recorded moments earlier for the same URL.
+    let mut effective_selection: Option<Vec<u32>> =
+        playlist_items.clone().filter(|s| !s.is_empty());
+    if effective_selection.is_none() && download_mode.as_deref() == Some("audio") {
+        effective_selection = recent_selection(&url, &output_dir);
+    }
+    if let Some(sel) = effective_selection.clone() {
+        let cached = queue::try_get_cached_info(&url).await;
+        let cached_is_playlist = cached
+            .as_ref()
+            .map(|i| i.media_type == MediaType::Playlist)
+            .unwrap_or(false);
+        let (chosen, playlist_title) = match selection_source(cached_is_playlist, &url) {
+            Ok(SelectionSource::CachedPlaylist) => {
+                // apply_playlist_selection stays the cached-playlist
+                // filter contract (explicit errors, never a silent drop);
+                // the filtered info's entries become the items.
+                match apply_playlist_selection(cached, &Some(sel.clone())) {
+                    Ok(Some(info)) => {
+                        let title = info.title.clone();
+                        (entries_from_cached_info(&info), title)
+                    }
+                    Ok(None) => {
+                        return Err(
+                            "Playlist selection could not be applied: no playlist info is cached for this URL."
+                                .to_string(),
+                        )
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(SelectionSource::FetchPlaylist) => {
+                let Some(yp) = ytdlp_path.clone() else {
+                    return Err("yt-dlp unavailable".to_string());
+                };
+                match ytdlp::get_playlist_info(&yp, &url, &[]).await {
+                    Ok((plist_title, raw_entries)) => {
+                        let entries: Vec<SelectedEntry> = raw_entries
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, e)| SelectedEntry {
+                                index: (i + 1) as u32,
+                                thumbnail_url: youtube_thumbnail_for_url(&e.url),
+                                title: e.title,
+                                url: e.url,
+                            })
+                            .collect();
+                        match filter_selected_entries(&entries, &sel) {
+                            Ok(c) => (c, plist_title),
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "Playlist selection could not be applied: could not load the playlist for this URL: {}",
+                            e
+                        ))
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        };
+        record_recent_selection(&url, &output_dir, &sel);
+        let origin_label = if playlist_title.trim().is_empty() {
+            "Playlist".to_string()
+        } else {
+            format!("Playlist: {}", playlist_title)
+        };
+        let (new_ids, state_to_emit) = {
+            let mut q = download_queue.lock().await;
+            let ids = enqueue_selected_entries(
+                &mut q,
+                download_id,
+                &chosen,
+                &platform_name,
+                &output_dir,
+                download_mode.clone(),
+                quality.clone(),
+                referer.clone(),
+                downloader.clone(),
+                ytdlp_path.clone(),
+                cookie_slug.clone(),
+                custom_ytdlp_args.clone(),
+                scheduled_at,
+                stop_at,
+                Some(origin_label),
+            );
+            let next_ids = q.next_queued_ids();
+            for nid in &next_ids {
+                q.mark_active(*nid);
+            }
+            (ids, q.get_state())
+        };
+        if new_ids.is_empty() {
+            return Err("Download already in progress for this URL".to_string());
+        }
+        for id in &new_ids {
+            queue::set_audio_format_override(*id, audio_format.clone());
+        }
+        emit_queue_state_from_state(&app, state_to_emit);
+        let q_clone = download_queue.clone();
+        let app_clone = app.clone();
+        let start_ids = new_ids.clone();
+        tokio::spawn(async move {
+            let ids_to_start = {
+                let q = q_clone.lock().await;
+                q.items
+                    .iter()
+                    .filter(|i| i.status == queue::QueueStatus::Active)
+                    .filter(|i| start_ids.contains(&i.id))
+                    .map(|i| i.id)
+                    .collect::<Vec<_>>()
+            };
+            for nid in ids_to_start {
+                let a = app_clone.clone();
+                let qc = q_clone.clone();
+                tokio::spawn(async move {
+                    queue::spawn_download(a, qc, nid).await;
+                });
+            }
+        });
+        tracing::debug!("[perf] download_from_url took {:?}", _timer_start.elapsed());
+        return Ok(DownloadStarted {
+            id: new_ids[0],
+            title: playlist_title,
+        });
+    }
+
     let cached_info = {
         let info = queue::try_get_cached_info(&url).await;
-        // Seleção de playlist não honrada = erro explícito (item B); sem
-        // seleção, o info em cache segue intacto.
-        match apply_playlist_selection(info, &playlist_items) {
+        // Sem seleção, o info em cache segue intacto (o caminho agregado
+        // de playlist inteira, sem itens marcados, continua como estava).
+        match apply_playlist_selection(info, &None) {
             Ok(info) => info,
             Err(e) => {
                 tracing::debug!("[perf] download_from_url took {:?}", _timer_start.elapsed());
@@ -1016,6 +1435,7 @@ pub async fn download_from_url(
             torrent_files,
             scheduled_at,
             stop_at,
+            None,
         );
         // Round 3 (Home item E): formato de áudio POR download (opus/m4a/
         // mp3 do seletor do Home) — o override da fila vence a setting
@@ -1165,6 +1585,7 @@ pub async fn download_with_custom_args(
             false,
             cookie_slug,
             Some(custom_args),
+            None,
             None,
             None,
             None,
@@ -1574,6 +1995,137 @@ fn delete_recorded_file(path: Option<&str>) -> DeleteFileStatus {
     }
 }
 
+/// Round 4 (item 8): exactly what a delete-with-file would remove for a
+/// recorded path — the preview the confirm dialog shows, and the list
+/// the delete itself consumes. ONE enumeration function for both, so
+/// what was previewed is what gets deleted.
+#[derive(Clone, Serialize)]
+pub struct DeletePreview {
+    pub target_path: String,
+    pub is_folder: bool,
+    pub file_count: u32,
+    pub total_size_bytes: u64,
+    pub files: Vec<String>,
+}
+
+/// Enumerate the files an item produced at `path`: the file itself for a
+/// single download; every file under the folder (recursively) for a
+/// batch/playlist item. A missing path enumerates to an empty list —
+/// graceful, never an error. Directories themselves are not listed;
+/// deletion removes the enumerated files and then any folders left
+/// empty, so a file the item did NOT produce (a foreign file sharing
+/// the folder) is never taken.
+pub fn enumerate_produced_files(path: &std::path::Path) -> DeletePreview {
+    let target = path.to_string_lossy().to_string();
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => {
+            return DeletePreview {
+                target_path: target,
+                is_folder: false,
+                file_count: 0,
+                total_size_bytes: 0,
+                files: Vec::new(),
+            }
+        }
+    };
+    if meta.is_file() {
+        return DeletePreview {
+            target_path: target,
+            is_folder: false,
+            file_count: 1,
+            total_size_bytes: meta.len(),
+            files: vec![path.to_string_lossy().to_string()],
+        };
+    }
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    if let Ok(m) = entry.metadata() {
+                        total += m.len();
+                    }
+                    files.push(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    files.sort();
+    DeletePreview {
+        target_path: target,
+        is_folder: true,
+        file_count: files.len() as u32,
+        total_size_bytes: total,
+        files,
+    }
+}
+
+/// Delete exactly the files `enumerate_produced_files` listed (plus each
+/// file's `.part` / `.resume.json` sidecars), then remove folders left
+/// empty — deepest first, and the target folder itself only if it ends
+/// up empty. A folder holding anything the item did not produce keeps
+/// that content and stays on disk.
+fn delete_enumerated_files(preview: &DeletePreview) {
+    for f in &preview.files {
+        delete_downloaded_path(f);
+    }
+    if preview.is_folder {
+        // Collect candidate dirs (target + every parent dir of a deleted
+        // file up to the target), deepest first; remove only empties.
+        let target = std::path::Path::new(&preview.target_path);
+        let mut dirs: Vec<std::path::PathBuf> = vec![target.to_path_buf()];
+        for f in &preview.files {
+            let mut cur = std::path::Path::new(f).parent().map(|p| p.to_path_buf());
+            while let Some(d) = cur {
+                if d == target {
+                    break;
+                }
+                if !dirs.contains(&d) {
+                    dirs.push(d.clone());
+                }
+                cur = d.parent().map(|p| p.to_path_buf());
+            }
+        }
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        for d in dirs {
+            let _ = std::fs::remove_dir(&d); // fails harmlessly when non-empty
+        }
+    }
+}
+
+/// Round 4 (item 8): preview what deleting this queue item's file(s)
+/// would remove — the confirm names the folder, the file count and the
+/// total size, instead of the old vague "the downloaded file" that let
+/// one click take a whole shared playlist folder in FIXED3 test 8.
+#[tauri::command]
+pub async fn preview_queue_delete(
+    state: tauri::State<'_, AppState>,
+    item_id: u64,
+) -> Result<DeletePreview, String> {
+    let q = state.download_queue.lock().await;
+    let item = q
+        .items
+        .iter()
+        .find(|i| i.id == item_id)
+        .ok_or_else(|| "Download not found".to_string())?;
+    let Some(path) = item.file_path.clone() else {
+        return Ok(DeletePreview {
+            target_path: String::new(),
+            is_folder: false,
+            file_count: 0,
+            total_size_bytes: 0,
+            files: Vec::new(),
+        });
+    };
+    Ok(enumerate_produced_files(std::path::Path::new(&path)))
+}
+
 /// ITEM H: apaga o arquivo REAL de um download concluído e remove o item
 /// pela via da verdade da fila (`Queue::remove`, que tombstona o id — ele
 /// nunca ressuscita — e também derruba a linha de histórico espelhada).
@@ -1612,13 +2164,36 @@ pub async fn delete_queue_download_with_file(
                 .await;
         }
     }
-    let status = delete_recorded_file(file_path.as_deref());
+    let status = delete_recorded_path_enumerated(file_path.as_deref());
     if let Some(s) = state_to_emit {
         crate::core::download_log::clear(download_id);
         emit_queue_state_from_state(&app, s);
         queue::try_start_next(app, state.download_queue.clone()).await;
     }
     Ok(delete_result(status, file_path.as_deref()))
+}
+
+/// Round 4 (item 8): delete-with-file goes through the SAME enumeration
+/// as `preview_queue_delete` — for a folder target it deletes exactly
+/// the enumerated files (never a foreign file sharing the folder);
+/// for a single file it is the old recorded-file path.
+fn delete_recorded_path_enumerated(path: Option<&str>) -> DeleteFileStatus {
+    let Some(p) = path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DeleteFileStatus::NoFileRecorded;
+    };
+    let pb = std::path::Path::new(p);
+    if !pb.is_absolute() {
+        return DeleteFileStatus::RefusedPath;
+    }
+    match pb.symlink_metadata() {
+        Err(_) => DeleteFileStatus::AlreadyMissing,
+        Ok(meta) if meta.is_dir() => {
+            let preview = enumerate_produced_files(pb);
+            delete_enumerated_files(&preview);
+            DeleteFileStatus::Deleted
+        }
+        Ok(_) => delete_recorded_file(path),
+    }
 }
 
 /// ITEM H: idem para uma entrada da aba Histórico. Se o mesmo id ainda
@@ -1645,7 +2220,7 @@ pub async fn delete_history_entry_with_file(
         }
     };
     crate::core::queue_history::remove(entry_id);
-    let status = delete_recorded_file(file_path.as_deref());
+    let status = delete_recorded_path_enumerated(file_path.as_deref());
     if let Some(s) = state_to_emit {
         crate::core::download_log::clear(entry_id);
         emit_queue_state_from_state(&app, s);
@@ -1729,6 +2304,19 @@ pub fn parse_batch_file(path: String) -> Result<Vec<String>, String> {
     Ok(urls)
 }
 
+/// Round 4 (item 18): ONE concurrency truth. The queue's limit and
+/// `settings.advanced.max_concurrent_downloads` are the same value with
+/// two doors: this command (the Downloads header control) and the
+/// Settings page. Changing it here persists it into settings (so
+/// Settings and a restart agree); saving it in Settings pokes the queue
+/// the same way (see `update_settings`). Raising the limit starts
+/// queued items immediately via `try_start_next`; lowering it never
+/// kills a running download — the spawn gate simply admits no new ones
+/// until the active count falls below the limit.
+pub fn clamp_max_concurrent(value: u32) -> u32 {
+    value.clamp(1, 10)
+}
+
 #[tauri::command]
 pub async fn update_max_concurrent(
     app: tauri::AppHandle,
@@ -1737,6 +2325,13 @@ pub async fn update_max_concurrent(
 ) -> Result<String, String> {
     if !(1..=10).contains(&max) {
         return Err("Value must be between 1 and 10".to_string());
+    }
+    // Persist first, so the value on disk and the live queue never
+    // disagree about which door was used last.
+    let mut settings = config::load_settings(&app);
+    if settings.advanced.max_concurrent_downloads != max {
+        settings.advanced.max_concurrent_downloads = max;
+        config::save_settings(&app, &settings).map_err(|e| format!("Save: {}", e))?;
     }
     let state_to_emit = {
         let mut q = state.download_queue.lock().await;
@@ -2187,5 +2782,286 @@ mod tests {
             "[Merger] Merging formats into \"video.mkv\""
         ));
         assert!(!is_raw_progress_line(""));
+    }
+
+    // ── Round 4, item 17: unavailable playlist entries ──────────────────
+
+    #[test]
+    fn unavailable_entries_are_detected_from_flat_playlist_data() {
+        assert!(playlist_entry_unavailable(
+            "[Deleted video]",
+            "https://www.youtube.com/watch?v=x"
+        ));
+        assert!(playlist_entry_unavailable(
+            "[Private video]",
+            "https://www.youtube.com/watch?v=x"
+        ));
+        assert!(playlist_entry_unavailable(
+            "",
+            "https://www.youtube.com/watch?v=x"
+        ));
+        assert!(playlist_entry_unavailable(
+            "unknown",
+            "https://www.youtube.com/watch?v=x"
+        ));
+        assert!(playlist_entry_unavailable(
+            "NA",
+            "https://www.youtube.com/watch?v=x"
+        ));
+        assert!(playlist_entry_unavailable("Real title", ""));
+        assert!(!playlist_entry_unavailable(
+            "Real title",
+            "https://www.youtube.com/watch?v=x"
+        ));
+    }
+
+    // ── Round 4, item 4: watch-URL playlist selection join ──────────────
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn selection_source_joins_watch_url_through_list_param() {
+        // Cached playlist wins outright.
+        assert_eq!(
+            selection_source(true, "https://www.youtube.com/watch?v=a&list=PLx"),
+            Ok(SelectionSource::CachedPlaylist)
+        );
+        // Watch URL (cached info is the single video) + list= → fetch join.
+        assert_eq!(
+            selection_source(false, "https://www.youtube.com/watch?v=a&list=PLx"),
+            Ok(SelectionSource::FetchPlaylist)
+        );
+        // No playlist anywhere: the honest refusal stays.
+        let err = selection_source(false, "https://www.youtube.com/watch?v=a")
+            .expect_err("no list= means no join");
+        assert!(err.contains("did not resolve to a playlist"), "got: {err}");
+        assert_eq!(
+            extract_list_param("https://www.youtube.com/watch?v=a&list=PLx").as_deref(),
+            Some("PLx")
+        );
+        assert_eq!(extract_list_param("https://youtu.be/a"), None);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn filter_selected_entries_matches_and_errors_honestly() {
+        let entries = vec![
+            SelectedEntry {
+                index: 1,
+                title: "One".into(),
+                url: "https://e/1".into(),
+                thumbnail_url: None,
+            },
+            SelectedEntry {
+                index: 2,
+                title: "Two".into(),
+                url: "https://e/2".into(),
+                thumbnail_url: None,
+            },
+            SelectedEntry {
+                index: 3,
+                title: "Three".into(),
+                url: "https://e/3".into(),
+                thumbnail_url: None,
+            },
+        ];
+        let chosen = filter_selected_entries(&entries, &[3, 1]).expect("matches");
+        let titles: Vec<&str> = chosen.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, vec!["One", "Three"], "playlist order is kept");
+        let err = filter_selected_entries(&entries, &[9]).expect_err("no match is an error");
+        assert!(err.contains("none of the selected items"), "got: {err}");
+    }
+
+    // ── Round 4, items 19 + 3: per-entry materialisation ────────────────
+
+    #[cfg(not(target_os = "android"))]
+    fn three_entries() -> Vec<SelectedEntry> {
+        ["The Idol", "Doja Cat remix", "Moth To A Flame"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| SelectedEntry {
+                index: (i + 1) as u32,
+                title: t.to_string(),
+                url: format!("https://www.youtube.com/watch?v=e{}", i + 1),
+                thumbnail_url: Some(format!("https://i.ytimg.com/vi/e{}/hqdefault.jpg", i + 1)),
+            })
+            .collect()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn enqueue_entries(
+        q: &mut queue::DownloadQueue,
+        entries: &[SelectedEntry],
+        mode: Option<&str>,
+        base: u64,
+    ) -> Vec<u64> {
+        enqueue_selected_entries(
+            q,
+            base,
+            entries,
+            "youtube",
+            "/tmp",
+            mode.map(str::to_string),
+            Some("best".to_string()),
+            None,
+            Arc::new(crate::platforms::noop::NoopDownloader::new()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("Playlist: yo new".to_string()),
+        )
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn playlist_selection_materialises_one_item_per_entry_with_origin() {
+        // Item 19 acceptance shape: 3 selected entries, concurrency 2 →
+        // 2 named items admitted, 1 named item Queued; a freed slot
+        // starts the queued one on its own.
+        let mut q = queue::DownloadQueue::new(2);
+        let entries = three_entries();
+        let ids = enqueue_entries(&mut q, &entries, None, 9_500_000);
+        assert_eq!(ids.len(), 3);
+        assert_eq!(q.items.len(), 3);
+        for (item, entry) in q.items.iter().zip(entries.iter()) {
+            assert_eq!(item.title, entry.title);
+            assert_eq!(item.url, entry.url);
+            assert_eq!(item.origin_label.as_deref(), Some("Playlist: yo new"));
+            let info = item.to_info();
+            assert_eq!(info.origin_label.as_deref(), Some("Playlist: yo new"));
+            assert_eq!(
+                info.thumbnail_url.as_deref(),
+                entry.thumbnail_url.as_deref()
+            );
+        }
+        // The gate admits exactly max_concurrent, in order.
+        assert_eq!(q.next_queued_ids(), vec![ids[0], ids[1]]);
+        assert!(q.try_mark_active(ids[0]));
+        assert!(q.try_mark_active(ids[1]));
+        assert!(!q.try_mark_active(ids[2]), "third waits visibly Queued");
+        assert_eq!(q.items[2].status, queue::QueueStatus::Queued);
+        // Freeing a slot starts the queued entry.
+        q.mark_complete(ids[0], true, None, None, None);
+        assert_eq!(q.next_queued_ids(), vec![ids[2]]);
+        assert!(q.try_mark_active(ids[2]));
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn download_both_halves_carry_the_same_selection() {
+        // Item 3: the audio companion is enqueued from the SAME selected
+        // entries as the video half — identical URL sets, never the
+        // whole 47-entry playlist.
+        let mut q = queue::DownloadQueue::new(4);
+        let entries = three_entries();
+        let video_ids = enqueue_entries(&mut q, &entries, None, 9_510_000);
+        let audio_ids = enqueue_entries(&mut q, &entries, Some("audio"), 9_520_000);
+        assert_eq!(video_ids.len(), 3);
+        assert_eq!(audio_ids.len(), 3, "audio half honours the selection");
+        let urls_of = |ids: &[u64]| -> Vec<String> {
+            ids.iter()
+                .map(|id| q.items.iter().find(|i| i.id == *id).unwrap().url.clone())
+                .collect()
+        };
+        assert_eq!(urls_of(&video_ids), urls_of(&audio_ids));
+        assert!(q
+            .items
+            .iter()
+            .filter(|i| audio_ids.contains(&i.id))
+            .all(|i| i.download_mode.as_deref() == Some("audio")));
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn recent_selection_round_trips_for_the_audio_companion() {
+        record_recent_selection(
+            "https://www.youtube.com/playlist?list=PLt",
+            "/tmp/out",
+            &[2, 5],
+        );
+        assert_eq!(
+            recent_selection("https://www.youtube.com/playlist?list=PLt", "/tmp/out"),
+            Some(vec![2, 5])
+        );
+        assert_eq!(
+            recent_selection("https://www.youtube.com/playlist?list=OTHER", "/tmp/out"),
+            None
+        );
+    }
+
+    // ── Round 4, item 8: delete preview enumeration ─────────────────────
+
+    #[test]
+    fn enumerate_single_file_and_missing_path() {
+        let dir = unique_temp_dir("enum-single");
+        let f = dir.join("one.mp4");
+        std::fs::write(&f, b"12345").expect("write");
+        let p = enumerate_produced_files(&f);
+        assert!(!p.is_folder);
+        assert_eq!(p.file_count, 1);
+        assert_eq!(p.total_size_bytes, 5);
+        assert_eq!(p.files.len(), 1);
+        let missing = enumerate_produced_files(&dir.join("nope.mp4"));
+        assert_eq!(missing.file_count, 0);
+        assert_eq!(missing.total_size_bytes, 0);
+        assert!(missing.files.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enumerate_folder_recursively_and_delete_takes_only_enumerated() {
+        let dir = unique_temp_dir("enum-folder");
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).expect("mkdir");
+        std::fs::write(dir.join("a.mp4"), b"aa").expect("write");
+        std::fs::write(sub.join("b.opus"), b"bbb").expect("write");
+        let preview = enumerate_produced_files(&dir);
+        assert!(preview.is_folder);
+        assert_eq!(preview.file_count, 2);
+        assert_eq!(preview.total_size_bytes, 5);
+        // A foreign file dropped into the folder AFTER the preview is
+        // not in the enumeration and must survive the delete.
+        std::fs::write(dir.join("foreign.txt"), b"keep me").expect("write");
+        delete_enumerated_files(&preview);
+        assert!(!dir.join("a.mp4").exists());
+        assert!(!sub.join("b.opus").exists());
+        assert!(
+            dir.join("foreign.txt").exists(),
+            "foreign file is never taken"
+        );
+        assert!(dir.exists(), "folder with surviving content stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── Round 4, item 18: one concurrency truth (queue level) ───────────
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn concurrency_raise_admits_and_lower_never_kills() {
+        assert_eq!(clamp_max_concurrent(0), 1);
+        assert_eq!(clamp_max_concurrent(99), 10);
+        assert_eq!(clamp_max_concurrent(4), 4);
+        // Limit 1, 3 queued: only the first is admitted.
+        let mut q = queue::DownloadQueue::new(1);
+        let entries = three_entries();
+        let ids = enqueue_entries(&mut q, &entries, None, 9_530_000);
+        assert_eq!(q.next_queued_ids(), vec![ids[0]]);
+        assert!(q.try_mark_active(ids[0]));
+        // Raise via the same assignment the command performs → the rest
+        // are admitted at once.
+        q.max_concurrent = clamp_max_concurrent(3);
+        assert_eq!(q.next_queued_ids(), vec![ids[1], ids[2]]);
+        assert!(q.try_mark_active(ids[1]));
+        assert!(q.try_mark_active(ids[2]));
+        assert_eq!(q.active_count(), 3);
+        // Lower below the active count → actives untouched, gate shut.
+        q.max_concurrent = clamp_max_concurrent(1);
+        assert_eq!(q.active_count(), 3);
+        assert!(q
+            .items
+            .iter()
+            .all(|i| i.status == queue::QueueStatus::Active));
+        assert!(q.next_queued_ids().is_empty());
     }
 }

@@ -624,6 +624,16 @@ fn render_overlay_badge(_base: &[u8], w: u32, h: u32, count: u32) -> Vec<u8> {
     buf
 }
 
+/// Round 4 (item 13): previous active count seen by the taskbar badge,
+/// so the progress clear fires once — on the transition to empty.
+static TASKBAR_PREV_ACTIVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Pure transition rule for the taskbar clear: only a previous non-zero
+/// count draining to zero clears; repeated idle emits do nothing.
+pub fn taskbar_clear_needed(previous_active: u32) -> bool {
+    previous_active > 0
+}
+
 pub fn update_taskbar_badge(app: &AppHandle, active_count: u32, _avg_percent: f64) {
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "macos")]
@@ -638,8 +648,9 @@ pub fn update_taskbar_badge(app: &AppHandle, active_count: u32, _avg_percent: f6
 
         #[cfg(target_os = "windows")]
         {
-            use tauri::window::ProgressBarState;
+            use tauri::window::{ProgressBarState, ProgressBarStatus};
             if active_count > 0 {
+                TASKBAR_PREV_ACTIVE.store(active_count, Ordering::Relaxed);
                 if let Some((base, _, _)) = BASE_ICON.get() {
                     let overlay = render_overlay_badge(base, 16, 16, active_count);
                     let _ = window.set_overlay_icon(Some(Image::new_owned(overlay, 16, 16)));
@@ -649,11 +660,19 @@ pub fn update_taskbar_badge(app: &AppHandle, active_count: u32, _avg_percent: f6
                     progress: Some(progress_val),
                     status: None,
                 });
-            } else {
+            } else if taskbar_clear_needed(TASKBAR_PREV_ACTIVE.swap(0, Ordering::Relaxed)) {
+                // Round 4 (item 13): the queue just emptied — CLEAR the
+                // taskbar progress. The old code sent `status: None`,
+                // which leaves the bar's state untouched in tao/wry (the
+                // value is simply not applied), so Windows kept painting
+                // the last progress under the icon while the app sat
+                // idle. Clearing requires the explicit status
+                // `ProgressBarStatus::None`, and it happens only on the
+                // transition to empty, not on every idle emit.
                 let _ = window.set_overlay_icon(None);
                 let _ = window.set_progress_bar(ProgressBarState {
                     progress: None,
-                    status: None,
+                    status: Some(ProgressBarStatus::None),
                 });
             }
         }
@@ -672,7 +691,16 @@ pub fn update_taskbar_badge(app: &AppHandle, active_count: u32, _avg_percent: f6
 
 #[cfg(test)]
 mod tests {
-    use super::{active_label_for, format_speed, tooltip_for, TrayLabels};
+    use super::{active_label_for, format_speed, taskbar_clear_needed, tooltip_for, TrayLabels};
+
+    #[test]
+    fn taskbar_clear_only_on_transition_to_empty() {
+        // Item 13: a draining queue (previous > 0) clears once; an
+        // already-idle app (previous == 0) does not re-clear.
+        assert!(taskbar_clear_needed(3));
+        assert!(taskbar_clear_needed(1));
+        assert!(!taskbar_clear_needed(0));
+    }
 
     fn russian() -> TrayLabels {
         TrayLabels {

@@ -969,6 +969,7 @@ pub fn run() {
             commands::downloads::reorder_queue,
             commands::downloads::retry_download,
             commands::downloads::remove_download,
+            commands::downloads::preview_queue_delete,
             commands::downloads::delete_queue_download_with_file,
             commands::downloads::delete_history_entry_with_file,
             commands::downloads::failed_download_leftovers,

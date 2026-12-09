@@ -46,9 +46,26 @@
   import { pluralKey } from "$lib/home/plural";
   import {
     estimateCacheKey,
+    estimateDisplay,
+    estimateFailureReason,
     estimateFormatSize,
     sumEstimates,
+    type EstimateRunState,
   } from "$lib/home/size-estimate";
+  import {
+    availableEntries,
+    defaultPlaylistSelection,
+    formatDuration,
+    identityFromPreview,
+    isEntryUnavailable,
+    pickerCounts,
+    selectAllAvailable,
+    sourceKindForLink,
+    type PlaylistEntryLike,
+    type PreviewPayload,
+    type RowIdentity,
+  } from "$lib/home/picker-identity";
+  import { listen } from "@tauri-apps/api/event";
   import { getDownloads, formatBytes } from "$lib/stores/download-store.svelte";
   import { getDownloadStats } from "$lib/stores/download-stats.svelte";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
@@ -100,7 +117,7 @@
   let clipEnd = $state("");
   let scheduleAt = $state("");
   let scheduleStop = $state("");
-  let playlistEntries = $state<{ index: number; title: string; url: string }[]>([]);
+  let playlistEntries = $state<PlaylistEntryLike[]>([]);
   let selectedPlaylistItems = $state<Set<number>>(new Set());
   let playlistLoading = $state(false);
   // ITEM B rule (4): every new link starts from "Only this video" — the
@@ -116,8 +133,12 @@
   // `get_media_formats` command, cached per video+quality/mode/codec, with
   // a generation counter so stale runs never overwrite a newer selection.
   const ESTIMATE_TIMEOUT_MS = 20_000;
-  type EstimateState = { total: number; done: number; totalCount: number; running: boolean };
-  const EMPTY_ESTIMATE: EstimateState = { total: 0, done: 0, totalCount: 0, running: false };
+  // Round 4 (item 15): the run state carries its denominator from the
+  // moment the run starts (computed ONCE from the fetched list) plus a
+  // failure count, so the label can show live progress the whole run and
+  // can say plainly when every lookup failed.
+  type EstimateState = EstimateRunState & { failureKind: string | null };
+  const EMPTY_ESTIMATE: EstimateState = { total: 0, done: 0, totalCount: 0, running: false, failures: 0, failureKind: null };
   let playlistEstimate = $state<EstimateState>({ ...EMPTY_ESTIMATE });
   let batchEstimate = $state<EstimateState>({ ...EMPTY_ESTIMATE });
   let playlistEstimateGen = 0;
@@ -127,6 +148,62 @@
   // Batch picker (ITEM 12): ticked URLs of the current batch state.
   let selectedBatchUrls = $state<Set<string>>(new Set());
   let lastBatchKey = "";
+
+  // ── Batch row identity (ITEM 14) ────────────────────────────────────
+  // One backend info lookup per link serves BOTH the size estimate and
+  // the row identity: `prefetch_media_info` and `get_media_formats` hit
+  // the same cached get_video_info on the backend (round-3 shared info
+  // cache), and the preview event carries title/author/thumbnail/
+  // duration. A row whose identity never arrives within the same 20 s
+  // window the estimate races says "Couldn't identify this link".
+  let batchIdentities = $state(new Map<string, RowIdentity>());
+  const identityTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function setBatchIdentity(u: string, id: RowIdentity) {
+    const next = new Map(batchIdentities);
+    next.set(u, id);
+    batchIdentities = next;
+  }
+
+  function ensureBatchIdentities(urls: string[]) {
+    for (const u of urls) {
+      if (batchIdentities.has(u)) continue;
+      setBatchIdentity(u, { kind: "pending" });
+      invoke("prefetch_media_info", { url: u }).catch(() => {});
+      identityTimers.set(
+        u,
+        setTimeout(() => {
+          if (batchIdentities.get(u)?.kind === "pending") {
+            setBatchIdentity(u, { kind: "failed" });
+          }
+        }, ESTIMATE_TIMEOUT_MS),
+      );
+    }
+  }
+
+  onMount(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    listen<PreviewPayload>("media-info-preview", (event) => {
+      const u = event.payload?.url;
+      if (!u || !batchIdentities.has(u)) return;
+      const timer = identityTimers.get(u);
+      if (timer) {
+        clearTimeout(timer);
+        identityTimers.delete(u);
+      }
+      setBatchIdentity(u, identityFromPreview(event.payload));
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+      for (const timer of identityTimers.values()) clearTimeout(timer);
+      identityTimers.clear();
+    };
+  });
 
   async function runEstimates(
     urls: string[],
@@ -142,7 +219,12 @@
     };
     const estimates = new Map<string, number | null>();
     let done = 0;
-    apply({ total: 0, done: 0, totalCount: urls.length, running: urls.length > 0 });
+    let failures = 0;
+    let failureKind: string | null = null;
+    // The denominator is fixed HERE, once, from the list this run was
+    // started for — it never changes while the run is in flight (item 15c).
+    const totalCount = urls.length;
+    apply({ total: 0, done: 0, totalCount, running: totalCount > 0, failures: 0, failureKind: null });
     let next = 0;
     const worker = async () => {
       while (next < urls.length) {
@@ -162,8 +244,10 @@
               ),
             ]);
             est = estimateFormatSize(fmts, opts);
-          } catch {
-            est = null; // skip silently per-link where the lookup fails
+          } catch (e) {
+            est = null;
+            failures++;
+            failureKind = estimateFailureReason(e);
           }
           estimateCache.set(key, est);
         }
@@ -173,28 +257,63 @@
         apply({
           total: sumEstimates(estimates.values()),
           done,
-          totalCount: urls.length,
-          running: done < urls.length,
+          totalCount,
+          running: done < totalCount,
+          failures,
+          failureKind,
         });
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, urls.length) }, () => worker()));
     if (currentGen() === myGen) {
-      apply({ total: sumEstimates(estimates.values()), done, totalCount: urls.length, running: false });
+      apply({ total: sumEstimates(estimates.values()), done, totalCount, running: false, failures, failureKind });
     }
   }
 
+  // ITEM 15a/c: a refresh requested while a run is in flight does NOT
+  // restart the run (that is what made the label vanish and the count
+  // wobble 47 → 45 mid-run). It queues exactly one follow-up run, which
+  // starts when the current one finishes.
+  let playlistEstimateInFlight = false;
+  let playlistEstimatePending = false;
+  let batchEstimateInFlight = false;
+  let batchEstimatePending = false;
+
   function refreshPlaylistEstimate() {
+    if (playlistEstimateInFlight) {
+      playlistEstimatePending = true;
+      return;
+    }
+    playlistEstimateInFlight = true;
     const gen = ++playlistEstimateGen;
-    const urls = playlistEntries
+    const urls = availableEntries(playlistEntries)
       .filter((e) => selectedPlaylistItems.has(e.index))
       .map((e) => e.url);
-    void runEstimates(urls, gen, () => playlistEstimateGen, (s) => { playlistEstimate = s; });
+    void runEstimates(urls, gen, () => playlistEstimateGen, (s) => { playlistEstimate = s; })
+      .finally(() => {
+        playlistEstimateInFlight = false;
+        if (playlistEstimatePending) {
+          playlistEstimatePending = false;
+          refreshPlaylistEstimate();
+        }
+      });
   }
 
   function refreshBatchEstimate() {
+    if (batchEstimateInFlight) {
+      batchEstimatePending = true;
+      return;
+    }
+    batchEstimateInFlight = true;
     const gen = ++batchEstimateGen;
-    void runEstimates([...selectedBatchUrls], gen, () => batchEstimateGen, (s) => { batchEstimate = s; });
+    void runEstimates([...selectedBatchUrls], gen, () => batchEstimateGen, (s) => { batchEstimate = s; })
+      .finally(() => {
+        batchEstimateInFlight = false;
+        if (batchEstimatePending) {
+          batchEstimatePending = false;
+          refreshBatchEstimate();
+        }
+      });
   }
 
   $effect(() => {
@@ -214,6 +333,7 @@
       void selectedQuality;
       void downloadMode;
       void selectedBatchUrls;
+      ensureBatchIdentities(libreState.urls);
       refreshBatchEstimate();
     }
   });
@@ -663,12 +783,13 @@
     selectedPlaylistItems = new Set();
     playlistLoading = true;
     try {
-      const entries = await invoke<{ index: number; title: string; url: string }[]>(
+      const entries = await invoke<PlaylistEntryLike[]>(
         "playlist_entries",
         { url: targetUrl }
       );
       playlistEntries = entries;
-      selectedPlaylistItems = new Set(entries.map((e) => e.index));
+      // ITEM 17: deleted/private entries start UNTICKED.
+      selectedPlaylistItems = defaultPlaylistSelection(entries);
     } catch {
       playlistEntries = [];
     } finally {
@@ -684,7 +805,8 @@
   }
 
   function selectAllPlaylist() {
-    selectedPlaylistItems = new Set(playlistEntries.map((e) => e.index));
+    // ITEM 17: select-all ticks only the entries that can be downloaded.
+    selectedPlaylistItems = selectAllAvailable(playlistEntries);
   }
 
   function selectNonePlaylist() {
@@ -1420,14 +1542,18 @@
             {/if}
 
           {:else if libreState.kind === "batch"}
+            {@const disp = estimateDisplay(batchEstimate)}
             <div class="batch-options">
               <div class="feedback feedback-enter" data-supported="true">
                 <span class="feedback-text">
+                  <span class="source-chip">{$t('librebox.source_links')}</span>
                   {$t('librebox.batch_detected', { count: libreState.urls.length })}
-                  {#if batchEstimate.running}
-                    · {$t('librebox.estimate_progress', { done: batchEstimate.done, total: batchEstimate.totalCount })}
-                  {:else if batchEstimate.total > 0}
-                    · {$t('librebox.estimate_total', { size: formatBytes(batchEstimate.total) })}
+                  {#if disp.kind === "progress"}
+                    · {$t('librebox.estimate_progress', { done: disp.done, total: disp.total })}
+                  {:else if disp.kind === "total"}
+                    · {$t('librebox.estimate_total', { size: formatBytes(disp.total) })}
+                  {:else if disp.kind === "failed"}
+                    · {$t(batchEstimate.failureKind === 'timeout' ? 'librebox.estimate_failed_timeout' : batchEstimate.failureKind === 'unavailable' ? 'librebox.estimate_failed_unavailable' : 'librebox.estimate_failed')}
                   {/if}
                 </span>
               </div>
@@ -1437,10 +1563,32 @@
               </div>
               <ul class="playlist-list batch-list">
                 {#each libreState.urls as u (u)}
+                  {@const identity = batchIdentities.get(u) ?? { kind: "pending" as const }}
                   <li>
                     <div class="playlist-item">
                       <input type="checkbox" checked={selectedBatchUrls.has(u)} onchange={() => toggleBatchUrl(u)} />
-                      <span class="playlist-title" title={u}>{u}</span>
+                      {#if identity.kind === "ok"}
+                        {#if identity.thumbnailUrl}
+                          <img class="row-thumb" src={identity.thumbnailUrl} alt="" loading="lazy" onerror={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                        {/if}
+                        <span class="row-identity">
+                          <span class="playlist-title" title={identity.title}>{identity.title}</span>
+                          {#if identity.author || formatDuration(identity.durationSeconds)}
+                            <span class="row-meta">
+                              {#if identity.author}<span>{identity.author}</span>{/if}
+                              {#if formatDuration(identity.durationSeconds)}<span>{formatDuration(identity.durationSeconds)}</span>{/if}
+                            </span>
+                          {/if}
+                          <span class="row-url" title={u}>{u}</span>
+                        </span>
+                      {:else if identity.kind === "failed"}
+                        <span class="row-identity">
+                          <span class="playlist-title">{$t('librebox.row_unidentified')}</span>
+                          <span class="row-url" title={u}>{u}</span>
+                        </span>
+                      {:else}
+                        <span class="playlist-title" title={u}>{u}</span>
+                      {/if}
                       <button type="button" class="batch-remove" onclick={() => removeBatchUrl(u)} aria-label={$t('common.close')}>✕</button>
                     </div>
                   </li>
@@ -1490,6 +1638,9 @@
           <HomeInspector open={showInspector} title={$t('home.inspector_title')}>
             {#if libreState.kind === "detected"}
               <MediaPreview bind:mediaPreview bind:imageLoading={previewImageLoading} />
+              {@const srcCls = classifyYouTubeLink(url.trim())}
+              {@const srcKind = resolveVideoOrListMode(srcCls, listChoice) === "list" ? sourceKindForLink(srcCls) : "single"}
+              <p class="source-line"><span class="source-chip">{$t(`librebox.source_${srcKind}`)}</span></p>
               {#if libreState.info.content_type === "playlist" && videoOrList}
                 <VideoOrListChoice
                   choice={listChoice}
@@ -1498,14 +1649,20 @@
                 />
               {/if}
               {#if wantsList(libreState.info)}
+                {@const pickerCls = classifyYouTubeLink(url.trim())}
+                {@const counts = pickerCounts(playlistEntries, selectedPlaylistItems)}
+                {@const disp = estimateDisplay(playlistEstimate)}
                 <div class="playlist-picker">
                   <div class="playlist-head">
                     <span class="playlist-count">
-                      {$t('librebox.playlist_selected', { selected: selectedPlaylistItems.size, total: playlistEntries.length })}
-                      {#if playlistEstimate.running}
-                        · {$t('librebox.estimate_progress', { done: playlistEstimate.done, total: playlistEstimate.totalCount })}
-                      {:else if playlistEstimate.total > 0}
-                        · {$t('librebox.playlist_size_estimate', { size: formatBytes(playlistEstimate.total) })}
+                      <span class="source-chip">{$t(`librebox.source_${pickerCls.kind === "other" ? "playlist" : sourceKindForLink(pickerCls)}`)}</span>
+                      {$t('librebox.playlist_selected', { selected: counts.selected, total: counts.availableTotal })}
+                      {#if disp.kind === "progress"}
+                        · {$t('librebox.estimate_progress', { done: disp.done, total: disp.total })}
+                      {:else if disp.kind === "total"}
+                        · {$t('librebox.playlist_size_estimate', { size: formatBytes(disp.total) })}
+                      {:else if disp.kind === "failed"}
+                        · {$t(playlistEstimate.failureKind === 'timeout' ? 'librebox.estimate_failed_timeout' : playlistEstimate.failureKind === 'unavailable' ? 'librebox.estimate_failed_unavailable' : 'librebox.estimate_failed')}
                       {/if}
                     </span>
                     {#if !playlistLoading && playlistEntries.length > 0}
@@ -1525,11 +1682,25 @@
                     {/if}
                     <ul class="playlist-list">
                       {#each playlistEntries as entry (entry.index)}
+                        {@const unavailable = isEntryUnavailable(entry)}
                         <li>
-                          <label class="playlist-item">
-                            <input type="checkbox" checked={selectedPlaylistItems.has(entry.index)} onchange={() => togglePlaylistItem(entry.index)} />
+                          <label class="playlist-item" class:row-unavailable={unavailable}>
+                            <input type="checkbox" checked={selectedPlaylistItems.has(entry.index)} disabled={unavailable} onchange={() => togglePlaylistItem(entry.index)} />
                             <span class="playlist-idx">{entry.index}.</span>
-                            <span class="playlist-title">{entry.title}</span>
+                            {#if entry.thumbnail_url}
+                              <img class="row-thumb" src={entry.thumbnail_url} alt="" loading="lazy" onerror={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                            {/if}
+                            <span class="row-identity">
+                              <span class="playlist-title">{entry.title}</span>
+                              {#if unavailable}
+                                <span class="row-meta">{$t('librebox.row_unavailable')}</span>
+                              {:else if entry.uploader || formatDuration(entry.duration_seconds)}
+                                <span class="row-meta">
+                                  {#if entry.uploader}<span>{entry.uploader}</span>{/if}
+                                  {#if formatDuration(entry.duration_seconds)}<span>{formatDuration(entry.duration_seconds)}</span>{/if}
+                                </span>
+                              {/if}
+                            </span>
                           </label>
                         </li>
                       {/each}
@@ -1967,6 +2138,74 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* Round 4 (items 14, 17, 19): picker row identity + source chips. */
+  .source-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 var(--space-2);
+    margin-right: var(--space-2);
+    border-radius: var(--radius-full);
+    background: var(--fill-2);
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    white-space: nowrap;
+    vertical-align: 2px;
+  }
+
+  .source-line {
+    margin: 0 0 var(--space-2);
+  }
+
+  .source-line .source-chip {
+    margin-right: 0;
+  }
+
+  .row-thumb {
+    width: 56px;
+    height: 32px;
+    object-fit: cover;
+    border-radius: var(--radius-xs);
+    flex: 0 0 auto;
+    background: var(--fill-2);
+  }
+
+  .row-identity {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .row-identity .playlist-title {
+    flex: none;
+  }
+
+  .row-meta {
+    display: flex;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .row-url {
+    font-size: var(--text-xs);
+    color: var(--text-faint, var(--text-dim));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .playlist-item.row-unavailable {
+    opacity: 0.55;
+    cursor: default;
   }
 
   .torrent-size {

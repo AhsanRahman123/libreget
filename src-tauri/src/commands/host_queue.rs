@@ -107,6 +107,9 @@ pub async fn enqueue_external_inner(
         fragment_count: None,
         started_at_ms: Some(crate::core::queue::now_ms()),
         ytdlp_argv_override: None,
+        skip_reason: None,
+        warning: None,
+        origin_label: None,
     };
 
     {

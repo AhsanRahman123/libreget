@@ -4,6 +4,7 @@
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { setLogActivity } from "$lib/stores/log-activity.svelte";
 
   type Props = { id: number; status?: string; suppressRawStatus?: boolean };
   let { id, status = "downloading", suppressRawStatus = false }: Props = $props();
@@ -40,6 +41,7 @@
       for (let i = next.length - 1; i >= 0; i--) {
         if (!isNoise(next[i])) {
           lastLine = next[i];
+          setLogActivity(id, lastLine);
           break;
         }
       }
@@ -73,6 +75,7 @@
       const line = event.payload.line;
       if (typeof line === "string" && !isNoise(line)) {
         lastLine = line;
+        setLogActivity(id, line);
       }
       if (expanded) void refresh();
     }).then((fn) => {

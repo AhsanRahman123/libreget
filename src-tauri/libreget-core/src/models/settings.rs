@@ -379,8 +379,20 @@ fn default_true() -> bool {
 
 pub const LEGACY_DEFAULT_FILENAME_TEMPLATE: &str = "%(title).200s [%(id)s].%(ext)s";
 
+/// The pre-round-4 default. Installs still carrying it are migrated to the
+/// new default on load, exactly like the legacy template above — a user
+/// who customised their template keeps theirs untouched.
+pub const PREVIOUS_DEFAULT_FILENAME_TEMPLATE: &str = "%(title).200s.%(ext)s";
+
 pub fn default_filename_template() -> String {
-    "%(title).200s.%(ext)s".into()
+    // Round 4 (item 1): the default template carries the quality marker
+    // token. `%(quality_marker)s` is a LibreGet token (NOT a yt-dlp field):
+    // the download engine substitutes it with the selected format's
+    // identity — "2160p VP9", "2160p60 VP9", "720p AV1", "OPUS", … — before
+    // yt-dlp runs, so different qualities of one video never collide on
+    // disk and identical ones honestly skip. Custom templates may also use
+    // `%(quality)s` (resolution only) and `%(codec)s` (codec only).
+    "%(title).200s [%(quality_marker)s].%(ext)s".into()
 }
 
 fn deserialize_filename_template<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -389,7 +401,7 @@ where
 {
     use serde::Deserialize;
     let s = String::deserialize(deserializer)?;
-    if s == LEGACY_DEFAULT_FILENAME_TEMPLATE {
+    if s == LEGACY_DEFAULT_FILENAME_TEMPLATE || s == PREVIOUS_DEFAULT_FILENAME_TEMPLATE {
         Ok(default_filename_template())
     } else {
         Ok(s)

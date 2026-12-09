@@ -374,6 +374,7 @@ pub async fn queue_url_with_defaults(
                 None,
                 None,
                 None,
+                None,
             );
             // External origin: the "Download started" notification and the
             // history treatment key off this flag (round 3, item F).

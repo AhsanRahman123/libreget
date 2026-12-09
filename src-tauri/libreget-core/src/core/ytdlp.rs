@@ -3421,6 +3421,418 @@ pub(crate) fn pick_format_by_policy(
     winners.first().map(|f| (*f).clone())
 }
 
+// ── Round 4 (item 1): quality identity in the output filename ──────────
+//
+// The default filename template carries a quality marker — resolution +
+// codec, plus frame rate when it is above 30 — e.g. "Title [2160p VP9].mp4",
+// "Title [2160p60 VP9].mp4", "Title [720p AV1].mp4", "Title [1080p H.264].mp4".
+// Same video + same quality/codec/fps maps to the same name (an honest
+// already-downloaded skip); ANY different quality/codec/fps maps to a
+// different name (a real download). Audio downloads get a codec-only marker
+// (e.g. "Title [OPUS].opus") so audio formats cannot collide either.
+//
+// Custom templates (the round-1 per-platform template feature, whose token
+// syntax is yt-dlp's `%(field)s`) gain three LibreGet tokens, substituted
+// here BEFORE the template reaches yt-dlp:
+//   %(quality_marker)s — the full marker, e.g. "2160p60 VP9" / "OPUS"
+//   %(quality)s        — just the resolution part, e.g. "2160p60"
+//   %(codec)s          — just the display codec, e.g. "VP9" / "OPUS"
+// The marker is resolved from the format the app's own selector will pick
+// (same policy as `build_download_format_args`), using the cached video
+// info when present and one info fetch otherwise. When no info can be
+// obtained at all, the tokens degrade to yt-dlp's own native fields
+// (%(height)s / %(vcodec)s / %(acodec)s) so the name still carries the
+// ACTUAL height/codec the engine picked — never a guessed marker.
+
+/// Display name for a raw yt-dlp codec string ("vp09.00.51.08" → "VP9").
+/// `None` for missing/"none"/unknown codecs so callers can degrade.
+pub fn codec_display_name(raw: &str) -> Option<String> {
+    let v = raw.trim().to_ascii_lowercase();
+    if v.is_empty() || v == "none" {
+        return None;
+    }
+    let name = if v.starts_with("vp9") || v.starts_with("vp09") {
+        "VP9"
+    } else if v.starts_with("av01") || v.starts_with("av1") {
+        "AV1"
+    } else if v.starts_with("avc1") || v.starts_with("avc") || v.starts_with("h264") {
+        "H.264"
+    } else if v.starts_with("hev1") || v.starts_with("hvc1") || v.starts_with("h265") {
+        "H.265"
+    } else if v.starts_with("opus") {
+        "OPUS"
+    } else if v.starts_with("mp4a") || v.starts_with("aac") {
+        "AAC"
+    } else if v.starts_with("mp3") {
+        "MP3"
+    } else if v.starts_with("vorbis") {
+        "VORBIS"
+    } else if v.starts_with("flac") {
+        "FLAC"
+    } else {
+        return None;
+    };
+    Some(name.to_string())
+}
+
+/// The resolution part of the marker: "2160p", or "2160p60" when the frame
+/// rate is above 30. `None` when the height is unknown/zero.
+pub fn quality_label(height: Option<u32>, fps: Option<f64>) -> Option<String> {
+    let h = height.filter(|h| *h > 0)?;
+    match fps {
+        Some(f) if f > 30.0 => Some(format!("{}p{}", h, f.round() as u32)),
+        _ => Some(format!("{}p", h)),
+    }
+}
+
+/// Full quality marker for a video format: "<quality> <CODEC>", either
+/// part alone when the other is unknown, `None` when both are.
+pub fn quality_marker(
+    height: Option<u32>,
+    vcodec: Option<&str>,
+    fps: Option<f64>,
+) -> Option<String> {
+    let q = quality_label(height, fps);
+    let c = vcodec.and_then(codec_display_name);
+    match (q, c) {
+        (Some(q), Some(c)) => Some(format!("{} {}", q, c)),
+        (Some(q), None) => Some(q),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    }
+}
+
+/// Marker for an audio download: just the codec ("OPUS", "AAC", …),
+/// resolved from the format's acodec or the requested audio format.
+pub fn audio_marker(acodec: Option<&str>, target_format: Option<&str>) -> Option<String> {
+    acodec
+        .and_then(codec_display_name)
+        .or_else(|| target_format.and_then(codec_display_name))
+}
+
+/// The three template-token values for one download.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MarkerParts {
+    pub quality: Option<String>,
+    pub codec: Option<String>,
+    pub marker: Option<String>,
+}
+
+/// Pick the format the download selector will land on, for marker
+/// purposes: an explicit format id wins; audio mode takes the best
+/// audio-only format; video takes the best height at/under the target,
+/// with the codec preference as a within-quality tiebreak exactly where
+/// `codec_preference_applies` allows it.
+pub fn select_marker_format(
+    formats: &[FormatInfo],
+    quality_height: Option<u32>,
+    preferred_codec: &str,
+    format_id: Option<&str>,
+    is_audio_only: bool,
+) -> Option<FormatInfo> {
+    if let Some(id) = format_id.filter(|s| !s.is_empty()) {
+        if let Some(f) = formats.iter().find(|f| f.format_id == id) {
+            return Some(f.clone());
+        }
+    }
+    if is_audio_only {
+        return formats
+            .iter()
+            .filter(|f| f.has_audio && !f.has_video)
+            .max_by(|a, b| {
+                a.tbr
+                    .unwrap_or(0.0)
+                    .partial_cmp(&b.tbr.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .cloned();
+    }
+    let mut candidates: Vec<&FormatInfo> = formats
+        .iter()
+        .filter(|f| f.has_video)
+        .filter(|f| match (quality_height, f.height) {
+            (Some(cap), Some(h)) => h <= cap,
+            _ => true,
+        })
+        .collect();
+    if candidates.is_empty() {
+        candidates = formats.iter().filter(|f| f.has_video).collect();
+    }
+    let best_height = candidates.iter().filter_map(|f| f.height).max()?;
+    let mut winners: Vec<&FormatInfo> = candidates
+        .into_iter()
+        .filter(|f| f.height == Some(best_height))
+        .collect();
+    if codec_preference_applies(quality_height) {
+        if let Some(pos) = winners.iter().position(|f| {
+            f.vcodec
+                .as_deref()
+                .map(|v| codec_family_matches(v, preferred_codec))
+                .unwrap_or(false)
+        }) {
+            return Some(winners[pos].clone());
+        }
+    }
+    // Within one height prefer the highest frame rate, then bitrate — the
+    // same "best stream at this quality" the engine's sort lands on.
+    winners.sort_by(|a, b| {
+        b.fps
+            .unwrap_or(0.0)
+            .partial_cmp(&a.fps.unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                b.tbr
+                    .unwrap_or(0.0)
+                    .partial_cmp(&a.tbr.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    winners.into_iter().next().cloned()
+}
+
+/// Marker parts from a video-info JSON (the `formats` ladder, or the
+/// top-level single-format fields when there is no ladder).
+pub fn marker_parts_from_info(
+    json: &serde_json::Value,
+    quality_height: Option<u32>,
+    preferred_codec: &str,
+    format_id: Option<&str>,
+    is_audio_only: bool,
+    audio_format: Option<&str>,
+) -> MarkerParts {
+    let mut formats = parse_formats(json);
+    if formats.is_empty() {
+        // Single-format extractors put the format fields at the top level.
+        let vcodec = json
+            .get("vcodec")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let acodec = json
+            .get("acodec")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let has_video = vcodec.as_deref().map(|v| v != "none").unwrap_or(false);
+        let has_audio = acodec.as_deref().map(|v| v != "none").unwrap_or(false);
+        if has_video || has_audio {
+            formats.push(FormatInfo {
+                format_id: json
+                    .get("format_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                ext: json
+                    .get("ext")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                resolution: None,
+                width: json.get("width").and_then(|v| v.as_u64()).map(|v| v as u32),
+                height: json
+                    .get("height")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32),
+                fps: json.get("fps").and_then(|v| v.as_f64()),
+                vcodec,
+                acodec,
+                filesize: None,
+                tbr: json.get("tbr").and_then(|v| v.as_f64()),
+                has_video,
+                has_audio,
+                format_note: None,
+            });
+        }
+    }
+    let chosen = select_marker_format(
+        &formats,
+        quality_height,
+        preferred_codec,
+        format_id,
+        is_audio_only,
+    );
+    match chosen {
+        Some(f) if is_audio_only => {
+            let codec = audio_marker(f.acodec.as_deref(), audio_format);
+            MarkerParts {
+                quality: None,
+                marker: codec.clone(),
+                codec,
+            }
+        }
+        Some(f) => MarkerParts {
+            quality: quality_label(f.height, f.fps),
+            codec: f.vcodec.as_deref().and_then(codec_display_name),
+            marker: quality_marker(f.height, f.vcodec.as_deref(), f.fps),
+        },
+        None if is_audio_only => {
+            let codec = audio_marker(None, audio_format);
+            MarkerParts {
+                quality: None,
+                marker: codec.clone(),
+                codec,
+            }
+        }
+        None => MarkerParts::default(),
+    }
+}
+
+/// Substitute the LibreGet template tokens in `template`. With resolved
+/// `parts`, the tokens become the marker text; without them they degrade
+/// to yt-dlp native fields so the engine fills in the actual values. A
+/// bracketed marker that resolves to nothing is removed whole, brackets
+/// included — never a broken " []" in the filename.
+pub fn resolve_output_template(
+    template: &str,
+    parts: Option<&MarkerParts>,
+    is_audio_only: bool,
+) -> String {
+    let (marker, quality, codec) = match parts {
+        Some(p) => (p.marker.clone(), p.quality.clone(), p.codec.clone()),
+        None => (None, None, None),
+    };
+    let mut out = template.to_string();
+    // Bracketed forms first, so an empty value takes the brackets with it.
+    for (token, value) in [
+        ("%(quality_marker)s", marker.as_deref()),
+        ("%(quality)s", quality.as_deref()),
+        ("%(codec)s", codec.as_deref()),
+    ] {
+        let bracketed = format!(" [{}]", token);
+        if out.contains(&bracketed) {
+            match value {
+                Some(v) => out = out.replace(&bracketed, &format!(" [{}]", v)),
+                None => {
+                    let native = if token == "%(codec)s" {
+                        if is_audio_only {
+                            "%(acodec)s"
+                        } else {
+                            "%(vcodec)s"
+                        }
+                    } else if token == "%(quality)s" {
+                        "%(height)sp"
+                    } else if is_audio_only {
+                        "%(acodec)s"
+                    } else {
+                        "%(height)sp %(vcodec)s"
+                    };
+                    out = out.replace(&bracketed, &format!(" [{}]", native));
+                }
+            }
+        }
+    }
+    for (token, value, native) in [
+        (
+            "%(quality_marker)s",
+            marker,
+            if is_audio_only {
+                "%(acodec)s"
+            } else {
+                "%(height)sp %(vcodec)s"
+            },
+        ),
+        ("%(quality)s", quality, "%(height)sp"),
+        (
+            "%(codec)s",
+            codec,
+            if is_audio_only {
+                "%(acodec)s"
+            } else {
+                "%(vcodec)s"
+            },
+        ),
+    ] {
+        if out.contains(token) {
+            out = out.replace(token, value.as_deref().unwrap_or(native));
+        }
+    }
+    out
+}
+
+/// Whether subtitles may be fetched for this download at all. Round 4
+/// (item 10): an audio-only download NEVER fetches subtitles — no subtitle
+/// flags, no subtitle pre-fetch — on any path, because every path funnels
+/// through `download_video`'s shared argument construction.
+pub fn should_fetch_subtitles(is_audio_only: bool, download_subtitles: bool) -> bool {
+    download_subtitles && !is_audio_only
+}
+
+/// The subtitle argument set for one download. Empty for audio mode (and
+/// whenever subtitles are off), so no `--write-subs` / `--write-auto-subs`
+/// / `--sub-lang` / `--sub-format` can leak into an audio command.
+pub fn subtitle_args_for(
+    is_audio_only: bool,
+    download_subtitles: bool,
+    include_auto_subs: bool,
+    lang: &str,
+    keep_vtt: bool,
+) -> Vec<String> {
+    if !should_fetch_subtitles(is_audio_only, download_subtitles) {
+        return Vec::new();
+    }
+    let mut args = vec!["--write-sub".to_string()];
+    if include_auto_subs {
+        args.push("--write-auto-sub".to_string());
+    }
+    args.extend([
+        "--sub-lang".to_string(),
+        lang.to_string(),
+        "--sub-format".to_string(),
+        "best".to_string(),
+    ]);
+    if !keep_vtt {
+        args.extend(["--convert-subs".to_string(), "srt".to_string()]);
+    }
+    args
+}
+
+/// Parse a yt-dlp "already downloaded" line into the existing file's path:
+/// `[download] /path/to/file.mp4 has already been downloaded`.
+/// Round 4 (item 2): this line — not a glob guess — is the truth about
+/// which file satisfied the request.
+pub fn already_downloaded_path(line: &str) -> Option<std::path::PathBuf> {
+    let t = line.trim();
+    let rest = t.strip_prefix("[download]")?.trim_start();
+    let path = rest.strip_suffix("has already been downloaded")?.trim();
+    if path.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(path))
+    }
+}
+
+/// Round 4 (item 12): plain-language warning when the MEDIA succeeded but
+/// subtitle fetching was refused (HTTP 429) or otherwise failed. Returns
+/// `None` when the output carries no subtitle-only failure. The sentence
+/// is user-facing: it says subtitles are missing and why, and the download
+/// itself is a success — never an error, never a retry trigger.
+pub fn subtitle_failure_warning(output: &str) -> Option<String> {
+    let mut saw_429 = false;
+    let mut saw_failure = false;
+    for line in output.lines() {
+        let l = line.to_lowercase();
+        if !l.contains("subtitle") {
+            continue;
+        }
+        if l.contains("429") || l.contains("too many requests") {
+            saw_429 = true;
+            saw_failure = true;
+        } else if l.contains("unable to download subtitles")
+            || l.contains("failed to download subtitles")
+        {
+            saw_failure = true;
+        }
+    }
+    if saw_429 {
+        Some(
+            "Subtitles were not downloaded — YouTube is rate-limiting subtitle requests right now"
+                .to_string(),
+        )
+    } else if saw_failure {
+        Some("Subtitles were not downloaded — the subtitle request failed".to_string())
+    } else {
+        None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn download_video(
     ytdlp: &Path,
@@ -3464,7 +3876,7 @@ pub async fn download_video(
             cancel_token,
             is_audio_only,
             download_started_at,
-            download_subtitles,
+            should_fetch_subtitles(is_audio_only, download_subtitles),
         )
         .await;
     }
@@ -3482,14 +3894,40 @@ pub async fn download_video(
     } else {
         200
     };
-    let template = filename_template
+    let effective_extra_flags = configured_extra_flags(extra_flags);
+    // Round 4 (item 1): resolve the quality marker from the info the app
+    // already fetched for this URL (the round-3 info cache makes this
+    // free on the normal paths); only a cache miss pays one info fetch,
+    // and any failure degrades to yt-dlp's native template fields.
+    let raw_template = filename_template
         .map(|t| t.to_string())
-        .unwrap_or_else(|| format!("%(title).{}s.%(ext)s", max_name));
+        .unwrap_or_else(|| format!("%(title).{}s [%(quality_marker)s].%(ext)s", max_name));
+    let marker_parts = if raw_template.contains("%(quality_marker)s")
+        || raw_template.contains("%(quality)s")
+        || raw_template.contains("%(codec)s")
+    {
+        let cache_key = video_info_cache_key(url, &effective_extra_flags);
+        let info_json = match cached_video_info(&cache_key) {
+            Some(json) => Some(json),
+            None => get_video_info(ytdlp, url, extra_flags).await.ok(),
+        };
+        info_json.map(|json| {
+            marker_parts_from_info(
+                &json,
+                quality_height,
+                &preferred_video_codec_setting(),
+                format_id,
+                is_audio_only,
+                audio_format,
+            )
+        })
+    } else {
+        None
+    };
+    let template = resolve_output_template(&raw_template, marker_parts.as_ref(), is_audio_only);
     let output_template = output_dir.join(&template).to_string_lossy().to_string();
 
     std::fs::create_dir_all(output_dir)?;
-
-    let effective_extra_flags = configured_extra_flags(extra_flags);
     let explicit_cookie_header = has_explicit_cookie_header(&effective_extra_flags);
     let per_domain_cookies = if explicit_cookie_header || cookie_file.is_some() {
         None
@@ -3713,8 +4151,12 @@ pub async fn download_video(
         base_args.push("--throttled-rate".to_string());
         base_args.push("100K".to_string());
 
-        base_args.push("--sleep-subtitles".to_string());
-        base_args.push("5".to_string());
+        // Round 4 (item 10): audio downloads never touch subtitles, not
+        // even the pacing flag for them.
+        if !is_audio_only {
+            base_args.push("--sleep-subtitles".to_string());
+            base_args.push("5".to_string());
+        }
 
         // Depois do primeiro 429 da sessão, espaçar as requisições de
         // metadata (são elas que gastam a cota, não os bytes de vídeo). Custa
@@ -3825,7 +4267,10 @@ pub async fn download_video(
 
     let include_auto_subs = include_auto_subs_setting();
     let mut selected_subtitle_lang: Option<String> = None;
-    let mut should_download_subs = download_subtitles && rate_limit_429_count() < 2;
+    // Round 4 (item 10): audio mode short-circuits the whole subtitle
+    // pipeline — no pre-fetch trip, no flags — via should_fetch_subtitles.
+    let mut should_download_subs =
+        should_fetch_subtitles(is_audio_only, download_subtitles) && rate_limit_429_count() < 2;
     if should_download_subs && caption_locale_is_fixed() {
         // Round 3 (D-core): idioma fixo dispensa a viagem de info — o
         // idioma vai direto para o `--sub-lang` mais abaixo.
@@ -3870,21 +4315,13 @@ pub async fn download_video(
         }
     }
     let subtitle_args = if should_download_subs {
-        let mut args = vec!["--write-sub".to_string()];
-        if include_auto_subs {
-            args.push("--write-auto-sub".to_string());
-        }
-        let caption_locale = selected_subtitle_lang.unwrap_or_else(caption_locale_setting);
-        args.extend([
-            "--sub-lang".to_string(),
-            caption_locale,
-            "--sub-format".to_string(),
-            "best".to_string(),
-        ]);
-        if !keep_vtt_setting() {
-            args.extend(["--convert-subs".to_string(), "srt".to_string()]);
-        }
-        args
+        subtitle_args_for(
+            is_audio_only,
+            true,
+            include_auto_subs,
+            &selected_subtitle_lang.unwrap_or_else(caption_locale_setting),
+            keep_vtt_setting(),
+        )
     } else {
         Vec::new()
     };
@@ -4129,7 +4566,7 @@ pub async fn download_video(
                     find_downloaded_file(output_dir, url).await?
                 }
             };
-            if download_subtitles {
+            if should_fetch_subtitles(is_audio_only, download_subtitles) {
                 let moved = ensure_subtitles_next_to_media(
                     output_dir,
                     &file_path,
@@ -4533,6 +4970,17 @@ fn spawn_stdout_reader(
                     let mut guard = captured_path_writer.lock().unwrap();
                     *guard = Some(PathBuf::from(final_path));
                 }
+                continue;
+            }
+            // Round 4 (item 2): an already-downloaded skip names the REAL
+            // media file that satisfied the request. Capture it as the
+            // authoritative path so the result's size is that file's size —
+            // never a sidecar's (the FIXED3 "Complete · 4.2 KB" lie came
+            // from the glob fallback picking the just-rewritten subtitle).
+            if let Some(existing) = already_downloaded_path(&line) {
+                authoritative_capture = true;
+                let mut guard = captured_path_writer.lock().unwrap();
+                *guard = Some(existing);
                 continue;
             }
             if let Some(dest) = parse_destination_line(&line) {
@@ -5403,6 +5851,17 @@ async fn find_downloaded_file(output_dir: &Path, url: &str) -> anyhow::Result<Pa
             }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if name.ends_with(".part") || name.ends_with(".ytdl") || name.starts_with('.') {
+                continue;
+            }
+            // Round 4 (item 2): the last-resort fallback must ALSO stay
+            // media-only. It previously accepted ANY newest file, so a
+            // just-rewritten subtitle (.srt, a few KB) became the
+            // "downloaded file" — and its size the card's size.
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !media_extensions
+                .iter()
+                .any(|&e| ext.eq_ignore_ascii_case(e))
+            {
                 continue;
             }
             if let Ok(meta) = entry.metadata() {
@@ -6954,5 +7413,156 @@ mod e2e {
         assert!(!planned.is_empty(), "planned formats parsed");
         assert!(!uniq.is_empty(), "stream info parsed");
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    // ── Round 4, item 1: quality marker builder ─────────────────────────
+
+    #[test]
+    fn quality_marker_matches_prantos_examples() {
+        assert_eq!(
+            super::quality_marker(Some(2160), Some("vp09.00.51.08"), Some(30.0)).as_deref(),
+            Some("2160p VP9")
+        );
+        assert_eq!(
+            super::quality_marker(Some(2160), Some("vp9"), Some(60.0)).as_deref(),
+            Some("2160p60 VP9")
+        );
+        assert_eq!(
+            super::quality_marker(Some(720), Some("av01.0.08M.08"), Some(30.0)).as_deref(),
+            Some("720p AV1")
+        );
+        assert_eq!(
+            super::quality_marker(Some(1080), Some("avc1.640028"), Some(30.0)).as_deref(),
+            Some("1080p H.264")
+        );
+        // fps at or under 30 adds nothing.
+        assert_eq!(
+            super::quality_marker(Some(1080), Some("avc1"), Some(24.0)).as_deref(),
+            Some("1080p H.264")
+        );
+        assert_eq!(
+            super::quality_marker(Some(1080), Some("avc1"), None).as_deref(),
+            Some("1080p H.264")
+        );
+        // Unknown height/codec degrade gracefully — partial marker or none.
+        assert_eq!(
+            super::quality_marker(None, Some("vp9"), None).as_deref(),
+            Some("VP9")
+        );
+        assert_eq!(
+            super::quality_marker(Some(720), Some("none"), None).as_deref(),
+            Some("720p")
+        );
+        assert_eq!(super::quality_marker(None, None, None), None);
+        assert_eq!(super::quality_marker(Some(0), Some(""), None), None);
+        // Audio marker.
+        assert_eq!(
+            super::audio_marker(Some("opus"), None).as_deref(),
+            Some("OPUS")
+        );
+        assert_eq!(
+            super::audio_marker(None, Some("mp3")).as_deref(),
+            Some("MP3")
+        );
+        assert_eq!(
+            super::audio_marker(Some("mp4a.40.2"), None).as_deref(),
+            Some("AAC")
+        );
+    }
+
+    #[test]
+    fn template_tokens_resolve_and_degrade() {
+        let parts = super::MarkerParts {
+            quality: Some("2160p60".to_string()),
+            codec: Some("VP9".to_string()),
+            marker: Some("2160p60 VP9".to_string()),
+        };
+        let out = super::resolve_output_template(
+            "%(title).200s [%(quality_marker)s].%(ext)s",
+            Some(&parts),
+            false,
+        );
+        assert_eq!(out, "%(title).200s [2160p60 VP9].%(ext)s");
+        let out = super::resolve_output_template(
+            "%(title)s [%(quality)s] [%(codec)s].%(ext)s",
+            Some(&parts),
+            false,
+        );
+        assert_eq!(out, "%(title)s [2160p60] [VP9].%(ext)s");
+        // No info: tokens degrade to yt-dlp native fields, still truthful.
+        let out = super::resolve_output_template(
+            "%(title).200s [%(quality_marker)s].%(ext)s",
+            None,
+            false,
+        );
+        assert_eq!(out, "%(title).200s [%(height)sp %(vcodec)s].%(ext)s");
+        // Template without tokens passes through untouched.
+        let out = super::resolve_output_template("%(title)s.%(ext)s", Some(&parts), false);
+        assert_eq!(out, "%(title)s.%(ext)s");
+    }
+
+    #[test]
+    fn marker_selection_follows_selector_policy() {
+        let json = serde_json::json!({
+            "formats": [
+                {"format_id": "243", "ext": "webm", "height": 360, "vcodec": "vp9", "acodec": "none", "fps": 30.0, "tbr": 500.0},
+                {"format_id": "137", "ext": "mp4", "height": 1080, "vcodec": "avc1.640028", "acodec": "none", "fps": 30.0, "tbr": 4000.0},
+                {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "tbr": 128.0}
+            ]
+        });
+        // Bad Liar's ladder: best is 1080p avc1, NOT 360p vp9.
+        let parts = super::marker_parts_from_info(&json, None, "vp9", None, false, None);
+        assert_eq!(parts.marker.as_deref(), Some("1080p H.264"));
+        // Audio mode: the audio format's codec.
+        let parts = super::marker_parts_from_info(&json, None, "vp9", None, true, Some("opus"));
+        assert_eq!(parts.marker.as_deref(), Some("AAC"));
+    }
+
+    // ── Round 4, item 10: audio never fetches subtitles ─────────────────
+
+    #[test]
+    fn audio_mode_builds_no_subtitle_args() {
+        let args = super::subtitle_args_for(true, true, true, "en", false);
+        assert!(
+            args.is_empty(),
+            "audio mode must emit no subtitle flags: {args:?}"
+        );
+        assert!(!super::should_fetch_subtitles(true, true));
+        assert!(super::should_fetch_subtitles(false, true));
+        assert!(!super::should_fetch_subtitles(false, false));
+        let video = super::subtitle_args_for(false, true, true, "en", false);
+        assert!(video.contains(&"--write-sub".to_string()));
+        assert!(video.contains(&"--write-auto-sub".to_string()));
+        assert!(video.contains(&"--sub-lang".to_string()));
+        assert!(video.contains(&"--sub-format".to_string()));
+    }
+
+    // ── Round 4, items 2 + 12: skip line and subtitle-429 classification ─
+
+    #[test]
+    fn already_downloaded_line_yields_the_media_path() {
+        let p = super::already_downloaded_path(
+            "[download] D:\\Libreget Downloads\\YT - Rick Astley.mp4 has already been downloaded",
+        )
+        .expect("skip line parses");
+        assert!(p.to_string_lossy().ends_with("Rick Astley.mp4"));
+        assert!(super::already_downloaded_path("[download] Destination: x.mp4").is_none());
+        assert!(
+            super::already_downloaded_path("[info] Downloading 1 format(s): 137+140").is_none()
+        );
+    }
+
+    #[test]
+    fn subtitle_429_is_a_warning_not_a_failure() {
+        let out =
+            "[youtube] Unable to download subtitles for 'en': HTTP Error 429: Too Many Requests";
+        let w = super::subtitle_failure_warning(out).expect("429 subtitle warning");
+        assert!(w.contains("rate-limiting"), "got: {w}");
+        // A media 429 without subtitles is NOT classified as subtitle-only.
+        assert!(super::subtitle_failure_warning("ERROR: HTTP Error 429").is_none());
+        assert!(super::subtitle_failure_warning("[download] 100% done").is_none());
+        let w2 = super::subtitle_failure_warning("Unable to download subtitles for 'en'")
+            .expect("generic subtitle failure warning");
+        assert!(w2.contains("Subtitles were not downloaded"));
     }
 }
