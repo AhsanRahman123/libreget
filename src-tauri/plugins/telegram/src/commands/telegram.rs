@@ -606,7 +606,14 @@ pub async fn telegram_download_media(
                     } else {
                         TransferStatus::Active
                     };
-                    emit_transfer_event(&host_progress, &rec, status, update.percent.unwrap_or(rec.percent), None, None);
+                    emit_transfer_event(
+                        &host_progress,
+                        &rec,
+                        status,
+                        update.percent.unwrap_or(rec.percent),
+                        None,
+                        None,
+                    );
                 }
             }
         });
@@ -1455,7 +1462,14 @@ pub async fn telegram_resume_transfer(
                     } else {
                         TransferStatus::Active
                     };
-                    emit_transfer_event(&host_progress, &rec, status, update.percent.unwrap_or(rec.percent), None, None);
+                    emit_transfer_event(
+                        &host_progress,
+                        &rec,
+                        status,
+                        update.percent.unwrap_or(rec.percent),
+                        None,
+                        None,
+                    );
                 }
             }
         });

@@ -212,8 +212,8 @@ pub fn run() {
     {
         use tracing_subscriber::filter::LevelFilter;
         use tracing_subscriber::layer::SubscriberExt;
-        use tracing_subscriber::Layer as _;
         use tracing_subscriber::util::SubscriberInitExt;
+        use tracing_subscriber::Layer as _;
         let _ = tracing_subscriber::registry()
             .with(tracing_subscriber::fmt::layer())
             .with(
