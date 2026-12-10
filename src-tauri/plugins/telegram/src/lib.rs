@@ -122,16 +122,15 @@ impl LibregetPlugin for TelegramPlugin {
                         .get("media_type")
                         .or(args.get("mediaType"))
                         .and_then(|v| serde_json::from_value(v.clone()).ok());
-                    let offset: i32 = args
-                        .get("offset")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok())
-                        .unwrap_or(0);
+                    let cursor: Option<String> = args
+                        .get("cursor")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok());
                     let limit: u32 = args
                         .get("limit")
                         .and_then(|v| serde_json::from_value(v.clone()).ok())
                         .unwrap_or(50);
                     let res = commands::telegram::telegram_list_media(
-                        &state, chat_id, chat_type, media_type, offset, limit,
+                        &state, chat_id, chat_type, media_type, cursor, limit,
                     )
                     .await?;
                     serde_json::to_value(res).map_err(|e| e.to_string())
@@ -176,6 +175,11 @@ impl LibregetPlugin for TelegramPlugin {
                                 .map(|h| h.default_output_dir().to_string_lossy().to_string())
                                 .unwrap_or_default()
                         });
+                    let file_size: u64 = args
+                        .get("file_size")
+                        .or(args.get("fileSize"))
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or(0);
                     let chat_title: Option<String> = args
                         .get("chat_title")
                         .or(args.get("chatTitle"))
@@ -190,6 +194,7 @@ impl LibregetPlugin for TelegramPlugin {
                         chat_title,
                         message_id,
                         file_name,
+                        file_size,
                         output_dir,
                     )
                     .await?;
@@ -252,7 +257,8 @@ impl LibregetPlugin for TelegramPlugin {
                             .ok_or("missing 'batch_id'")?,
                     )
                     .map_err(|e| e.to_string())?;
-                    commands::telegram::telegram_cancel_batch(&state, batch_id).await?;
+                    commands::telegram::telegram_cancel_batch(host.clone(), &state, batch_id)
+                        .await?;
                     Ok(serde_json::Value::Null)
                 }
                 "telegram_list_transfers" => {
@@ -267,7 +273,9 @@ impl LibregetPlugin for TelegramPlugin {
                             .ok_or("missing 'key'")?,
                     )
                     .map_err(|e| e.to_string())?;
-                    let paused = commands::telegram::telegram_pause_transfer(&state, &key).await?;
+                    let paused =
+                        commands::telegram::telegram_pause_transfer(host.clone(), &state, &key)
+                            .await?;
                     Ok(serde_json::json!({ "paused": paused }))
                 }
                 "telegram_resume_transfer" => {
@@ -292,16 +300,27 @@ impl LibregetPlugin for TelegramPlugin {
                     )
                     .map_err(|e| e.to_string())?;
                     let cancelled =
-                        commands::telegram::telegram_cancel_transfer(&state, &key).await?;
+                        commands::telegram::telegram_cancel_transfer(host.clone(), &state, &key)
+                            .await?;
                     Ok(serde_json::json!({ "cancelled": cancelled }))
                 }
                 "telegram_pause_all_transfers" => {
-                    let paused = commands::telegram::telegram_pause_all_transfers(&state).await?;
+                    let paused =
+                        commands::telegram::telegram_pause_all_transfers(host.clone(), &state)
+                            .await?;
                     Ok(serde_json::json!({ "paused": paused }))
                 }
                 "telegram_resume_all_transfers" => {
-                    let resumed = commands::telegram::telegram_resume_all_transfers(&state).await?;
+                    let resumed =
+                        commands::telegram::telegram_resume_all_transfers(host.clone(), &state)
+                            .await?;
                     Ok(serde_json::json!({ "resumed": resumed }))
+                }
+                "telegram_cancel_all_transfers" => {
+                    let cancelled =
+                        commands::telegram::telegram_cancel_all_transfers(host.clone(), &state)
+                            .await?;
+                    serde_json::to_value(cancelled).map_err(|e| e.to_string())
                 }
                 "telegram_get_thumbnail" => {
                     let chat_id: i64 = serde_json::from_value(
@@ -354,12 +373,15 @@ impl LibregetPlugin for TelegramPlugin {
                         .get("media_type")
                         .or(args.get("mediaType"))
                         .and_then(|v| serde_json::from_value(v.clone()).ok());
+                    let cursor: Option<String> = args
+                        .get("cursor")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok());
                     let limit: u32 = args
                         .get("limit")
                         .and_then(|v| serde_json::from_value(v.clone()).ok())
                         .unwrap_or(50);
                     let res = commands::telegram::telegram_search_media(
-                        &state, chat_id, chat_type, query, media_type, limit,
+                        &state, chat_id, chat_type, query, media_type, cursor, limit,
                     )
                     .await?;
                     serde_json::to_value(res).map_err(|e| e.to_string())
@@ -473,6 +495,7 @@ impl LibregetPlugin for TelegramPlugin {
                             file_name: h.file_name,
                             file_size: h.file_size,
                             media_type: h.media_type,
+                            mime_type: None,
                             date: h.date,
                             webpage: h.webpage,
                             caption: h.caption,
@@ -1598,6 +1621,7 @@ impl LibregetPlugin for TelegramPlugin {
             "telegram_cancel_transfer".into(),
             "telegram_pause_all_transfers".into(),
             "telegram_resume_all_transfers".into(),
+            "telegram_cancel_all_transfers".into(),
             "telegram_get_thumbnail".into(),
             "telegram_search_media".into(),
             "telegram_search_global".into(),
@@ -1663,7 +1687,7 @@ mod tests {
     async fn all_declared_commands_are_routed_without_unknown_command() {
         let plugin = TelegramPlugin::new();
         let declared = plugin.commands();
-        assert_eq!(declared.len(), 73);
+        assert_eq!(declared.len(), 74);
 
         let formerly_missing = [
             "telegram_search_global_hits",

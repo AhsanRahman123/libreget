@@ -10,6 +10,9 @@
     isActive,
     isCancelling,
     getFilesDownloaded,
+    getPostsChecked,
+    getSkippedCount,
+    getFailedCount,
     getStage,
     getStageIndex,
     getStageTotal,
@@ -81,6 +84,9 @@
   let downloading = $derived(isActive());
   let cancelling = $derived(isCancelling());
   let filesDownloaded = $derived(getFilesDownloaded());
+  let postsChecked = $derived(getPostsChecked());
+  let skippedCount = $derived(getSkippedCount());
+  let failedCount = $derived(getFailedCount());
   let stage = $derived(getStage());
   let stageIndex = $derived(getStageIndex());
   let stageTotal = $derived(getStageTotal());
@@ -554,6 +560,31 @@
             Download
           </button>
         {/if}
+
+        {#if downloading}
+          <div class="nami-live-status" role="status" aria-live="polite">
+            {#if stage && stageTotal && stageTotal > 1 && stageIndex !== null}
+              <span>{$t('nami.live_stage_of', { index: stageIndex, total: stageTotal, stage })}</span>
+            {:else if stage}
+              <span>{$t('nami.live_stage', { stage })}</span>
+            {:else}
+              <span>Checking posts...</span>
+            {/if}
+            {#if postsChecked > 0}
+              <span>{$t('nami.live_checked', { count: postsChecked })}</span>
+            {/if}
+            <span>{$t('nami.live_files_so_far', { count: filesDownloaded })}</span>
+            {#if skippedCount > 0}
+              <span>{$t('nami.live_skipped', { count: skippedCount })}</span>
+            {/if}
+            {#if failedCount > 0}
+              <span>{$t('nami.live_failed', { count: failedCount })}</span>
+            {/if}
+            {#if lastMessage}
+              <span>{lastMessage}</span>
+            {/if}
+          </div>
+        {/if}
       </div>
     </section>
   {/if}
@@ -981,6 +1012,16 @@
   .download-primary-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  .nami-live-status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-3);
+    margin-top: var(--space-3);
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    line-height: 1.45;
   }
 
   .download-primary-btn.stop-primary-btn {

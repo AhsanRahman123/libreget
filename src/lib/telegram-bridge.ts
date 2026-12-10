@@ -930,14 +930,21 @@ export function avatarGradient(seed: number | string): [string, string] {
   return TG_PEER_COLORS[peerIndex(seed)];
 }
 
+export type TelegramMediaPage = {
+  items: TelegramMediaItem[];
+  total_count: number | null;
+  has_more: boolean;
+  next_cursor: string | null;
+};
+
 export function telegramListMedia(args: {
   chatId: number;
   chatType: TelegramChatType;
   mediaType?: TelegramMediaType;
-  offset?: number;
+  cursor?: string | null;
   limit?: number;
-}): Promise<TelegramMediaItem[]> {
-  return pluginInvoke<TelegramMediaItem[]>("telegram", "telegram_list_media", args);
+}): Promise<TelegramMediaPage> {
+  return pluginInvoke<TelegramMediaPage>("telegram", "telegram_list_media", args);
 }
 
 export type TelegramDiagListMedia = {
@@ -971,9 +978,10 @@ export function telegramSearchMedia(args: {
   chatType: TelegramChatType;
   query: string;
   mediaType?: TelegramMediaType;
+  cursor?: string | null;
   limit?: number;
-}): Promise<TelegramMediaItem[]> {
-  return pluginInvoke<TelegramMediaItem[]>("telegram", "telegram_search_media", args);
+}): Promise<TelegramMediaPage> {
+  return pluginInvoke<TelegramMediaPage>("telegram", "telegram_search_media", args);
 }
 
 export function telegramExpandAlbum(args: {
@@ -990,6 +998,7 @@ export function telegramDownloadMedia(args: {
   chatTitle?: string;
   messageId: number;
   fileName: string;
+  fileSize?: number;
   outputDir: string;
 }): Promise<{ id: number; file_name: string }> {
   return pluginInvoke<{ id: number; file_name: string }>(
@@ -1041,6 +1050,29 @@ export async function telegramPauseAllTransfers(): Promise<number> {
 export async function telegramResumeAllTransfers(): Promise<number> {
   const r = await pluginInvoke<{ resumed: number }>("telegram", "telegram_resume_all_transfers");
   return r.resumed;
+}
+
+/** Cancel one transfer permanently (round 7 citizenship). */
+export async function telegramCancelTransfer(key: string): Promise<boolean> {
+  const r = await pluginInvoke<{ cancelled: boolean }>("telegram", "telegram_cancel_transfer", { key });
+  return r.cancelled;
+}
+
+export type TelegramCancelledRecord = {
+  key: string;
+  id: number;
+  message_id?: number | null;
+  batch_id?: number | null;
+  file_name: string;
+};
+
+/** Cancel every running/waiting Telegram transfer; returns what was cancelled. */
+export async function telegramCancelAllTransfers(): Promise<TelegramCancelledRecord[]> {
+  const r = await pluginInvoke<{ cancelled: TelegramCancelledRecord[] }>(
+    "telegram",
+    "telegram_cancel_all_transfers",
+  );
+  return r.cancelled ?? [];
 }
 
 export function telegramGetThumbnail(args: {
@@ -1440,6 +1472,7 @@ export async function enqueueTelegramDownload(args: {
     chatTitle: args.chatTitle,
     messageId: args.messageId,
     fileName: args.fileName,
+    fileSize: args.fileSize,
     outputDir: args.outputDir,
   });
   bindLiveDownload(tg.id, created.id);

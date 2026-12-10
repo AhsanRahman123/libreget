@@ -28,6 +28,7 @@
     resumeAllTelegramTransfers,
     startTelegramTransfer,
     registerTelegramBatch,
+    cancelTelegramTransferLocal,
     clearTelegramTransferHistory,
     type TelegramTransfer,
   } from "$lib/stores/telegram-transfers.svelte";
@@ -71,7 +72,21 @@
     expires: number;
   };
 
-  type FileStatus = "waiting" | "downloading" | "paused" | "done" | "error" | "skipped";
+  type FileStatus =
+    | "waiting"
+    | "downloading"
+    | "paused"
+    | "done"
+    | "error"
+    | "skipped"
+    | "cancelled";
+
+  type TelegramMediaPage = {
+    items: TelegramMediaItem[];
+    total_count: number | null;
+    has_more: boolean;
+    next_cursor: string | null;
+  };
 
   type View = "checking" | "qr" | "phone" | "code" | "password" | "chats" | "media";
 
@@ -102,6 +117,9 @@
   let mediaFilter = $state("all");
   let loadingMore = $state(false);
   let hasMore = $state(true);
+  let mediaCursor = $state<string | null>(null);
+  let mediaTotal = $state<number | null>(null);
+  let collectingAll = $state(false);
   let mediaSearch = $state("");
   let searchDebounce: ReturnType<typeof setTimeout> | null = null;
   let isSearching = $state(false);
@@ -465,7 +483,12 @@
 
     let done = 0;
     for (const [, entry] of batchStatus) {
-      if (entry.status === "done" || entry.status === "error" || entry.status === "skipped") {
+      if (
+        entry.status === "done" ||
+        entry.status === "error" ||
+        entry.status === "skipped" ||
+        entry.status === "cancelled"
+      ) {
         done++;
       }
     }
@@ -681,35 +704,45 @@
     view = "chats";
   }
 
-  /**
-   * ITEM 11 / ROUND 3 (item 6): the Photos/Videos server filters only match
-   * true photo/video messages. Documents uploaded as files (e.g. everything
-   * TeleDrive sends) are fetched alongside and kept only when they classify
-   * as photo/video by MIME type / filename extension — same merge
-   * TelegramBrowser performs. The Files (document) tab is untouched.
-   */
-  async function mergeDocumentMedia(
-    items: TelegramMediaItem[],
-    offset: number,
-  ): Promise<TelegramMediaItem[]> {
-    if (!selectedChat || (mediaFilter !== "photo" && mediaFilter !== "video")) return items;
-    try {
-      const docs: TelegramMediaItem[] = await pluginInvoke<TelegramMediaItem[]>("telegram", "telegram_list_media", {
-        chatId: selectedChat.id,
-        chatType: selectedChat.chat_type,
-        mediaType: "document",
-        offset,
+  // Round 7: backend owns classification and paging. One call returns
+  // a full page of this tab from the FULL history (documents uploaded
+  // as files merged and filtered server-side) plus an opaque cursor.
+  // The old client merge truncated before filtering: 12 photos /
+  // 13 videos shown of thousands, and Load more never appeared.
+  async function fetchMediaPage(cursor: string | null): Promise<TelegramMediaPage> {
+    const query = mediaSearch.trim();
+    if (query) {
+      return pluginInvoke<TelegramMediaPage>("telegram", "telegram_search_media", {
+        chatId: selectedChat!.id,
+        chatType: selectedChat!.chat_type,
+        query,
+        mediaType: mediaFilter === "all" ? null : mediaFilter,
+        cursor,
         limit: 100,
       });
-      const seen = new Set(items.map((it) => it.message_id));
-      const merged = [...items, ...docs.filter((it) => !seen.has(it.message_id))];
-      return merged
-        .filter((it) => telegramMediaMatchesFilter(it, mediaFilter))
-        .sort((a, b) => b.date - a.date);
-    } catch {
-      /* document fetch is best-effort; primary results still apply */
-      return items;
     }
+    return pluginInvoke<TelegramMediaPage>("telegram", "telegram_list_media", {
+      chatId: selectedChat!.id,
+      chatType: selectedChat!.chat_type,
+      mediaType: mediaFilter === "all" ? null : mediaFilter,
+      cursor,
+      limit: 100,
+    });
+  }
+
+  function applyMediaPage(page: TelegramMediaPage, append: boolean) {
+    if (append) {
+      const existingIds = new Set(mediaItems.map((m) => m.message_id));
+      mediaItems = [
+        ...mediaItems,
+        ...page.items.filter((item) => !existingIds.has(item.message_id)),
+      ];
+    } else {
+      mediaItems = page.items;
+    }
+    hasMore = page.has_more;
+    mediaCursor = page.next_cursor;
+    mediaTotal = page.total_count;
   }
 
   async function loadMedia() {
@@ -717,15 +750,7 @@
     loadingMedia = true;
     mediaError = "";
     try {
-      const items: TelegramMediaItem[] = await pluginInvoke<TelegramMediaItem[]>("telegram", "telegram_list_media", {
-        chatId: selectedChat.id,
-        chatType: selectedChat.chat_type,
-        mediaType: mediaFilter === "all" ? null : mediaFilter,
-        offset: 0,
-        limit: 100,
-      });
-      mediaItems = await mergeDocumentMedia(items, 0);
-      hasMore = items.length >= 100;
+      applyMediaPage(await fetchMediaPage(null), false);
     } catch (e: any) {
       mediaError = typeof e === "string" ? e : e.message ?? $t("telegram.media_error");
     } finally {
@@ -737,23 +762,7 @@
     if (!selectedChat || loadingMore || !hasMore) return;
     loadingMore = true;
     try {
-      const offset = mediaItems.length > 0
-        ? Math.min(...mediaItems.map((m) => m.message_id))
-        : 0;
-      const items: TelegramMediaItem[] = await pluginInvoke<TelegramMediaItem[]>("telegram", "telegram_list_media", {
-        chatId: selectedChat.id,
-        chatType: selectedChat.chat_type,
-        mediaType: mediaFilter === "all" ? null : mediaFilter,
-        offset,
-        limit: 100,
-      });
-      if (items.length > 0) {
-        const merged = await mergeDocumentMedia(items, offset);
-        const existingIds = new Set(mediaItems.map((m) => m.message_id));
-        const newItems = merged.filter((item) => !existingIds.has(item.message_id));
-        mediaItems = [...mediaItems, ...newItems];
-      }
-      hasMore = items.length >= 100;
+      applyMediaPage(await fetchMediaPage(mediaCursor), true);
     } catch (e: any) {
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
@@ -764,44 +773,15 @@
 
   async function searchMedia() {
     if (!selectedChat) return;
-    const query = mediaSearch.trim();
-    if (!query) {
+    if (!mediaSearch.trim()) {
       loadMedia();
       return;
     }
     isSearching = true;
     loadingMedia = true;
     mediaError = "";
-    hasMore = false;
     try {
-      const items: TelegramMediaItem[] = await pluginInvoke<TelegramMediaItem[]>("telegram", "telegram_search_media", {
-        chatId: selectedChat.id,
-        chatType: selectedChat.chat_type,
-        query,
-        mediaType: mediaFilter === "all" ? null : mediaFilter,
-        limit: 100,
-      });
-      if (mediaFilter === "photo" || mediaFilter === "video") {
-        // Same document merge as loadMedia: TeleDrive-style uploads are
-        // documents and invisible to the photo/video server search.
-        try {
-          const docs: TelegramMediaItem[] = await pluginInvoke<TelegramMediaItem[]>("telegram", "telegram_search_media", {
-            chatId: selectedChat.id,
-            chatType: selectedChat.chat_type,
-            query,
-            mediaType: "document",
-            limit: 100,
-          });
-          const seen = new Set(items.map((it) => it.message_id));
-          mediaItems = [...items, ...docs.filter((it) => !seen.has(it.message_id))]
-            .filter((it) => telegramMediaMatchesFilter(it, mediaFilter))
-            .sort((a, b) => b.date - a.date);
-        } catch {
-          mediaItems = items;
-        }
-      } else {
-        mediaItems = items;
-      }
+      applyMediaPage(await fetchMediaPage(null), false);
     } catch (e: any) {
       mediaError = typeof e === "string" ? e : e.message ?? $t("telegram.media_error");
     } finally {
@@ -877,6 +857,7 @@
         chatTitle: selectedChat.title,
         messageId: item.message_id,
         fileName: item.file_name,
+        fileSize: item.file_size,
         outputDir,
       });
       // Track through the shared store: progress/completion events enrich
@@ -897,7 +878,25 @@
   }
 
   async function downloadAll() {
-    if (!selectedChat || isBatchActive || mediaItems.length === 0) return;
+    if (!selectedChat || isBatchActive || collectingAll || mediaItems.length === 0) return;
+    // "Download all" means the whole channel/tab, not only the pages
+    // loaded so far: page the full history first, showing the count
+    // climb, then start one batch with everything.
+    collectingAll = true;
+    try {
+      while (hasMore) {
+        const before = mediaItems.length;
+        applyMediaPage(await fetchMediaPage(mediaCursor), true);
+        if (!hasMore) break;
+        if (mediaItems.length === before && !mediaCursor) break;
+      }
+    } catch (e: any) {
+      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+      showToast("error", msg);
+      collectingAll = false;
+      return;
+    }
+    collectingAll = false;
     await startBatch(mediaItems);
   }
 
@@ -955,6 +954,9 @@
 
   async function cancelBatch() {
     if (!activeBatchId) return;
+    for (const tr of getTelegramTransfers()) {
+      if (tr.batchId === activeBatchId) cancelTelegramTransferLocal(tr.key);
+    }
     try {
       await pluginInvoke("telegram", "telegram_cancel_batch", { batchId: activeBatchId });
       showToast("info", $t("telegram.batch_cancelled"));
@@ -1600,7 +1602,11 @@
     {:else}
       <div class="media-header">
         <span class="subtext">
-          {$t("telegram.file_count", { count: mediaItems.length })}
+          {$t("telegram.file_count", { count: mediaItems.length })}{mediaTotal !== null
+            ? ` / ${mediaTotal}`
+            : hasMore
+              ? "+"
+              : ""}
         </span>
         <div class="media-header-actions">
           <label class="sort-control">
@@ -1635,9 +1641,11 @@
             <button
               class="button batch-download-btn"
               onclick={downloadAll}
-              disabled={mediaItems.length === 0}
+              disabled={mediaItems.length === 0 || collectingAll}
             >
-              {$t("telegram.download_all")}
+              {collectingAll
+                ? `${$t("telegram.loading_media")} (${mediaItems.length})`
+                : $t("telegram.download_all")}
             </button>
           {/if}
         </div>

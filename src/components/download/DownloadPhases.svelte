@@ -28,19 +28,38 @@
     activity = null,
   }: Props = $props();
 
+  const hasVideo = (s: StreamInfo | null | undefined) => !!s?.vcodec && s.vcodec !== "none";
+  const hasAudio = (s: StreamInfo | null | undefined) => !!s?.acodec && s.acodec !== "none";
+
   // ITEM 11: the raw phase flips to "stalled" after ~6 s without byte
   // progress even while the engine is solving JS challenges or waiting to
   // retry. The DISPLAY phase corrects that from the attempt count and the
   // latest log line's activity; only a stall with no sign of work keeps
   // the "Stalled" label.
-  let displayPhase = $derived(
+  let rawDisplayPhase = $derived(
     effectivePhase({ phase, attempt: command?.attempt ?? null, activity }),
   );
 
-  type Step = "info" | "video" | "audio" | "download" | "merge" | "finish";
+  // Round 7 belt-and-braces: while fragments are still arriving the card
+  // is downloading, whatever the phase string claims — a saturated
+  // percent once ticked INFO/VIDEO/AUDIO/MERGE and read "Finalizing
+  // file" at fragment 23/38. The rail must never run ahead of the
+  // engine.
+  let fragmentsOutstanding = $derived(
+    !!fragmentCount && fragmentCount > 1 && (fragmentIndex ?? 0) < fragmentCount,
+  );
+  let displayPhase = $derived(
+    fragmentsOutstanding &&
+      ["finalizing", "merging", "postprocessing", "extracting_audio", "embedding_subtitles"].includes(
+        rawDisplayPhase,
+      )
+      ? hasAudio(stream) && !hasVideo(stream)
+        ? "downloading_audio"
+        : "downloading_video"
+      : rawDisplayPhase,
+  );
 
-  const hasVideo = (s: StreamInfo | null | undefined) => !!s?.vcodec && s.vcodec !== "none";
-  const hasAudio = (s: StreamInfo | null | undefined) => !!s?.acodec && s.acodec !== "none";
+  type Step = "info" | "video" | "audio" | "download" | "merge" | "finish";
 
   // Dois streams (bv+ba) → trilho completo; um stream (muxado ou só áudio) →
   // trilho curto. Decidido pelo plano que o yt-dlp anunciou; se ainda não

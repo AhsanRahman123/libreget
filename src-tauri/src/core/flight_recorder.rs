@@ -281,8 +281,15 @@ fn sink() -> &'static Mutex<Option<PersistentLog>> {
 /// primeiro `record`, entao a persistencia funciona mesmo sem um ponto
 /// de setup dedicado — `init` existe para quem quer abrir cedo (e
 /// detectar o encerramento sujo cedo).
+fn lock_recover<'a, T>(m: &'a Mutex<T>) -> std::sync::MutexGuard<'a, T> {
+    // A panic while holding a flight lock must not poison every later
+    // record: the recorder exists to explain crashes, so it recovers.
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn init_at(dir: &Path) {
-    if let Ok(mut slot) = sink().lock() {
+    {
+        let mut slot = lock_recover(sink());
         if slot.is_none() {
             match PersistentLog::open(dir) {
                 Ok((log, unclean)) => {
@@ -314,7 +321,7 @@ pub fn init() {
 }
 
 fn ensure_sink() {
-    let needs_init = sink().lock().map(|slot| slot.is_none()).unwrap_or(false);
+    let needs_init = lock_recover(sink()).is_none();
     if needs_init {
         init();
     }
@@ -331,31 +338,96 @@ pub fn mark_clean_shutdown() {
 }
 
 pub fn record(event: &str) {
-    let line = if let Ok(mut buf) = buffer().lock() {
-        Some(buf.record(event))
-    } else {
-        None
-    };
-    if let Some(line) = line {
-        ensure_sink();
-        if let Ok(mut slot) = sink().lock() {
-            if let Some(log) = slot.as_mut() {
-                // Disco cheio/sem permissao nao pode derrubar quem loga:
-                // o buffer em memoria continua sendo a fonte do despejo.
-                let _ = log.append(&line);
+    let line = lock_recover(buffer()).record(event);
+    ensure_sink();
+    let mut slot = lock_recover(sink());
+    if let Some(log) = slot.as_mut() {
+        let _ = log.append(&line);
+    }
+}
+
+/// Format one panic for the flight log. Pure, so it is unit-tested.
+pub fn format_panic(thread: &str, location: Option<&str>, payload: &str) -> String {
+    match location {
+        Some(loc) => format!("[panic] thread '{thread}' at {loc}: {payload}"),
+        None => format!("[panic] thread '{thread}': {payload}"),
+    }
+}
+
+/// Record every panic to the flight log before the previous hook runs.
+/// On FIXED6 a network-loss crash left no marker at all: panics went to
+/// stderr, invisible in the GUI build. The hook itself must never
+/// panic or deadlock, so recording is wrapped in catch_unwind.
+pub fn install_panic_hook() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "non-string panic payload".to_string()
+            };
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+            let thread = std::thread::current()
+                .name()
+                .unwrap_or("<unnamed>")
+                .to_string();
+            let line = format_panic(&thread, location.as_deref(), &payload);
+            let _ = std::panic::catch_unwind(|| record(&line));
+            previous(info);
+        }));
+    });
+}
+
+/// tracing writer: warn/error events land in the flight log, so plugin
+/// failures (Telegram sender death, network drops) are on disk instead
+/// of stderr nobody can see in the GUI build.
+pub struct FlightMakeWriter;
+
+pub struct FlightWriter {
+    buf: Vec<u8>,
+}
+
+impl std::io::Write for FlightWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for FlightWriter {
+    fn drop(&mut self) {
+        let text = String::from_utf8_lossy(&self.buf);
+        for line in text.lines() {
+            let line = line.trim();
+            if !line.is_empty() {
+                let _ = std::panic::catch_unwind(|| record(line));
             }
         }
     }
 }
 
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for FlightMakeWriter {
+    type Writer = FlightWriter;
+    fn make_writer(&'a self) -> Self::Writer {
+        FlightWriter { buf: Vec::new() }
+    }
+}
+
 pub fn dump() -> Vec<String> {
-    buffer().lock().map(|b| b.dump()).unwrap_or_default()
+    lock_recover(buffer()).dump()
 }
 
 pub fn clear() {
-    if let Ok(mut buf) = buffer().lock() {
-        buf.clear();
-    }
+    lock_recover(buffer()).clear();
 }
 
 #[cfg(test)]
@@ -519,5 +591,16 @@ mod tests {
         r.record("b");
         assert_eq!(r.len(), 1);
         assert_eq!(r.dump(), vec!["b"]);
+    }
+    #[test]
+    fn format_panic_names_thread_location_payload() {
+        assert_eq!(
+            format_panic("main", Some("src/x.rs:1:2"), "boom"),
+            "[panic] thread 'main' at src/x.rs:1:2: boom"
+        );
+        assert_eq!(
+            format_panic("io", None, "drop"),
+            "[panic] thread 'io': drop"
+        );
     }
 }

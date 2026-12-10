@@ -229,11 +229,9 @@
           <span class="sm-title">{$t('nami.migration_cleanup_title')}</span>
           <span class="sm-desc">
             {$t('nami.migration_cleanup_body', {
-              values: {
                 profiles: cleanupOffer.profiles_found,
                 archives: cleanupOffer.archives_found,
                 entries: cleanupOffer.archive_entries_counted,
-              },
             })}
           </span>
         </div>
@@ -256,11 +254,9 @@
           <span class="sm-title">{$t('nami.migration_found_title')}</span>
           <span class="sm-desc">
             {$t('nami.migration_found_body', {
-              values: {
                 profiles: pendingMigration.report.profiles_found,
                 archives: pendingMigration.report.archives_found,
                 entries: pendingMigration.report.archive_entries_counted,
-              },
             })}
           </span>
         </div>
@@ -280,7 +276,7 @@
     <div class="notice notice-success" role="status">
       <span>
         {$t('nami.migration_done', {
-          values: { moved: migrationOutcome.files_moved, conflicts: migrationOutcome.conflicts },
+          moved: migrationOutcome.files_moved, conflicts: migrationOutcome.conflicts,
         })}
       </span>
       <button type="button" class="btn btn-sm btn-ghost" onclick={() => (migrationOutcome = null)}>×</button>

@@ -36,6 +36,9 @@ interface ActiveNamiTask {
   title: string;
   platform: string;
   filesDownloaded: number;
+  postsChecked: number;
+  skippedCount: number;
+  failedCount: number;
   stage: string | null;
   stageIndex: number | null;
   stageTotal: number | null;
@@ -52,6 +55,9 @@ let draft = $state<NamiDraft>({
 const activeTasks = new Map<string, ActiveNamiTask>();
 let activeCount = $state(0);
 let latestFilesDownloaded = $state(0);
+let latestPostsChecked = $state(0);
+let latestSkippedCount = $state(0);
+let latestFailedCount = $state(0);
 let latestStage = $state<string | null>(null);
 let latestStageIndex = $state<number | null>(null);
 let latestStageTotal = $state<number | null>(null);
@@ -82,6 +88,18 @@ export function getDownloadId(): string | null {
 
 export function getFilesDownloaded(): number {
   return latestFilesDownloaded;
+}
+
+export function getPostsChecked(): number {
+  return latestPostsChecked;
+}
+
+export function getSkippedCount(): number {
+  return latestSkippedCount;
+}
+
+export function getFailedCount(): number {
+  return latestFailedCount;
 }
 
 export function getStage(): string | null {
@@ -155,6 +173,8 @@ export async function startDownload(
     creatorMeta?.avatar || null,
     creatorMeta?.handle || null,
     "image",
+    false,
+    { status: "downloading", externalKey: id },
   );
 
   const task: ActiveNamiTask = {
@@ -163,6 +183,9 @@ export async function startDownload(
     title: currentTitle,
     platform: currentPlatform,
     filesDownloaded: 0,
+    postsChecked: 0,
+    skippedCount: 0,
+    failedCount: 0,
     stage: null,
     stageIndex: null,
     stageTotal: null,
@@ -195,8 +218,26 @@ export async function startDownload(
         task.stageTotal = progressData.stage_total;
         latestStageTotal = task.stageTotal;
       }
+      if (typeof progressData.posts_checked === "number" && progressData.posts_checked > 0) {
+        task.postsChecked = progressData.posts_checked;
+        latestPostsChecked = task.postsChecked;
+      }
+      if (typeof progressData.skipped_count === "number") {
+        task.skippedCount = progressData.skipped_count;
+        latestSkippedCount = task.skippedCount;
+      }
+      if (typeof progressData.failed_count === "number") {
+        task.failedCount = progressData.failed_count;
+        latestFailedCount = task.failedCount;
+      }
 
-      const percent = 0;
+      // Real share of the enumerated posts already accounted for.
+      // Before enumeration reports a total, there is no honest
+      // percent yet, so the card shows counts and stays at zero.
+      const percent =
+        task.postsChecked > 0
+          ? Math.min(99, ((task.filesDownloaded + task.skippedCount) / task.postsChecked) * 100)
+          : 0;
       const stagePrefix = task.stageTotal && task.stageTotal > 1 && task.stageIndex !== null
         ? `[${task.stageIndex}/${task.stageTotal}] `
         : "";

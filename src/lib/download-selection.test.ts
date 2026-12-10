@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   allVisibleSelected,
+  clickSelection,
   anyVisibleSelected,
   bulkTargets,
   deselectAllVisible,
@@ -45,5 +46,46 @@ describe("download-selection (item 7)", () => {
     expect(allVisibleSelected(sel, [])).toBe(false);
     expect(anyVisibleSelected(sel, [3, 2])).toBe(true);
     expect(anyVisibleSelected(sel, [3])).toBe(false);
+  });
+});
+
+describe("clickSelection (round 7 card-body selection)", () => {
+  const visible = [1, 2, 3, 4, 5];
+  const plain = { ctrlOrMeta: false, shift: false };
+  const ctrl = { ctrlOrMeta: true, shift: false };
+  const shift = { ctrlOrMeta: false, shift: true };
+  const ctrlShift = { ctrlOrMeta: true, shift: true };
+
+  it("plain click selects only that card and anchors there", () => {
+    const r = clickSelection(new Set([1, 2]), visible, 1, 4, plain);
+    expect([...r.selected]).toEqual([4]);
+    expect(r.anchorId).toBe(4);
+  });
+
+  it("ctrl+click adds/removes without clearing others", () => {
+    const added = clickSelection(new Set([1]), visible, 1, 3, ctrl);
+    expect([...added.selected].sort()).toEqual([1, 3]);
+    expect(added.anchorId).toBe(3);
+    const removed = clickSelection(added.selected, visible, 3, 1, ctrl);
+    expect([...removed.selected]).toEqual([3]);
+  });
+
+  it("shift+click selects the range from the anchor, either direction", () => {
+    const fwd = clickSelection(new Set([2]), visible, 2, 5, shift);
+    expect([...fwd.selected].sort()).toEqual([2, 3, 4, 5]);
+    expect(fwd.anchorId).toBe(2);
+    const back = clickSelection(new Set([5]), visible, 5, 2, shift);
+    expect([...back.selected].sort()).toEqual([2, 3, 4, 5]);
+  });
+
+  it("ctrl+shift+click adds the range to the existing selection", () => {
+    const r = clickSelection(new Set([1]), visible, 3, 5, ctrlShift);
+    expect([...r.selected].sort()).toEqual([1, 3, 4, 5]);
+  });
+
+  it("shift+click with no anchor behaves as a plain click", () => {
+    const r = clickSelection(new Set([1]), visible, null, 3, shift);
+    expect([...r.selected]).toEqual([3]);
+    expect(r.anchorId).toBe(3);
   });
 });

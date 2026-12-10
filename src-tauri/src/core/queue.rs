@@ -2400,9 +2400,19 @@ async fn spawn_download_inner(
             }
 
             let now = std::time::Instant::now();
+            // Round 7: a percent of exactly 100 used to bypass every
+            // anti-spike ceiling below and then monotonic-lock there —
+            // even mid-fragment-stream. While fragments are outstanding
+            // (and no real postprocess phase is speaking), 100 goes
+            // through the same ceilings as any other percent.
+            let fragments_outstanding = current_fragment
+                .map(|(index, count)| count > 1 && index < count)
+                .unwrap_or(false);
             let resolved_total = update.total_bytes.or(total_bytes);
             let mut clamped = percent.clamp(0.0, 100.0);
-            if percent >= 0.0 && percent < 100.0 {
+            if percent >= 0.0
+                && (percent < 100.0 || (fragments_outstanding && update.phase.is_none()))
+            {
                 if clamped < last_percent {
                     clamped = last_percent;
                 }
@@ -2465,13 +2475,18 @@ async fn spawn_download_inner(
                 Some(s) if s.has_audio() => "downloading_audio",
                 _ => "downloading",
             };
+            // Round 7: "finalizing" must never be derived from percent
+            // alone — a saturated percent once ticked INFO/VIDEO/AUDIO/
+            // MERGE and read "Finalizing file" at fragment 23/38. It is
+            // earned only by a real postprocess phase (custom, above) or
+            // by a percent at the top with no fragments outstanding.
             let phase = if let Some(ref custom_phase) = update.phase {
                 custom_phase.as_str()
             } else {
                 match phase_value {
                     p if p < -1.5 => "connecting",
                     p if p < -0.5 => "starting",
-                    p if p > 99.5 => "finalizing",
+                    p if p > 99.5 && !fragments_outstanding => "finalizing",
                     p if p > 0.0 => stream_phase,
                     _ => "starting",
                 }

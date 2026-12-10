@@ -98,7 +98,7 @@ impl SqliteSession {
 
 impl Session for SqliteSession {
     fn home_dc_id(&self) -> i32 {
-        let db = self.database.lock().unwrap();
+        let db = self.database.lock().unwrap_or_else(|e| e.into_inner());
         db.query_row("SELECT dc_id FROM dc_home LIMIT 1", [], |row| {
             row.get::<_, i64>(0)
         })
@@ -107,7 +107,7 @@ impl Session for SqliteSession {
     }
 
     fn set_home_dc_id(&self, dc_id: i32) {
-        let db = self.database.lock().unwrap();
+        let db = self.database.lock().unwrap_or_else(|e| e.into_inner());
         let _ = db.execute_batch("BEGIN;");
         let _ = db.execute("DELETE FROM dc_home", []);
         let _ = db.execute(
@@ -118,7 +118,7 @@ impl Session for SqliteSession {
     }
 
     fn dc_option(&self, dc_id: i32) -> Option<DcOption> {
-        let db = self.database.lock().unwrap();
+        let db = self.database.lock().unwrap_or_else(|e| e.into_inner());
         let res = db
             .query_row(
                 "SELECT dc_id, ipv4, ipv6, auth_key FROM dc_option WHERE dc_id = ?1 LIMIT 1",
@@ -147,7 +147,7 @@ impl Session for SqliteSession {
     }
 
     fn set_dc_option(&self, dc_option: &DcOption) {
-        let db = self.database.lock().unwrap();
+        let db = self.database.lock().unwrap_or_else(|e| e.into_inner());
         let _ = db.execute(
             "INSERT OR REPLACE INTO dc_option VALUES (?1, ?2, ?3, ?4)",
             rusqlite::params![
@@ -160,7 +160,7 @@ impl Session for SqliteSession {
     }
 
     fn peer(&self, peer: PeerId) -> Option<PeerInfo> {
-        let db = self.database.lock().unwrap();
+        let db = self.database.lock().unwrap_or_else(|e| e.into_inner());
         let (query, param) = if peer.kind() == PeerKind::UserSelf {
             (
                 "SELECT peer_id, hash, subtype FROM peer_info WHERE subtype & ?1 LIMIT 1",
@@ -207,7 +207,7 @@ impl Session for SqliteSession {
     }
 
     fn cache_peer(&self, peer: &PeerInfo) {
-        let db = self.database.lock().unwrap();
+        let db = self.database.lock().unwrap_or_else(|e| e.into_inner());
         let hash = if peer.auth() != PeerAuth::default() {
             Some(peer.auth().hash())
         } else {
@@ -240,7 +240,7 @@ impl Session for SqliteSession {
     }
 
     fn updates_state(&self) -> UpdatesState {
-        let db = self.database.lock().unwrap();
+        let db = self.database.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = db
             .query_row(
                 "SELECT pts, qts, date, seq FROM update_state LIMIT 1",
@@ -271,7 +271,7 @@ impl Session for SqliteSession {
     }
 
     fn set_update_state(&self, update: UpdateState) {
-        let db = self.database.lock().unwrap();
+        let db = self.database.lock().unwrap_or_else(|e| e.into_inner());
         let _ = db.execute_batch("BEGIN;");
         match update {
             UpdateState::All(updates_state) => {

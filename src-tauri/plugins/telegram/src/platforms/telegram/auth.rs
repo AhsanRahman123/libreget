@@ -129,12 +129,37 @@ fn create_client_with_updates() -> anyhow::Result<(Client, mpsc::UnboundedReceiv
     let pool = SenderPool::with_configuration(session, API_ID, connection_params());
     let client = Client::new(&pool);
     let updates_rx = pool.updates;
-    tokio::spawn(pool.runner.run());
+    // Round 7 (network-loss survival): the sender-pool runner used to
+    // be spawned with its JoinHandle dropped. If it panicked or died
+    // when Wi-Fi vanished, nothing recorded why and every later RPC
+    // surfaced as an unexplained dropped request. Supervise it: a
+    // panic is caught and logged, a clean exit is logged, and the
+    // failure becomes a recoverable transfer error instead of a
+    // silent app disappearance.
+    tokio::spawn(async move {
+        let runner = pool.runner;
+        let result = tokio::spawn(async move { runner.run().await }).await;
+        match result {
+            Ok(()) => tracing::warn!("[tg-auth] sender pool runner exited"),
+            Err(e) if e.is_panic() => {
+                tracing::error!("[tg-auth] sender pool runner panicked: {e}");
+            }
+            Err(e) => tracing::error!("[tg-auth] sender pool runner task failed: {e}"),
+        }
+    });
     Ok((client, updates_rx))
 }
 
+/// Drain an updates receiver we do not otherwise consume, so a long
+/// session cannot accumulate unbounded updates in memory. The task
+/// ends when the sender pool is dropped/disconnected.
+fn spawn_updates_drain(mut rx: mpsc::UnboundedReceiver<UpdatesLike>) {
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+}
+
 pub fn create_client() -> anyhow::Result<Client> {
-    let (client, _updates_rx) = create_client_with_updates()?;
+    let (client, updates_rx) = create_client_with_updates()?;
+    spawn_updates_drain(updates_rx);
     Ok(client)
 }
 
@@ -166,10 +191,19 @@ pub async fn check_session(handle: &TelegramSessionHandle) -> anyhow::Result<Str
             let me = client.get_me().await?;
             let phone = me.phone().unwrap_or("").to_string();
             let mut guard = handle.lock().await;
-            guard.client = Some(client);
+            // Never leave two live clients competing for one session:
+            // the replaced client's sender pool is disconnected.
+            if let Some(old) = guard.client.replace(client) {
+                old.disconnect();
+            }
+            if let Some(rx) = guard.updates_rx.take() {
+                spawn_updates_drain(rx);
+            }
             guard.phone = phone.clone();
             let _ = get_home_dc();
             return Ok(phone);
+        } else {
+            client.disconnect();
         }
 
         Err(anyhow!("not_authenticated"))
@@ -588,7 +622,7 @@ pub const SESSION_NEEDS_RELOGIN_PREFIX: &str = "session_needs_relogin: ";
 /// Classification of a Telegram error string for the transfer engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TelegramErrorKind {
-    /// `AUTH_BYTES_INVALID` / failed `auth.importAuthorization`: the exported
+    /// `AUTH_BYTES_INVALID` from `auth.importAuthorization`: the exported
     /// authorization bytes were rejected (classic symptom after an unclean
     /// shutdown corrupts/replays the DC auth copy).
     AuthBytesInvalid,
@@ -599,10 +633,11 @@ pub enum TelegramErrorKind {
 }
 
 pub fn classify_telegram_error(err_str: &str) -> TelegramErrorKind {
-    if err_str.contains("AUTH_BYTES_INVALID")
-        || err_str.contains("authImportAuthorization")
-        || err_str.contains("ImportAuthorization")
-    {
+    // Only the actual RPC error name proves the exported bytes were
+    // rejected. The request name alone (`ImportAuthorization`) also
+    // appears when Wi-Fi drops mid-import; treating that as a dead
+    // session produced a false re-login prompt on network loss.
+    if err_str.contains("AUTH_BYTES_INVALID") {
         TelegramErrorKind::AuthBytesInvalid
     } else if err_str.contains("AUTH_KEY_UNREGISTERED") {
         TelegramErrorKind::AuthKeyUnregistered
@@ -654,6 +689,13 @@ mod error_kind_tests {
             classify_telegram_error("AUTH_KEY_UNREGISTERED"),
             TelegramErrorKind::AuthKeyUnregistered
         );
+    }
+
+    #[test]
+    fn import_authorization_network_drop_is_not_session_dead() {
+        let err = "ImportAuthorization on DC 1: request error: dropped (cancelled)";
+        assert_eq!(classify_telegram_error(err), TelegramErrorKind::Other);
+        assert!(!is_session_needs_relogin(err));
     }
 
     #[test]

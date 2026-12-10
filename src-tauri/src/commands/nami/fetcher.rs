@@ -214,22 +214,57 @@ pub async fn download_binary(url: &str, target_path: &Path) -> Result<PathBuf, S
     Ok(target_path.to_path_buf())
 }
 
-pub async fn ensure_latest_gallery_dl(app_data_dir: &Path) -> Result<PathBuf, String> {
-    if let Some(existing) = resolve_gallery_dl(app_data_dir) {
-        if get_binary_version(&existing).is_some() {
-            return Ok(existing);
-        }
-    }
+/// How long a downloaded engine binary is trusted before a refresh is
+/// attempted. Round 7: gallery-dl was NEVER updated once present, so a
+/// months-old extractor (TikTok support changes constantly; old builds
+/// delegate videos to an embedded yt-dlp path proven broken here)
+/// could silently fail every video while photos kept working.
+pub const ENGINE_FRESH_DAYS: u64 = 7;
 
+pub fn binary_is_fresh(path: &Path, max_age_secs: u64) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    modified
+        .elapsed()
+        .map(|age| age.as_secs() < max_age_secs)
+        .unwrap_or(false)
+}
+
+pub async fn ensure_latest_gallery_dl(app_data_dir: &Path) -> Result<PathBuf, String> {
     let bin_dir = get_nami_bin_dir(app_data_dir);
     let target = bin_dir.join(if cfg!(target_os = "windows") {
         "gallery-dl.exe"
     } else {
         "gallery-dl"
     });
-    let url = format!("{}/{}", GALLERYDL_GITHUB_FALLBACK, gallery_dl_asset_name());
 
-    download_binary(&url, &target).await
+    // Fresh app-managed copy: use it.
+    if target.exists()
+        && binary_is_fresh(&target, ENGINE_FRESH_DAYS * 24 * 3600)
+        && get_binary_version(&target).is_some()
+    {
+        return Ok(target);
+    }
+
+    // Stale or missing: try to fetch the latest release into the app
+    // bin dir (which resolve_gallery_dl prefers). A failed refresh
+    // never breaks a pull that an existing binary could have served.
+    let url = format!("{}/{}", GALLERYDL_GITHUB_FALLBACK, gallery_dl_asset_name());
+    match download_binary(&url, &target).await {
+        Ok(path) if get_binary_version(&path).is_some() => Ok(path),
+        _ => {
+            if let Some(existing) = resolve_gallery_dl(app_data_dir) {
+                if get_binary_version(&existing).is_some() {
+                    return Ok(existing);
+                }
+            }
+            download_binary(&url, &target).await
+        }
+    }
 }
 
 pub async fn ensure_latest_yt_dlp(app_data_dir: &Path) -> Result<PathBuf, String> {
@@ -253,6 +288,18 @@ pub async fn ensure_latest_yt_dlp(app_data_dir: &Path) -> Result<PathBuf, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_binary_is_fresh() {
+        let dir = std::env::temp_dir().join("libreget-fetcher-fresh-test");
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("bin");
+        fs::write(&file, b"x").unwrap();
+        assert!(binary_is_fresh(&file, 3600));
+        assert!(!binary_is_fresh(&file, 0));
+        assert!(!binary_is_fresh(&dir.join("missing"), 3600));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_asset_names() {

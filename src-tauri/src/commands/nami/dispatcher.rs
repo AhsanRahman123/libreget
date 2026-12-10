@@ -5,7 +5,7 @@ use super::args::{
     build_gallery_dl_args, build_yt_dlp_args, GalleryDlArgsOptions, YtDlpArgsOptions,
 };
 use super::cookies::{find_candidate_cookie, resolve_active_cookies, SafeCookieSandbox};
-use super::fetcher::{ensure_latest_gallery_dl, resolve_gallery_dl, resolve_yt_dlp};
+use super::fetcher::{ensure_latest_gallery_dl, resolve_yt_dlp};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -142,6 +142,10 @@ pub fn classify_partial_signal(line: &str) -> Option<&'static str> {
         || lower.contains("extraction aborted")
     {
         Some("aborted-early")
+    } else if lower.contains("403") || lower.contains("forbidden") {
+        Some("http-403")
+    } else if is_failed_item_line(line) {
+        Some("engine-error")
     } else {
         None
     }
@@ -279,9 +283,15 @@ pub fn is_transient_stage_failure(result: &DownloadResult) -> bool {
     if result.success || result.cancelled {
         return false;
     }
+    // Round 7: a rate-limit verdict is the one failure a retry must not
+    // hammer; everything else (engine error, 403, timeout, partial
+    // death) earns exactly one in-run retry, archive-continued.
+    if result.partial_reason.as_deref() == Some("rate-limit") {
+        return false;
+    }
     if matches!(
         result.partial_reason.as_deref(),
-        Some("engine-error") | Some("timeout")
+        Some("engine-error") | Some("timeout") | Some("http-403")
     ) {
         return true;
     }
@@ -299,12 +309,14 @@ pub fn is_transient_stage_failure(result: &DownloadResult) -> bool {
     .any(|marker| lower.contains(marker))
 }
 
-/// One stage-level retry is allowed when a stage died having delivered
-/// ZERO new files with a transient-looking error, so a momentary death
-/// (e.g. the Errno 22 stdout flush) does not end the whole pull.
-/// `attempts_so_far` counts runs already made (1 = first run done).
+/// One stage-level retry is allowed when a stage failed or ended
+/// partial with a transient-looking error — including partial death
+/// after delivering some files. The download archive makes attempt 2
+/// continue where attempt 1 stopped, so one click still finishes the
+/// whole profile in one run. `attempts_so_far` counts runs already
+/// made (1 = first run done).
 pub fn should_retry_stage(result: &DownloadResult, attempts_so_far: u32) -> bool {
-    attempts_so_far < 2 && result.files_count == 0 && is_transient_stage_failure(result)
+    attempts_so_far < 2 && is_transient_stage_failure(result)
 }
 
 /// yt-dlp announces skipped files with these phrases; gallery-dl gives no
@@ -313,6 +325,71 @@ pub fn is_skip_line(line: &str) -> bool {
     let lower = line.to_lowercase();
     lower.contains("already been downloaded")
         || lower.contains("already been recorded in the download archive")
+        // gallery-dl prints "# <path>" for every archive-skipped file.
+        || line.trim_start().starts_with("# ")
+}
+
+/// One engine line that means an item (or the extraction itself)
+/// failed. Round 7: these were invisible to the stage verdict —
+/// gallery-dl exits 4 when per-item downloads fail, and the old code
+/// read exit 4 as "already up to date", so a videos stage where every
+/// video failed reported Complete with zero new files (TikTok,
+/// 2026-12-10: photos +8, videos stuck at 13, no error anywhere).
+pub fn is_failed_item_line(line: &str) -> bool {
+    if is_stdout_flush_noise(line) {
+        return false;
+    }
+    let lower = line.to_lowercase();
+    lower.contains("[error]")
+        || lower.contains("failed to download")
+        || lower.contains("failed to extract")
+        || lower.contains("http error 4")
+        || lower.contains("http error 5")
+        || lower.trim_start().starts_with("error:")
+}
+
+/// Posts checked so far, parsed from gallery-dl enumeration lines
+/// ("retrieving creator/item_list page 30 (396 items)").
+pub fn parse_posts_checked(line: &str) -> Option<u32> {
+    let start = line.rfind('(')?;
+    let rest = &line[start + 1..];
+    let end = rest.find(" items)")?;
+    rest[..end].trim().parse::<u32>().ok()
+}
+
+/// The stage verdict, round 7. gallery-dl's exit code is a bitwise OR
+/// of error classes (4 = extraction/http error) — it is NEVER an
+/// "up to date" signal. A stage is Complete only on a clean exit with
+/// zero failed items; anything else is Partial (files delivered) or
+/// Failed (none), with the cause named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineVerdict {
+    Complete,
+    Partial,
+    Failed,
+}
+
+pub fn classify_engine_result(
+    exit_success: bool,
+    failed_items: u32,
+    signal: Option<&str>,
+    files_count: u32,
+) -> EngineVerdict {
+    if signal == Some("aborted-early") {
+        return if files_count > 0 {
+            EngineVerdict::Partial
+        } else {
+            EngineVerdict::Failed
+        };
+    }
+    if exit_success && failed_items == 0 && signal.is_none() {
+        return EngineVerdict::Complete;
+    }
+    if files_count > 0 {
+        EngineVerdict::Partial
+    } else {
+        EngineVerdict::Failed
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -322,6 +399,13 @@ pub struct DownloadProgress {
     pub stage: Option<String>,
     pub stage_index: Option<u32>,
     pub stage_total: Option<u32>,
+    /// Round 7 live showing: posts the engine has checked/enumerated so
+    /// far in this stage, files skipped as already-downloaded, and
+    /// items that failed — so the app can show real progress during
+    /// the long checking phase instead of a blank line.
+    pub posts_checked: Option<u32>,
+    pub skipped_count: u32,
+    pub failed_count: u32,
 }
 
 struct RunningDownload {
@@ -558,23 +642,19 @@ pub async fn execute_download_workflow(
 ) -> Result<DownloadResult, String> {
     let reg = DownloadRegistration::new(&download_id)?;
 
-    // 1. Ensure primary engine binary exists (auto-fetch if needed)
-    let gallery_bin = match resolve_gallery_dl(&app_data_dir) {
-        Some(p) => p,
-        None => {
-            let _ = app.emit(
-                &format!("download_{}", download_id),
-                DownloadProgress {
-                    message: "Provisioning download engine binary...".to_string(),
-                    files_downloaded: 0,
-                    stage: Some("Setup".to_string()),
-                    stage_index: Some(0),
-                    stage_total: Some(1),
-                },
-            );
-            ensure_latest_gallery_dl(&app_data_dir).await?
-        }
-    };
+    // 1. Ensure the primary engine binary exists AND is fresh
+    // (round 7: a stale gallery-dl silently failing every TikTok
+    // video is exactly the failure being fixed; refresh is attempted
+    // at most weekly and never blocks a pull an existing binary
+    // could serve).
+    let gallery_bin = ensure_latest_gallery_dl(&app_data_dir).await?;
+    if let Some(version) = super::fetcher::get_binary_version(&gallery_bin) {
+        crate::core::flight_recorder::record(&format!(
+            "[nami] gallery-dl {} at {}",
+            version,
+            gallery_bin.display()
+        ));
+    }
 
     let yt_bin = resolve_yt_dlp(&app_data_dir);
 
@@ -645,6 +725,9 @@ pub async fn execute_download_workflow(
                 stage: Some(stage_label.to_string()),
                 stage_index: Some(stage_index),
                 stage_total: Some(stage_total),
+                posts_checked: None,
+                skipped_count: 0,
+                failed_count: 0,
             },
         );
 
@@ -891,24 +974,26 @@ fn run_single_stage(
 
     sync_cross_engine_archives(&final_dest);
 
-    // One stage-level retry: if gallery-dl died having delivered zero new
-    // files with a transient-looking error (the Errno 22 stdout-flush
-    // death is the proven case), run the stage once more instead of
-    // ending the pull. The download archive makes the retry continue
-    // from the same place; the first attempt delivered nothing, so the
-    // retry result simply replaces it.
+    // One stage-level retry: if gallery-dl failed or ended partial with
+    // a transient-looking error, run the stage once more inside the
+    // same pull instead of ending it. The download archive makes the
+    // retry continue from the same place (already-downloaded files are
+    // skipped), and counts merge across both attempts.
     if should_retry_stage(&gdl_result, 1) && !reg.is_cancelled() {
         let _ = app.emit(
             &format!("download_{}", reg.id),
             DownloadProgress {
                 message: format!(
-                    "The {} engine stopped before downloading anything (temporary error) — retrying this stage once...",
+                    "The {} stage stopped early (temporary error) — retrying this stage once to finish the profile...",
                     media_type_name
                 ),
                 files_downloaded: base_count,
                 stage: Some(media_type_name.to_string()),
                 stage_index: Some(stage_index),
                 stage_total: Some(stage_total),
+            posts_checked: None,
+            skipped_count: 0,
+            failed_count: 0,
             },
         );
         let retry_result = run_process_stream(
@@ -923,7 +1008,17 @@ fn run_single_stage(
             target_context.clone(),
         )?;
         sync_cross_engine_archives(&final_dest);
-        gdl_result = retry_result;
+        let mut merged = retry_result;
+        merged.files_count += gdl_result.files_count;
+        merged.skipped_count = match (gdl_result.skipped_count, merged.skipped_count) {
+            (Some(a), Some(b)) => Some(a + b),
+            (Some(a), None) => Some(a),
+            (None, b) => b,
+        };
+        if merged.partial_reason.is_none() {
+            merged.partial_reason = gdl_result.partial_reason.clone();
+        }
+        gdl_result = merged;
     }
 
     // Dual-Engine Fallback for Videos — non-TikTok platforms only.
@@ -949,6 +1044,9 @@ fn run_single_stage(
                     stage: Some(media_type_name.to_string()),
                     stage_index: Some(stage_index),
                     stage_total: Some(stage_total),
+                    posts_checked: None,
+                    skipped_count: 0,
+                    failed_count: 0,
                 },
             );
 
@@ -1062,6 +1160,8 @@ fn run_process_stream(
     let stderr = child.stderr.take().ok_or("Failed to capture stderr")?;
     let files_downloaded = Arc::new(AtomicU32::new(0));
     let skipped_downloaded = Arc::new(AtomicU32::new(0));
+    let failed_items = Arc::new(AtomicU32::new(0));
+    let posts_checked = Arc::new(AtomicU32::new(0));
     let partial_signal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let stdout_handle = {
@@ -1069,6 +1169,8 @@ fn run_process_stream(
         let download_id = reg.id.clone();
         let files_downloaded = files_downloaded.clone();
         let skipped_downloaded = skipped_downloaded.clone();
+        let failed_items = failed_items.clone();
+        let posts_checked = posts_checked.clone();
         let signal = partial_signal.clone();
         let stage_label = stage_label.to_string();
         let numeric_queue_id: Option<u64> = download_id
@@ -1098,11 +1200,43 @@ fn run_process_stream(
                 if is_skip_line(&line) {
                     skipped_downloaded.fetch_add(1, Ordering::SeqCst);
                 }
+                if is_failed_item_line(&line) {
+                    failed_items.fetch_add(1, Ordering::SeqCst);
+                }
+                if let Some(checked) = parse_posts_checked(&line) {
+                    posts_checked.store(checked, Ordering::SeqCst);
+                }
                 if let Some(reason) = classify_partial_signal(&line) {
                     let mut slot = signal.lock().unwrap_or_else(|p| p.into_inner());
                     if slot.is_none() {
                         *slot = Some(reason.to_string());
                     }
+                }
+
+                // Round 7 live showing: the checking phase must be
+                // visible while it happens — enumeration and archive
+                // skips emit progress with real counts (throttled to
+                // every 10 skips so a 1,277-photo re-check stays calm).
+                let checked_now = parse_posts_checked(&line);
+                let skipped_now = skipped_downloaded.load(Ordering::SeqCst);
+                if checked_now.is_some() || (is_skip_line(&line) && skipped_now % 10 == 0) {
+                    let _ = app.emit(
+                        &format!("download_{}", download_id),
+                        DownloadProgress {
+                            message: if let Some(checked) = checked_now {
+                                format!("Checking posts... {} checked", checked)
+                            } else {
+                                format!("Checking posts... {} already downloaded", skipped_now)
+                            },
+                            files_downloaded: base_count + files_downloaded.load(Ordering::SeqCst),
+                            stage: Some(stage_label.clone()),
+                            stage_index: Some(stage_index),
+                            stage_total: Some(stage_total),
+                            posts_checked: Some(posts_checked.load(Ordering::SeqCst)),
+                            skipped_count: skipped_now,
+                            failed_count: failed_items.load(Ordering::SeqCst),
+                        },
+                    );
                 }
 
                 if let Some(pos) = line.find("FILE_OK:") {
@@ -1149,6 +1283,9 @@ fn run_process_stream(
                             stage: Some(stage_label.clone()),
                             stage_index: Some(stage_index),
                             stage_total: Some(stage_total),
+                            posts_checked: Some(posts_checked.load(Ordering::SeqCst)),
+                            skipped_count: skipped_downloaded.load(Ordering::SeqCst),
+                            failed_count: failed_items.load(Ordering::SeqCst),
                         },
                     );
                 } else if line.contains("[download]") && line.contains("Destination:") {
@@ -1190,6 +1327,9 @@ fn run_process_stream(
                             stage: Some(stage_label.clone()),
                             stage_index: Some(stage_index),
                             stage_total: Some(stage_total),
+                            posts_checked: Some(posts_checked.load(Ordering::SeqCst)),
+                            skipped_count: skipped_downloaded.load(Ordering::SeqCst),
+                            failed_count: failed_items.load(Ordering::SeqCst),
                         },
                     );
                 }
@@ -1203,6 +1343,8 @@ fn run_process_stream(
         let download_id = reg.id.clone();
         let files_downloaded = files_downloaded.clone();
         let skipped_downloaded = skipped_downloaded.clone();
+        let failed_items = failed_items.clone();
+        let posts_checked = posts_checked.clone();
         let signal = partial_signal.clone();
         let stderr_tail = stderr_tail.clone();
         let stage_label = stage_label.to_string();
@@ -1222,6 +1364,12 @@ fn run_process_stream(
                 crate::core::flight_recorder::record(trimmed);
                 if is_skip_line(trimmed) {
                     skipped_downloaded.fetch_add(1, Ordering::SeqCst);
+                }
+                if is_failed_item_line(trimmed) {
+                    failed_items.fetch_add(1, Ordering::SeqCst);
+                }
+                if let Some(checked) = parse_posts_checked(trimmed) {
+                    posts_checked.store(checked, Ordering::SeqCst);
                 }
                 if let Some(reason) = classify_partial_signal(trimmed) {
                     let mut slot = signal.lock().unwrap_or_else(|p| p.into_inner());
@@ -1258,6 +1406,9 @@ fn run_process_stream(
                             stage: Some(stage_label.clone()),
                             stage_index: Some(stage_index),
                             stage_total: Some(stage_total),
+                            posts_checked: Some(posts_checked.load(Ordering::SeqCst)),
+                            skipped_count: skipped_downloaded.load(Ordering::SeqCst),
+                            failed_count: failed_items.load(Ordering::SeqCst),
                         },
                     );
                 }
@@ -1287,89 +1438,81 @@ fn run_process_stream(
         return Ok(r);
     }
 
-    let is_up_to_date = status.code() == Some(4);
+    // Round 7 verdict: gallery-dl's exit code is a bitwise OR of error
+    // classes (4 = extraction/http error) — the old code read exit 4 as
+    // "already up to date", so a stage where every item failed reported
+    // Complete. Complete now requires a clean exit AND zero failed
+    // items AND no interruption signal.
+    let failed = failed_items.load(Ordering::SeqCst);
+    let verdict = classify_engine_result(status.success(), failed, signal.as_deref(), final_count);
+    let err_tail_text = || {
+        let err_tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
+        summarize_engine_error(&err_tail.iter().cloned().collect::<Vec<_>>())
+    };
 
-    if status.success() || is_up_to_date {
-        // Honest partial reporting for early-abort endings: gallery-dl's
-        // skip-abort (StopExtraction) and yt-dlp's --break-on-existing end
-        // with exit code 0 even though the engine stopped before reaching
-        // the rest of the profile. When an explicit abort marker was seen
-        // in the output, the run is partial, not a success. NOTE:
-        // gallery-dl's skip-abort usually prints NO marker at all (it just
-        // stops, exit 0) — that case cannot be detected from the stream,
-        // which is why profile pulls no longer pass --abort at all
-        // (see pull.rs); detection here is best-effort for the explicit
-        // marker lines only, never inferred from a clean exit.
-        if signal.as_deref() == Some("aborted-early") {
+    match verdict {
+        EngineVerdict::Complete => {
+            let mut r = DownloadResult::new(
+                true,
+                if final_count == 0 {
+                    "Already up to date (no new files)".to_string()
+                } else {
+                    format!("Successfully downloaded {} files", final_count)
+                },
+                final_count,
+                false,
+            );
+            r.skipped_count = skipped_count;
+            Ok(r)
+        }
+        EngineVerdict::Partial => {
+            let err_msg = err_tail_text();
+            let cause = if signal.as_deref() == Some("aborted-early") {
+                "the engine stopped early (already-archived items triggered an early abort); the rest of the profile was not reached".to_string()
+            } else if failed > 0 {
+                format!("{} item(s) failed to download", failed)
+            } else {
+                "the engine exited with an error".to_string()
+            };
             let mut r = DownloadResult::new(
                 false,
-                format!(
-                    "Engine stopped early after {} files (already-archived items triggered an early abort); the rest of the profile was not reached.",
-                    final_count
-                ),
+                if !err_msg.is_empty() {
+                    format!(
+                        "Downloaded {} files, but {}. Last output:\n{}",
+                        final_count, cause, err_msg
+                    )
+                } else {
+                    format!("Downloaded {} files, but {}", final_count, cause)
+                },
                 final_count,
                 false,
             );
             r.partial = true;
-            r.partial_reason = signal.clone();
+            r.partial_reason = Some(signal.unwrap_or_else(|| "engine-error".to_string()));
             r.skipped_count = skipped_count;
-            return Ok(r);
+            Ok(r)
         }
-        let mut r = DownloadResult::new(
-            true,
-            if is_up_to_date && final_count == 0 {
-                "Already up to date (no new files)".to_string()
-            } else {
-                format!("Successfully downloaded {} files", final_count)
-            },
-            final_count,
-            false,
-        );
-        r.skipped_count = skipped_count;
-        Ok(r)
-    } else if final_count > 0 {
-        // The engine exited with an error after delivering some files. That
-        // is a partial result, not a success: report it as a failure (with
-        // the files kept and counted) so callers can react — e.g. the video
-        // stage can still run its fallback engine (issue #247).
-        let err_tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
-        let err_msg = summarize_engine_error(&err_tail.iter().cloned().collect::<Vec<_>>());
-        let mut r = DownloadResult::new(
-            false,
-            if !err_msg.is_empty() {
-                format!(
-                    "Engine exited with an error after downloading {} files. Last output:\n{}",
-                    final_count, err_msg
-                )
-            } else {
-                format!(
-                    "Engine exited with an error after downloading {} files",
-                    final_count
-                )
-            },
-            final_count,
-            false,
-        );
-        r.partial = true;
-        r.partial_reason = Some(signal.unwrap_or_else(|| "engine-error".to_string()));
-        r.skipped_count = skipped_count;
-        Ok(r)
-    } else {
-        let err_tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
-        let err_msg = summarize_engine_error(&err_tail.iter().cloned().collect::<Vec<_>>());
-        let mut r = DownloadResult::new(
-            false,
-            if !err_msg.is_empty() {
-                err_msg
-            } else {
-                "Download engine exited with error".to_string()
-            },
-            final_count,
-            false,
-        );
-        r.partial_reason = Some(signal.unwrap_or_else(|| "engine-error".to_string()));
-        r.skipped_count = skipped_count;
-        Ok(r)
+        EngineVerdict::Failed => {
+            let err_msg = err_tail_text();
+            let mut r = DownloadResult::new(
+                false,
+                if !err_msg.is_empty() {
+                    err_msg
+                } else if failed > 0 {
+                    format!(
+                        "{} item(s) failed to download; no new files arrived",
+                        failed
+                    )
+                } else {
+                    "Download engine exited with error".to_string()
+                },
+                final_count,
+                false,
+            );
+            r.partial_reason = Some(signal.unwrap_or_else(|| "engine-error".to_string()));
+            r.skipped_count = skipped_count;
+            Ok(r)
+        }
     }
 }
 
@@ -1506,7 +1649,7 @@ mod tests {
     }
 
     #[test]
-    fn test_stage_retry_only_for_zero_file_transient_deaths() {
+    fn test_stage_retry_for_transient_deaths_including_partial() {
         // The proven death shape: stage failed, zero new files, the
         // Errno 22 flush error as the message.
         let mut dead = DownloadResult::new(
@@ -1519,11 +1662,13 @@ mod tests {
         assert!(should_retry_stage(&dead, 1));
         // Only ONE retry.
         assert!(!should_retry_stage(&dead, 2));
-        // A stage that delivered files is not retried (it is partial,
-        // reported honestly instead).
+        // Round 7: a partial stage (delivered some, then died) is also
+        // retried once inside the same run — the archive continues it,
+        // so one click finishes the profile.
         let mut partial = dead.clone();
         partial.files_count = 3;
-        assert!(!should_retry_stage(&partial, 1));
+        assert!(should_retry_stage(&partial, 1));
+        assert!(!should_retry_stage(&partial, 2));
         // Successes and cancellations are never retried.
         let ok = DownloadResult::new(true, "ok".to_string(), 0, false);
         assert!(!should_retry_stage(&ok, 1));
@@ -1533,6 +1678,67 @@ mod tests {
         let mut limited = DownloadResult::new(false, "HTTP 429".to_string(), 0, false);
         limited.partial_reason = Some("rate-limit".to_string());
         assert!(!should_retry_stage(&limited, 1));
+    }
+
+    #[test]
+    fn test_engine_verdict_exit4_is_never_up_to_date() {
+        // The 2026-12-10 TikTok shape: gallery-dl exits 4 (per-item
+        // failures), zero new videos. Old code read 4 as success.
+        assert_eq!(
+            classify_engine_result(false, 177, Some("http-403"), 0),
+            EngineVerdict::Failed
+        );
+        // Clean exit but failed items seen in output: partial/failed,
+        // never Complete.
+        assert_eq!(
+            classify_engine_result(true, 5, Some("engine-error"), 10),
+            EngineVerdict::Partial
+        );
+        assert_eq!(
+            classify_engine_result(true, 5, Some("engine-error"), 0),
+            EngineVerdict::Failed
+        );
+        // Truly clean: complete (including the already-up-to-date case).
+        assert_eq!(
+            classify_engine_result(true, 0, None, 0),
+            EngineVerdict::Complete
+        );
+        assert_eq!(
+            classify_engine_result(true, 0, None, 42),
+            EngineVerdict::Complete
+        );
+        // Nonzero exit, no failed lines counted: still not complete.
+        assert_eq!(
+            classify_engine_result(false, 0, None, 3),
+            EngineVerdict::Partial
+        );
+    }
+
+    #[test]
+    fn test_failed_item_and_skip_and_checked_lines() {
+        assert!(is_failed_item_line(
+            "[tiktok][error] https://www.tiktok.com/@x/video/1: Failed to download"
+        ));
+        assert!(is_failed_item_line(
+            "ERROR: Unable to download webpage: HTTP Error 403"
+        ));
+        assert!(!is_failed_item_line(
+            "[tiktok][error] Unable to download data: OSError: [Errno 22] Invalid argument"
+        ));
+        assert!(!is_failed_item_line("[tiktok][info] retrieving page 3"));
+        // gallery-dl archive skips + enumeration counts (live showing).
+        assert!(is_skip_line("# D:\\Nami\\TikTok\\x\\videos\\123.mp4"));
+        assert_eq!(
+            parse_posts_checked(
+                "[tiktok][info] https://www.tiktok.com/@x: retrieving creator/item_list page 30 (396 items)"
+            ),
+            Some(396)
+        );
+        assert_eq!(parse_posts_checked("[tiktok][info] done"), None);
+        assert_eq!(
+            classify_partial_signal("HTTP Error 403: Forbidden"),
+            Some("http-403")
+        );
     }
 
     #[test]

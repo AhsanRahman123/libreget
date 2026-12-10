@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use base64::Engine;
 use libreget_plugin_sdk::PluginHost;
 
-use crate::platforms::telegram::api::{self, TelegramChat, TelegramMediaItem};
+use crate::platforms::telegram::api::{self, TelegramChat, TelegramMediaPage};
 use crate::platforms::telegram::auth::{self, QrPollStatus, VerifyError};
 use crate::platforms::telegram::thumbnail_cache;
 use crate::settings_helper;
@@ -47,6 +47,26 @@ struct GenericDownloadProgress {
     title: String,
     platform: String,
     percent: f64,
+    /// Round 7 citizenship: every per-file event names its transfer,
+    /// so the frontend can give each file its own Downloads card.
+    /// Batch aggregate events carry `aggregate: true` and no key, and
+    /// must never become a Downloads card themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_id: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_title: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    aggregate: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -59,6 +79,144 @@ struct GenericDownloadComplete {
     file_path: Option<String>,
     file_size_bytes: Option<u64>,
     file_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_id: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_title: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    aggregate: bool,
+}
+
+fn frontend_status(status: TransferStatus) -> &'static str {
+    match status {
+        TransferStatus::Queued => "queued",
+        TransferStatus::Active => "downloading",
+        TransferStatus::Paused => "paused",
+        TransferStatus::Failed => "error",
+        TransferStatus::Completed => "done",
+        TransferStatus::Cancelled => "cancelled",
+    }
+}
+
+fn batch_status_name(status: TransferStatus) -> &'static str {
+    match status {
+        TransferStatus::Queued => "waiting",
+        TransferStatus::Active => "downloading",
+        TransferStatus::Paused => "paused",
+        TransferStatus::Failed => "error",
+        TransferStatus::Completed => "done",
+        TransferStatus::Cancelled => "cancelled",
+    }
+}
+
+/// Emit one per-file transfer event with full identity. Batch files
+/// use the batch-file-status channel; singles use the generic
+/// channels. Either way the frontend can create the correct
+/// Downloads citizen from the event alone, even if it arrives before
+/// the page registers the batch.
+fn emit_transfer_event(
+    host: &Option<Arc<dyn PluginHost>>,
+    rec: &TelegramTransferRecord,
+    status: TransferStatus,
+    percent: f64,
+    error: Option<String>,
+    file_path: Option<String>,
+) {
+    if let (Some(batch_id), Some(message_id)) = (rec.batch_id, rec.message_id) {
+        emit_event(
+            host,
+            "telegram-batch-file-status",
+            &BatchFileStatus {
+                batch_id,
+                message_id,
+                status: batch_status_name(status).to_string(),
+                percent,
+                error,
+                transfer_key: Some(rec.key.clone()),
+                file_name: Some(rec.file_name.clone()),
+                file_size: Some(rec.file_size),
+                chat_id: Some(rec.chat_id),
+                chat_title: rec.chat_title.clone(),
+                file_path,
+            },
+        );
+        return;
+    }
+    if status.is_terminal() {
+        emit_event(
+            host,
+            "generic-download-complete",
+            &GenericDownloadComplete {
+                id: rec.id,
+                title: rec.file_name.clone(),
+                platform: "telegram".to_string(),
+                success: status == TransferStatus::Completed,
+                error,
+                file_path: file_path.or_else(|| rec.output_path.clone()),
+                file_size_bytes: (rec.file_size > 0).then_some(rec.file_size),
+                file_count: Some(1),
+                transfer_key: Some(rec.key.clone()),
+                batch_id: rec.batch_id,
+                message_id: rec.message_id,
+                status: Some(frontend_status(status).to_string()),
+                file_name: Some(rec.file_name.clone()),
+                chat_title: rec.chat_title.clone(),
+                aggregate: false,
+            },
+        );
+    } else {
+        emit_event(
+            host,
+            "generic-download-progress",
+            &GenericDownloadProgress {
+                id: rec.id,
+                title: rec.file_name.clone(),
+                platform: "telegram".to_string(),
+                percent,
+                transfer_key: Some(rec.key.clone()),
+                batch_id: rec.batch_id,
+                message_id: rec.message_id,
+                status: Some(frontend_status(status).to_string()),
+                file_name: Some(rec.file_name.clone()),
+                file_size_bytes: (rec.file_size > 0).then_some(rec.file_size),
+                chat_title: rec.chat_title.clone(),
+                aggregate: false,
+            },
+        );
+    }
+}
+
+async fn emit_record_status(
+    host: &Option<Arc<dyn PluginHost>>,
+    registry: &crate::state::TransferRegistry,
+    key: &str,
+    status: TransferStatus,
+    error: Option<String>,
+    file_path: Option<String>,
+) {
+    if let Some(rec) = registry.get(key).await {
+        let percent = if status == TransferStatus::Completed {
+            100.0
+        } else {
+            rec.percent
+        };
+        emit_transfer_event(host, &rec, status, percent, error, file_path);
+    }
+}
+
+/// True only for a local cancellation. A network drop displays as
+/// "dropped (cancelled)" in grammers; substring-matching "cancelled"
+/// recorded network failures as Cancelled and deleted partials.
+fn is_local_cancel(cancel_token: &CancellationToken, err_str: &str) -> bool {
+    cancel_token.is_cancelled() || err_str == "Download cancelled"
 }
 
 #[derive(Clone, Serialize)]
@@ -150,9 +308,9 @@ pub async fn telegram_list_media(
     chat_id: i64,
     chat_type: String,
     media_type: Option<String>,
-    offset: i32,
+    cursor: Option<String>,
     limit: u32,
-) -> Result<Vec<TelegramMediaItem>, String> {
+) -> Result<TelegramMediaPage, String> {
     let fix_extensions = settings_helper::load_settings()
         .telegram
         .fix_file_extensions;
@@ -161,7 +319,7 @@ pub async fn telegram_list_media(
         chat_id,
         &chat_type,
         media_type.as_deref(),
-        offset,
+        cursor.as_deref(),
         limit,
         fix_extensions,
     )
@@ -258,6 +416,7 @@ pub async fn telegram_download_media(
     chat_title: Option<String>,
     message_id: i32,
     file_name: String,
+    file_size: u64,
     output_dir: String,
 ) -> Result<TelegramDownloadStarted, String> {
     tracing::info!(
@@ -303,8 +462,9 @@ pub async fn telegram_download_media(
             chat_type: chat_type.clone(),
             chat_title: chat_title.clone(),
             file_name: file_name.clone(),
-            file_size: 0,
+            file_size,
             status: TransferStatus::Queued,
+            paused_from: None,
             percent: 0.0,
             error: None,
             error_kind: None,
@@ -317,7 +477,6 @@ pub async fn telegram_download_media(
     let session = state.telegram_session.clone();
     let active_downloads = state.active_generic_downloads.clone();
     let persistent = state.persistent.clone();
-    let file_name_clone = file_name.clone();
     let registry = state.registry.clone();
     let task_key = key.clone();
 
@@ -330,16 +489,15 @@ pub async fn telegram_download_media(
             );
         }
 
-        emit_event(
+        emit_record_status(
             &host,
-            "generic-download-progress",
-            &GenericDownloadProgress {
-                id: download_id,
-                title: file_name_clone.clone(),
-                platform: "telegram".to_string(),
-                percent: 0.0,
-            },
-        );
+            &registry,
+            &task_key,
+            TransferStatus::Queued,
+            None,
+            None,
+        )
+        .await;
 
         // Concurrency limiter (item K.2): wait for a permit as `queued`
         // instead of every transfer starting at once.
@@ -348,19 +506,50 @@ pub async fn telegram_download_media(
             p = registry.limiter.acquire(limit) => p,
             _ = cancel_token.cancelled() => {
                 registry.set_status(&task_key, TransferStatus::Cancelled, None, None).await;
+                emit_record_status(&host, &registry, &task_key, TransferStatus::Cancelled, None, None).await;
                 active_downloads.lock().await.remove(&download_id);
                 registry.remove_control(&task_key).await;
                 return;
             }
         };
-        registry
-            .set_status(&task_key, TransferStatus::Active, None, None)
+        if cancel_token.is_cancelled() {
+            registry
+                .set_status(&task_key, TransferStatus::Cancelled, None, None)
+                .await;
+            emit_record_status(
+                &host,
+                &registry,
+                &task_key,
+                TransferStatus::Cancelled,
+                None,
+                None,
+            )
             .await;
+            active_downloads.lock().await.remove(&download_id);
+            registry.remove_control(&task_key).await;
+            return;
+        }
+        // A transfer paused while queued stays Paused until resumed;
+        // only an unpaused queued transfer becomes Active.
+        let current = registry.get(&task_key).await.map(|r| r.status);
+        if current == Some(TransferStatus::Queued) {
+            registry
+                .set_status(&task_key, TransferStatus::Active, None, None)
+                .await;
+            emit_record_status(
+                &host,
+                &registry,
+                &task_key,
+                TransferStatus::Active,
+                None,
+                None,
+            )
+            .await;
+        }
 
         let (tx, mut rx) = mpsc::channel::<libreget_core::models::progress::ProgressUpdate>(32);
 
         let host_progress = host.clone();
-        let file_name_progress = file_name_clone.clone();
         let registry_progress = registry.clone();
         let task_key_progress = task_key.clone();
         let progress_forwarder = tokio::spawn(async move {
@@ -368,16 +557,14 @@ pub async fn telegram_download_media(
                 registry_progress
                     .set_percent(&task_key_progress, update.percent)
                     .await;
-                emit_event(
-                    &host_progress,
-                    "generic-download-progress",
-                    &GenericDownloadProgress {
-                        id: download_id,
-                        title: file_name_progress.clone(),
-                        platform: "telegram".to_string(),
-                        percent: update.percent,
-                    },
-                );
+                if let Some(rec) = registry_progress.get(&task_key_progress).await {
+                    let status = if rec.status == TransferStatus::Paused {
+                        TransferStatus::Paused
+                    } else {
+                        TransferStatus::Active
+                    };
+                    emit_transfer_event(&host_progress, &rec, status, update.percent, None, None);
+                }
             }
         });
 
@@ -410,24 +597,22 @@ pub async fn telegram_download_media(
                     p.bandwidth.record_bytes(size);
                     p.save();
                 }
-                emit_event(
-                    &host,
-                    "generic-download-complete",
-                    &GenericDownloadComplete {
-                        id: download_id,
-                        title: file_name_clone,
-                        platform: "telegram".to_string(),
-                        success: true,
-                        error: None,
-                        file_path: Some(output_path.to_string_lossy().to_string()),
-                        file_size_bytes: Some(size),
-                        file_count: Some(1),
-                    },
-                );
+                if let Some(mut rec) = registry.get(&task_key).await {
+                    rec.file_size = size;
+                    emit_transfer_event(
+                        &host,
+                        &rec,
+                        TransferStatus::Completed,
+                        100.0,
+                        None,
+                        Some(output_path.to_string_lossy().to_string()),
+                    );
+                }
             }
             Err(e) => {
                 let err_str = e.to_string();
-                if err_str.to_lowercase().contains("cancelled") {
+                let cancelled = is_local_cancel(&cancel_token, &err_str);
+                if cancelled {
                     registry
                         .set_status(&task_key, TransferStatus::Cancelled, None, None)
                         .await;
@@ -442,20 +627,19 @@ pub async fn telegram_download_media(
                         )
                         .await;
                 }
-                emit_event(
+                emit_record_status(
                     &host,
-                    "generic-download-complete",
-                    &GenericDownloadComplete {
-                        id: download_id,
-                        title: file_name_clone,
-                        platform: "telegram".to_string(),
-                        success: false,
-                        error: Some(err_str),
-                        file_path: None,
-                        file_size_bytes: None,
-                        file_count: None,
+                    &registry,
+                    &task_key,
+                    if cancelled {
+                        TransferStatus::Cancelled
+                    } else {
+                        TransferStatus::Failed
                     },
-                );
+                    if cancelled { None } else { Some(err_str) },
+                    None,
+                )
+                .await;
             }
         }
     });
@@ -479,9 +663,21 @@ pub struct BatchItem {
 struct BatchFileStatus {
     batch_id: u64,
     message_id: i32,
-    status: String, // "waiting" | "downloading" | "done" | "error" | "skipped"
+    status: String, // waiting|downloading|paused|done|error|skipped|cancelled
     percent: f64,
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_path: Option<String>,
 }
 
 pub async fn telegram_download_batch(
@@ -526,7 +722,9 @@ pub async fn telegram_download_batch(
     let concurrent = settings_helper::telegram_download_concurrency();
     let registry = state.registry.clone();
 
-    // Emit initial 0% batch progress
+    // Aggregate progress is for the batch summary only; it is marked
+    // aggregate so it never becomes a Downloads card (each file is
+    // its own citizen via batch-file-status).
     emit_event(
         &host,
         "generic-download-progress",
@@ -535,6 +733,14 @@ pub async fn telegram_download_batch(
             title: chat_title.clone(),
             platform: "telegram".to_string(),
             percent: 0.0,
+            transfer_key: None,
+            batch_id: Some(batch_id),
+            message_id: None,
+            status: Some("downloading".to_string()),
+            file_name: None,
+            file_size_bytes: None,
+            chat_title: Some(chat_title.clone()),
+            aggregate: true,
         },
     );
 
@@ -555,7 +761,7 @@ pub async fn telegram_download_batch(
         registry.register_control(&file_key).await;
         registry
             .register(TelegramTransferRecord {
-                key: file_key,
+                key: file_key.clone(),
                 id: batch_id,
                 batch_id: Some(batch_id),
                 message_id: Some(item.message_id),
@@ -565,6 +771,7 @@ pub async fn telegram_download_batch(
                 file_name: item.file_name.clone(),
                 file_size: item.file_size,
                 status: TransferStatus::Queued,
+                paused_from: None,
                 percent: 0.0,
                 error: None,
                 error_kind: None,
@@ -578,23 +785,22 @@ pub async fn telegram_download_batch(
                 updated_at: crate::state::unix_now_secs(),
             })
             .await;
-        emit_event(
+        emit_record_status(
             &host,
-            "telegram-batch-file-status",
-            &BatchFileStatus {
-                batch_id,
-                message_id: item.message_id,
-                status: "waiting".to_string(),
-                percent: 0.0,
-                error: None,
-            },
-        );
+            &registry,
+            &file_key,
+            TransferStatus::Queued,
+            None,
+            None,
+        )
+        .await;
     }
 
     let batch_handle = tokio::spawn(async move {
         let completed = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let failed = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let skipped = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let cancelled_count = Arc::new(std::sync::atomic::AtomicU32::new(0));
 
         let mut handles = Vec::new();
 
@@ -610,6 +816,7 @@ pub async fn telegram_download_batch(
             let completed = completed.clone();
             let failed = failed.clone();
             let skipped = skipped.clone();
+            let cancelled_count = cancelled_count.clone();
 
             let file_key = transfer_key(batch_id, Some(batch_id), Some(item.message_id));
             let file_key_for_task = file_key.clone();
@@ -636,6 +843,16 @@ pub async fn telegram_download_batch(
                     registry_file
                         .set_status(&file_key, TransferStatus::Cancelled, None, None)
                         .await;
+                    emit_record_status(
+                        &host,
+                        &registry_file,
+                        &file_key,
+                        TransferStatus::Cancelled,
+                        None,
+                        None,
+                    )
+                    .await;
+                    cancelled_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     registry_file.remove_control(&file_key).await;
                     return;
                 }
@@ -653,20 +870,19 @@ pub async fn telegram_download_batch(
                             skipped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let done = completed.load(std::sync::atomic::Ordering::Relaxed)
                                 + failed.load(std::sync::atomic::Ordering::Relaxed)
-                                + skipped.load(std::sync::atomic::Ordering::Relaxed);
+                                + skipped.load(std::sync::atomic::Ordering::Relaxed)
+                                + cancelled_count.load(std::sync::atomic::Ordering::Relaxed);
                             let percent = (done as f64 / total_files as f64) * 100.0;
 
-                            emit_event(
+                            emit_record_status(
                                 &host,
-                                "telegram-batch-file-status",
-                                &BatchFileStatus {
-                                    batch_id,
-                                    message_id: item.message_id,
-                                    status: "skipped".to_string(),
-                                    percent: 100.0,
-                                    error: None,
-                                },
-                            );
+                                &registry_file,
+                                &file_key,
+                                TransferStatus::Completed,
+                                None,
+                                Some(output_path.to_string_lossy().to_string()),
+                            )
+                            .await;
                             emit_event(
                                 &host,
                                 "generic-download-progress",
@@ -675,6 +891,14 @@ pub async fn telegram_download_batch(
                                     title: chat_title,
                                     platform: "telegram".to_string(),
                                     percent,
+                                    transfer_key: None,
+                                    batch_id: Some(batch_id),
+                                    message_id: None,
+                                    status: Some("downloading".to_string()),
+                                    file_name: None,
+                                    file_size_bytes: None,
+                                    chat_title: None,
+                                    aggregate: true,
                                 },
                             );
                             return;
@@ -687,9 +911,9 @@ pub async fn telegram_download_batch(
                 let _permit = tokio::select! {
                     p = registry_file.limiter.acquire(concurrent) => p,
                     _ = cancel.cancelled() => {
-                        registry_file
-                            .set_status(&file_key, TransferStatus::Cancelled, None, None)
-                            .await;
+                        registry_file.set_status(&file_key, TransferStatus::Cancelled, None, None).await;
+                        emit_record_status(&host, &registry_file, &file_key, TransferStatus::Cancelled, None, None).await;
+                        cancelled_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         registry_file.remove_control(&file_key).await;
                         return;
                     },
@@ -699,25 +923,35 @@ pub async fn telegram_download_batch(
                     registry_file
                         .set_status(&file_key, TransferStatus::Cancelled, None, None)
                         .await;
+                    emit_record_status(
+                        &host,
+                        &registry_file,
+                        &file_key,
+                        TransferStatus::Cancelled,
+                        None,
+                        None,
+                    )
+                    .await;
+                    cancelled_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     registry_file.remove_control(&file_key).await;
                     return;
                 }
-                registry_file
-                    .set_status(&file_key, TransferStatus::Active, None, None)
+                if registry_file.get(&file_key).await.map(|r| r.status)
+                    == Some(TransferStatus::Queued)
+                {
+                    registry_file
+                        .set_status(&file_key, TransferStatus::Active, None, None)
+                        .await;
+                    emit_record_status(
+                        &host,
+                        &registry_file,
+                        &file_key,
+                        TransferStatus::Active,
+                        None,
+                        None,
+                    )
                     .await;
-
-                // Emit downloading status
-                emit_event(
-                    &host,
-                    "telegram-batch-file-status",
-                    &BatchFileStatus {
-                        batch_id,
-                        message_id: item.message_id,
-                        status: "downloading".to_string(),
-                        percent: 0.0,
-                        error: None,
-                    },
-                );
+                }
 
                 let (tx, mut rx) =
                     mpsc::channel::<libreget_core::models::progress::ProgressUpdate>(32);
@@ -730,17 +964,21 @@ pub async fn telegram_download_batch(
                         registry_progress
                             .set_percent(&file_key_progress, update.percent)
                             .await;
-                        emit_event(
-                            &host_progress,
-                            "telegram-batch-file-status",
-                            &BatchFileStatus {
-                                batch_id,
-                                message_id: item.message_id,
-                                status: "downloading".to_string(),
-                                percent: update.percent,
-                                error: None,
-                            },
-                        );
+                        if let Some(rec) = registry_progress.get(&file_key_progress).await {
+                            let status = if rec.status == TransferStatus::Paused {
+                                TransferStatus::Paused
+                            } else {
+                                TransferStatus::Active
+                            };
+                            emit_transfer_event(
+                                &host_progress,
+                                &rec,
+                                status,
+                                update.percent,
+                                None,
+                                None,
+                            );
+                        }
                     }
                 });
 
@@ -770,57 +1008,60 @@ pub async fn telegram_download_batch(
                             p.save();
                         }
                         completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        emit_event(
+                        emit_record_status(
                             &host,
-                            "telegram-batch-file-status",
-                            &BatchFileStatus {
-                                batch_id,
-                                message_id: item.message_id,
-                                status: "done".to_string(),
-                                percent: 100.0,
-                                error: None,
-                            },
-                        );
+                            &registry_file,
+                            &file_key,
+                            TransferStatus::Completed,
+                            None,
+                            Some(output_path.to_string_lossy().to_string()),
+                        )
+                        .await;
                     }
                     Err(e) => {
                         let err_str = e.to_string();
-                        if err_str.contains("cancelled") {
+                        if is_local_cancel(&cancel, &err_str) {
                             registry_file
                                 .set_status(&file_key, TransferStatus::Cancelled, None, None)
                                 .await;
-                            return;
-                        }
-                        // Per-file failure reason + kind land in plugin
-                        // state (K.4) AND on the batch status event, so a
-                        // failed file — including a session failure (L) —
-                        // is never silent.
-                        let kind = transfer_error_kind(&err_str);
-                        registry_file
-                            .set_status(
+                            emit_record_status(
+                                &host,
+                                &registry_file,
                                 &file_key,
-                                TransferStatus::Failed,
-                                Some(err_str.clone()),
-                                kind,
+                                TransferStatus::Cancelled,
+                                None,
+                                None,
                             )
                             .await;
-                        failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        emit_event(
-                            &host,
-                            "telegram-batch-file-status",
-                            &BatchFileStatus {
-                                batch_id,
-                                message_id: item.message_id,
-                                status: "error".to_string(),
-                                percent: 0.0,
-                                error: Some(err_str),
-                            },
-                        );
+                            cancelled_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            let kind = transfer_error_kind(&err_str);
+                            registry_file
+                                .set_status(
+                                    &file_key,
+                                    TransferStatus::Failed,
+                                    Some(err_str.clone()),
+                                    kind,
+                                )
+                                .await;
+                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            emit_record_status(
+                                &host,
+                                &registry_file,
+                                &file_key,
+                                TransferStatus::Failed,
+                                Some(err_str),
+                                None,
+                            )
+                            .await;
+                        }
                     }
                 }
 
                 let done = completed.load(std::sync::atomic::Ordering::Relaxed)
                     + failed.load(std::sync::atomic::Ordering::Relaxed)
-                    + skipped.load(std::sync::atomic::Ordering::Relaxed);
+                    + skipped.load(std::sync::atomic::Ordering::Relaxed)
+                    + cancelled_count.load(std::sync::atomic::Ordering::Relaxed);
                 let percent = (done as f64 / total_files as f64) * 100.0;
 
                 emit_event(
@@ -831,6 +1072,14 @@ pub async fn telegram_download_batch(
                         title: chat_title,
                         platform: "telegram".to_string(),
                         percent,
+                        transfer_key: None,
+                        batch_id: Some(batch_id),
+                        message_id: None,
+                        status: Some("downloading".to_string()),
+                        file_name: None,
+                        file_size_bytes: None,
+                        chat_title: None,
+                        aggregate: true,
                     },
                 );
             });
@@ -865,7 +1114,8 @@ pub async fn telegram_download_batch(
         let done_count = completed.load(std::sync::atomic::Ordering::Relaxed);
         let fail_count = failed.load(std::sync::atomic::Ordering::Relaxed);
         let skip_count = skipped.load(std::sync::atomic::Ordering::Relaxed);
-        let success = fail_count == 0 && !cancel_token.is_cancelled();
+        let cancelled_total = cancelled_count.load(std::sync::atomic::Ordering::Relaxed);
+        let success = fail_count == 0 && cancelled_total == 0 && !cancel_token.is_cancelled();
 
         // Item L: if any file died on a dead session, the batch aggregate
         // carries the machine-readable session error — never a silent or
@@ -886,10 +1136,10 @@ pub async fn telegram_download_batch(
             "generic-download-complete",
             &GenericDownloadComplete {
                 id: batch_id,
-                title: chat_title,
+                title: chat_title.clone(),
                 platform: "telegram".to_string(),
                 success,
-                error: if cancel_token.is_cancelled() {
+                error: if cancel_token.is_cancelled() || cancelled_total > 0 {
                     Some("Batch cancelled".to_string())
                 } else if let Some(session_err) = session_error {
                     Some(session_err)
@@ -901,6 +1151,19 @@ pub async fn telegram_download_batch(
                 file_path: Some(target_dir_str),
                 file_size_bytes: None,
                 file_count: Some(done_count + skip_count),
+                transfer_key: None,
+                batch_id: Some(batch_id),
+                message_id: None,
+                status: Some(if success {
+                    "done".to_string()
+                } else if cancelled_total > 0 {
+                    "cancelled".to_string()
+                } else {
+                    "error".to_string()
+                }),
+                file_name: None,
+                chat_title: Some(chat_title.clone()),
+                aggregate: true,
             },
         );
     });
@@ -914,6 +1177,7 @@ pub async fn telegram_download_batch(
 }
 
 pub async fn telegram_cancel_batch(
+    host: Option<Arc<dyn PluginHost>>,
     state: &TelegramPluginState,
     batch_id: u64,
 ) -> Result<(), String> {
@@ -937,9 +1201,23 @@ pub async fn telegram_cancel_batch(
                 .registry
                 .set_status(&rec.key, TransferStatus::Cancelled, None, None)
                 .await;
+            emit_record_status(
+                &host,
+                &state.registry,
+                &rec.key,
+                TransferStatus::Cancelled,
+                None,
+                None,
+            )
+            .await;
             found = true;
         }
     }
+    state
+        .active_generic_downloads
+        .lock()
+        .await
+        .remove(&batch_id);
     if let Some(task) = state
         .registry
         .take_task(&format!("batch:{}", batch_id))
@@ -965,18 +1243,36 @@ pub async fn telegram_list_transfers(
 /// Pause ONE transfer engine-side (item K.1): its download loop stops
 /// before the next chunk write and waits on the pause gate.
 pub async fn telegram_pause_transfer(
+    host: Option<Arc<dyn PluginHost>>,
     state: &TelegramPluginState,
     key: &str,
 ) -> Result<bool, String> {
+    let Some(rec) = state.registry.get(key).await else {
+        return Ok(false);
+    };
+    if rec.status.is_terminal() || rec.status == TransferStatus::Paused {
+        return Ok(rec.status == TransferStatus::Paused);
+    }
     let Some(control) = state.registry.get_control(key).await else {
         return Ok(false);
     };
     control.pause_gate.pause();
-    state
+    let changed = state
         .registry
         .set_status(key, TransferStatus::Paused, None, None)
         .await;
-    Ok(true)
+    if changed {
+        emit_record_status(
+            &host,
+            &state.registry,
+            key,
+            TransferStatus::Paused,
+            None,
+            None,
+        )
+        .await;
+    }
+    Ok(changed)
 }
 
 /// Resume ONE transfer (item K.1). If its task is still alive (the normal
@@ -991,56 +1287,118 @@ pub async fn telegram_resume_transfer(
     key: &str,
 ) -> Result<bool, String> {
     if let Some(control) = state.registry.get_control(key).await {
+        let Some(rec) = state.registry.get(key).await else {
+            return Ok(false);
+        };
+        if rec.status.is_terminal() {
+            return Ok(false);
+        }
         control.pause_gate.resume();
-        state
-            .registry
-            .set_status(key, TransferStatus::Active, None, None)
-            .await;
+        if rec.status == TransferStatus::Paused {
+            // Resume to the truthful pre-pause state: a file paused
+            // while waiting is Queued again, not Active.
+            let back = rec.paused_from.unwrap_or(TransferStatus::Queued);
+            state.registry.set_status(key, back, None, None).await;
+            emit_record_status(&host, &state.registry, key, back, None, None).await;
+        }
         return Ok(true);
     }
 
-    // No live task: only single (non-batch) transfers can be re-spawned
-    // standalone; a batch file is retried by re-running its batch.
-    let Some(rec) = state.registry.get(key).await else {
+    // No live task: respawn singles AND batch files alike (Undo after
+    // Cancel all must restore batch files too). The registry reopen
+    // is the explicit user-initiated path out of a terminal state.
+    let Some(existing) = state.registry.get(key).await else {
         return Ok(false);
     };
-    if rec.batch_id.is_some() {
-        return Err("Batch file has no live task; re-run the batch to retry it".to_string());
+    if existing.status == TransferStatus::Completed {
+        return Ok(false);
     }
-    let (Some(message_id), Some(output_path)) = (rec.message_id, rec.output_path.clone()) else {
+    let (Some(message_id), Some(output_path)) = (existing.message_id, existing.output_path.clone())
+    else {
         return Ok(false);
     };
-
+    let Some(rec) = state.registry.reopen_for_retry(key).await else {
+        return Ok(false);
+    };
     let control = state.registry.register_control(key).await;
-    state
-        .registry
-        .set_status(key, TransferStatus::Queued, None, None)
-        .await;
+    emit_record_status(
+        &host,
+        &state.registry,
+        key,
+        TransferStatus::Queued,
+        None,
+        None,
+    )
+    .await;
 
     let session = state.telegram_session.clone();
     let persistent = state.persistent.clone();
     let registry = state.registry.clone();
     let key_owned = key.to_string();
-    let file_name = rec.file_name.clone();
-    let download_id = rec.id;
-
     let handle = tokio::spawn(async move {
+        let output = std::path::PathBuf::from(&output_path);
+        // Already on disk (e.g. Undo after a skip): complete truthfully
+        // instead of downloading it again.
+        if let Ok(meta) = tokio::fs::metadata(&output).await {
+            if meta.len() > 0 {
+                registry
+                    .set_status(&key_owned, TransferStatus::Completed, None, None)
+                    .await;
+                emit_record_status(
+                    &host,
+                    &registry,
+                    &key_owned,
+                    TransferStatus::Completed,
+                    None,
+                    Some(output_path.clone()),
+                )
+                .await;
+                registry.remove_control(&key_owned).await;
+                return;
+            }
+        }
         let limit = settings_helper::telegram_download_concurrency();
         let _permit = tokio::select! {
             p = registry.limiter.acquire(limit) => p,
             _ = control.cancel.cancelled() => {
                 registry.set_status(&key_owned, TransferStatus::Cancelled, None, None).await;
+                emit_record_status(&host, &registry, &key_owned, TransferStatus::Cancelled, None, None).await;
                 registry.remove_control(&key_owned).await;
                 return;
             }
         };
-        registry
-            .set_status(&key_owned, TransferStatus::Active, None, None)
+        if control.cancel.is_cancelled() {
+            registry
+                .set_status(&key_owned, TransferStatus::Cancelled, None, None)
+                .await;
+            emit_record_status(
+                &host,
+                &registry,
+                &key_owned,
+                TransferStatus::Cancelled,
+                None,
+                None,
+            )
             .await;
-
+            registry.remove_control(&key_owned).await;
+            return;
+        }
+        if registry.get(&key_owned).await.map(|r| r.status) == Some(TransferStatus::Queued) {
+            registry
+                .set_status(&key_owned, TransferStatus::Active, None, None)
+                .await;
+            emit_record_status(
+                &host,
+                &registry,
+                &key_owned,
+                TransferStatus::Active,
+                None,
+                None,
+            )
+            .await;
+        }
         let (tx, mut rx) = mpsc::channel::<libreget_core::models::progress::ProgressUpdate>(32);
         let host_progress = host.clone();
-        let file_name_progress = file_name.clone();
         let registry_progress = registry.clone();
         let key_progress = key_owned.clone();
         let progress_forwarder = tokio::spawn(async move {
@@ -1048,20 +1406,16 @@ pub async fn telegram_resume_transfer(
                 registry_progress
                     .set_percent(&key_progress, update.percent)
                     .await;
-                emit_event(
-                    &host_progress,
-                    "generic-download-progress",
-                    &GenericDownloadProgress {
-                        id: download_id,
-                        title: file_name_progress.clone(),
-                        platform: "telegram".to_string(),
-                        percent: update.percent,
-                    },
-                );
+                if let Some(rec) = registry_progress.get(&key_progress).await {
+                    let status = if rec.status == TransferStatus::Paused {
+                        TransferStatus::Paused
+                    } else {
+                        TransferStatus::Active
+                    };
+                    emit_transfer_event(&host_progress, &rec, status, update.percent, None, None);
+                }
             }
         });
-
-        let output = std::path::PathBuf::from(&output_path);
         let result = api::download_media_with_retry(
             &session,
             rec.chat_id,
@@ -1075,7 +1429,6 @@ pub async fn telegram_resume_transfer(
         .await;
         let _ = progress_forwarder.await;
         registry.remove_control(&key_owned).await;
-
         match result {
             Ok(size) => {
                 registry
@@ -1086,24 +1439,22 @@ pub async fn telegram_resume_transfer(
                     p.bandwidth.record_bytes(size);
                     p.save();
                 }
-                emit_event(
-                    &host,
-                    "generic-download-complete",
-                    &GenericDownloadComplete {
-                        id: download_id,
-                        title: file_name.clone(),
-                        platform: "telegram".to_string(),
-                        success: true,
-                        error: None,
-                        file_path: Some(output_path),
-                        file_size_bytes: Some(size),
-                        file_count: Some(1),
-                    },
-                );
+                if let Some(mut done) = registry.get(&key_owned).await {
+                    done.file_size = size;
+                    emit_transfer_event(
+                        &host,
+                        &done,
+                        TransferStatus::Completed,
+                        100.0,
+                        None,
+                        Some(output_path),
+                    );
+                }
             }
             Err(e) => {
                 let err_str = e.to_string();
-                if err_str.to_lowercase().contains("cancelled") {
+                let cancelled = is_local_cancel(&control.cancel, &err_str);
+                if cancelled {
                     registry
                         .set_status(&key_owned, TransferStatus::Cancelled, None, None)
                         .await;
@@ -1118,20 +1469,19 @@ pub async fn telegram_resume_transfer(
                         )
                         .await;
                 }
-                emit_event(
+                emit_record_status(
                     &host,
-                    "generic-download-complete",
-                    &GenericDownloadComplete {
-                        id: download_id,
-                        title: file_name,
-                        platform: "telegram".to_string(),
-                        success: false,
-                        error: Some(err_str),
-                        file_path: None,
-                        file_size_bytes: None,
-                        file_count: None,
+                    &registry,
+                    &key_owned,
+                    if cancelled {
+                        TransferStatus::Cancelled
+                    } else {
+                        TransferStatus::Failed
                     },
-                );
+                    if cancelled { None } else { Some(err_str) },
+                    None,
+                )
+                .await;
             }
         }
     });
@@ -1142,59 +1492,136 @@ pub async fn telegram_resume_transfer(
 /// Cancel ONE transfer (item K.3): cancel its token, abort its task and
 /// join it — after this returns, no writer for the transfer survives.
 pub async fn telegram_cancel_transfer(
+    host: Option<Arc<dyn PluginHost>>,
     state: &TelegramPluginState,
     key: &str,
 ) -> Result<bool, String> {
-    let cancelled = state.registry.cancel_and_join(key).await;
-    if cancelled {
+    let Some(rec) = state.registry.get(key).await else {
+        return Ok(false);
+    };
+    if rec.status.is_terminal() {
+        return Ok(rec.status == TransferStatus::Cancelled);
+    }
+    // Abort+join first: after this returns no writer survives, so a
+    // cancelled transfer can never reappear or keep writing.
+    state.registry.cancel_and_join(key).await;
+    state
+        .registry
+        .set_status(key, TransferStatus::Cancelled, None, None)
+        .await;
+    emit_record_status(
+        &host,
+        &state.registry,
+        key,
+        TransferStatus::Cancelled,
+        None,
+        None,
+    )
+    .await;
+    if rec.batch_id.is_none() {
+        state.active_generic_downloads.lock().await.remove(&rec.id);
+    }
+    Ok(true)
+}
+
+/// Cancel every running/waiting transfer permanently and return the
+/// cancelled records (for Undo). Paused transfers are already stopped
+/// and are left paused, matching the Downloads Cancel-all counts.
+pub async fn telegram_cancel_all_transfers(
+    host: Option<Arc<dyn PluginHost>>,
+    state: &TelegramPluginState,
+) -> Result<Vec<TelegramTransferRecord>, String> {
+    let records = state.registry.list().await;
+    let targets: Vec<_> = records
+        .into_iter()
+        .filter(|r| matches!(r.status, TransferStatus::Active | TransferStatus::Queued))
+        .collect();
+    let mut cancelled = Vec::new();
+    let mut batch_ids = std::collections::HashSet::new();
+    for rec in &targets {
+        if let Some(batch_id) = rec.batch_id {
+            batch_ids.insert(batch_id);
+        }
+        state.registry.cancel_and_join(&rec.key).await;
         state
             .registry
-            .set_status(key, TransferStatus::Cancelled, None, None)
+            .set_status(&rec.key, TransferStatus::Cancelled, None, None)
             .await;
+        emit_record_status(
+            &host,
+            &state.registry,
+            &rec.key,
+            TransferStatus::Cancelled,
+            None,
+            None,
+        )
+        .await;
+        if let Some(done) = state.registry.get(&rec.key).await {
+            cancelled.push(done);
+        }
+        if rec.batch_id.is_none() {
+            state.active_generic_downloads.lock().await.remove(&rec.id);
+        }
+    }
+    // Stop batch orchestrators whose files are all terminal now, so
+    // no aggregate completion can sweep/resurrect anything afterwards.
+    // A batch with a paused file keeps its orchestrator and token.
+    for batch_id in batch_ids {
+        let remaining = state
+            .registry
+            .list()
+            .await
+            .into_iter()
+            .any(|r| r.batch_id == Some(batch_id) && !r.status.is_terminal());
+        if !remaining {
+            state
+                .active_generic_downloads
+                .lock()
+                .await
+                .remove(&batch_id);
+            if let Some(task) = state
+                .registry
+                .take_task(&format!("batch:{}", batch_id))
+                .await
+            {
+                task.abort();
+                let _ = task.await;
+            }
+        }
     }
     Ok(cancelled)
 }
 
 /// Pause every live transfer (item K.1).
-pub async fn telegram_pause_all_transfers(state: &TelegramPluginState) -> Result<u32, String> {
-    let controls = state.registry.controls.lock().await;
-    let mut count = 0u32;
-    for (key, control) in controls.iter() {
-        control.pause_gate.pause();
-        count += 1;
-        let _ = key;
-    }
-    drop(controls);
+pub async fn telegram_pause_all_transfers(
+    host: Option<Arc<dyn PluginHost>>,
+    state: &TelegramPluginState,
+) -> Result<u32, String> {
     let records = state.registry.list().await;
+    let mut count = 0u32;
     for rec in records {
-        if rec.status == TransferStatus::Active || rec.status == TransferStatus::Queued {
-            state
-                .registry
-                .set_status(&rec.key, TransferStatus::Paused, None, None)
-                .await;
+        if matches!(rec.status, TransferStatus::Active | TransferStatus::Queued) {
+            if telegram_pause_transfer(host.clone(), state, &rec.key).await? {
+                count += 1;
+            }
         }
     }
     Ok(count)
 }
 
 /// Resume every paused transfer whose task is still alive (item K.1).
-pub async fn telegram_resume_all_transfers(state: &TelegramPluginState) -> Result<u32, String> {
-    let controls = state.registry.controls.lock().await;
-    let mut count = 0u32;
-    for (_, control) in controls.iter() {
-        if control.pause_gate.is_paused() {
-            control.pause_gate.resume();
-            count += 1;
-        }
-    }
-    drop(controls);
+pub async fn telegram_resume_all_transfers(
+    host: Option<Arc<dyn PluginHost>>,
+    state: &TelegramPluginState,
+) -> Result<u32, String> {
     let records = state.registry.list().await;
+    let mut count = 0u32;
     for rec in records {
-        if rec.status == TransferStatus::Paused {
-            state
-                .registry
-                .set_status(&rec.key, TransferStatus::Active, None, None)
-                .await;
+        if rec.status == TransferStatus::Paused
+            && state.registry.get_control(&rec.key).await.is_some()
+            && telegram_resume_transfer(host.clone(), state, &rec.key).await?
+        {
+            count += 1;
         }
     }
     Ok(count)
@@ -1220,8 +1647,9 @@ pub async fn telegram_search_media(
     chat_type: String,
     query: String,
     media_type: Option<String>,
+    cursor: Option<String>,
     limit: u32,
-) -> Result<Vec<TelegramMediaItem>, String> {
+) -> Result<TelegramMediaPage, String> {
     let fix_extensions = settings_helper::load_settings()
         .telegram
         .fix_file_extensions;
@@ -1231,6 +1659,7 @@ pub async fn telegram_search_media(
         &chat_type,
         &query,
         media_type.as_deref(),
+        cursor.as_deref(),
         limit,
         fix_extensions,
     )
@@ -1617,15 +2046,34 @@ pub async fn telegram_clone_start(
 
     tokio::spawn(async move {
         let max_items = options.limit.unwrap_or(500).clamp(1, 5000) as u32;
-        let media_items = api::list_media(
-            &tg_session,
-            source_id,
-            &source_type,
-            None,
-            0,
-            max_items,
-            true,
-        )
+        // Page the full history until the clone limit is collected:
+        // one page is not the channel.
+        let media_items = async {
+            let mut collected = Vec::new();
+            let mut cursor: Option<String> = None;
+            while (collected.len() as u32) < max_items {
+                let remaining = max_items - collected.len() as u32;
+                let page = api::list_media(
+                    &tg_session,
+                    source_id,
+                    &source_type,
+                    None,
+                    cursor.as_deref(),
+                    remaining.min(100),
+                    true,
+                )
+                .await?;
+                collected.extend(page.items);
+                if !page.has_more {
+                    break;
+                }
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            Ok::<_, anyhow::Error>(collected)
+        }
         .await;
 
         let mut msg_ids: Vec<i32> = match media_items {

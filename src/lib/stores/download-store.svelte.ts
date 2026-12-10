@@ -97,6 +97,9 @@ export type GenericDownloadItem = BaseItem & {
   warning?: string | null;
   /** Round 4 (item 19): where the item came from, e.g. "Playlist: yo new". */
   originLabel?: string | null;
+  /** Round 7: control key for external citizens (Telegram transfer key),
+   *  so Downloads-page pause/resume/cancel can reach the owning plugin. */
+  externalKey?: string | null;
 };
 
 export type GenericProgressExtra = {
@@ -383,7 +386,12 @@ export function syncQueueState(items: QueueItemInfo[]) {
   const queueIds = new Set(items.map(i => i.id));
 
   for (const [id, item] of downloads) {
-    if (item.kind === "generic" && !queueIds.has(id)) {
+    // Round 7: external citizens (Telegram transfers, Nami pulls) are
+    // not in the backend queue snapshot by design. Deleting them here
+    // was the wipe half of the Telegram flicker/reappear loop: card
+    // deleted + suppressed on any queue sync, then re-registered by
+    // the next progress event.
+    if (item.kind === "generic" && !item.external && !queueIds.has(id)) {
       downloads.delete(id);
       clearSpeedHistory(id);
       suppressedGenericIds.add(id);
@@ -516,6 +524,54 @@ export function markGenericCancelled(id: number) {
   flushNow();
 }
 
+/**
+ * Round 7 (undo-restored truth): the cancelled-is-terminal latch above
+ * has no un-cancel path, so an undone download ghosted as "Cancelled"
+ * in the All tab while it actually ran — absent from Active/Queued/
+ * Completed, and Cancel all never returned. A user-initiated restore
+ * (Undo, manual retry) explicitly un-latches exactly the restored ids;
+ * the authoritative sync + progress events then flow normally. Stale
+ * events still cannot resurrect a card the user merely cancelled.
+ */
+export function markGenericRestored(id: number) {
+  const item = downloads.get(id);
+  if (!item || item.kind !== "generic") return;
+  if (item.status !== "cancelled") return;
+  downloads.set(id, {
+    ...item,
+    status: "queued",
+    percent: 0,
+    speed: 0,
+    error: undefined,
+    completedAt: undefined,
+    lastUpdateAt: Date.now(),
+  });
+  flushNow();
+}
+
+/**
+ * Round 7: explicit status for external citizens (Telegram), whose
+ * owning plugin is the authority. Unlike progress upserts this may
+ * move an item into or out of any status (queued/paused/cancelled/
+ * downloading) exactly as the plugin reports it.
+ */
+export function setGenericStatus(id: number, status: DownloadStatus) {
+  const item = downloads.get(id);
+  if (!item || item.kind !== "generic") return;
+  if (item.status === status) return;
+  const now = Date.now();
+  downloads.set(id, {
+    ...item,
+    status,
+    speed: status === "downloading" ? item.speed : 0,
+    percent: status === "complete" ? 100 : item.percent,
+    completedAt: isTerminalStatus(status) ? now : undefined,
+    lastUpdateAt: now,
+  });
+  if (isTerminalStatus(status)) clearSpeedHistory(id);
+  flushNow();
+}
+
 export function markGenericComplete(id: number, success: boolean, error?: string, filePath?: string, fileCount?: number, totalBytes?: number | null) {
   const item = downloads.get(id);
   if (!item || item.kind !== "generic") return;
@@ -547,8 +603,12 @@ export function registerGenericDownload(
   author?: string | null,
   queueKind?: QueueKind,
   canPause?: boolean,
+  opts?: { status?: DownloadStatus; externalKey?: string | null; totalBytes?: number | null },
 ) {
   const now = Date.now();
+  // An explicit registration is a new citizen, not a stale event: it
+  // clears any suppression left by an earlier removal of the same id.
+  suppressedGenericIds.delete(id);
   downloads.set(id, {
     kind: "generic",
     id,
@@ -557,15 +617,19 @@ export function registerGenericDownload(
     percent: 0,
     speed: 0,
     downloadedBytes: 0,
-    totalBytes: null,
+    totalBytes: opts?.totalBytes ?? null,
     phase: "archiving",
-    status: "downloading",
+    status: opts?.status ?? "downloading",
     startedAt: now,
     lastUpdateAt: now,
     thumbnail_url: thumbnail_url ?? null,
     author: author ?? null,
     queueKind: queueKind ?? "image",
     canPause: canPause ?? (queueKind !== "image" && queueKind !== "generic"),
+    // Every caller of this path is an external citizen (Telegram,
+    // Nami): the backend queue snapshot must never wipe it.
+    external: true,
+    externalKey: opts?.externalKey ?? null,
   });
   flushNow();
 }

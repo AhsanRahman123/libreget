@@ -180,7 +180,17 @@ where
     R: grammers_tl_types::RemoteCall + Serializable,
 {
     for attempt in 0..3u32 {
-        match client.invoke(request).await {
+        // A vanished network must become a retryable error, not an
+        // RPC that hangs forever with the app looking frozen.
+        let invoked = tokio::time::timeout(Duration::from_secs(60), client.invoke(request)).await;
+        let invoked = match invoked {
+            Ok(result) => result,
+            Err(_) => Err(grammers_mtsender::InvocationError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "Telegram request timed out (network unavailable?)",
+            ))),
+        };
+        match invoked {
             Ok(result) => return Ok(result),
             Err(e) => {
                 let err_str = e.to_string();
@@ -199,7 +209,13 @@ where
             }
         }
     }
-    client.invoke(request).await
+    match tokio::time::timeout(Duration::from_secs(60), client.invoke(request)).await {
+        Ok(result) => result,
+        Err(_) => Err(grammers_mtsender::InvocationError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "Telegram request timed out (network unavailable?)",
+        ))),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -234,6 +250,8 @@ pub struct TelegramMediaItem {
     pub file_name: String,
     pub file_size: u64,
     pub media_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
     pub date: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webpage: Option<TelegramWebpageInfo>,
@@ -317,7 +335,11 @@ pub fn media_kind_matches_filter(requested: &str, item_kind: &str) -> bool {
         "photo" => item_kind == "photo",
         "video" => item_kind == "video",
         "photo_video" => item_kind == "photo" || item_kind == "video",
-        _ => true,
+        "audio" => item_kind == "audio",
+        // The Files tab shows every document-source item, whatever
+        // kind it classified as.
+        "document" => true,
+        other => item_kind == other,
     }
 }
 
@@ -327,7 +349,7 @@ pub fn media_kind_matches_filter(requested: &str, item_kind: &str) -> bool {
 pub fn filter_needs_document_merge(media_type: Option<&str>) -> bool {
     matches!(
         media_type,
-        Some("photo") | Some("video") | Some("photo_video")
+        Some("photo") | Some("video") | Some("photo_video") | Some("audio")
     )
 }
 
@@ -350,7 +372,13 @@ fn media_filter(media_type: Option<&str>) -> tl::enums::MessagesFilter {
 fn extract_raw_media_info_with_webpage(
     media: &tl::enums::MessageMedia,
     fix_extensions: bool,
-) -> Option<(String, u64, String, Option<TelegramWebpageInfo>)> {
+) -> Option<(
+    String,
+    u64,
+    String,
+    Option<TelegramWebpageInfo>,
+    Option<String>,
+)> {
     match media {
         tl::enums::MessageMedia::Photo(photo_media) => {
             let photo = match photo_media.photo.as_ref()? {
@@ -367,7 +395,13 @@ fn extract_raw_media_info_with_webpage(
                 })
                 .max()
                 .unwrap_or(0);
-            Some((name, size, "photo".to_string(), None))
+            Some((
+                name,
+                size,
+                "photo".to_string(),
+                None,
+                Some("image/jpeg".to_string()),
+            ))
         }
         tl::enums::MessageMedia::Document(doc_media) => {
             let doc = match doc_media.document.as_ref()? {
@@ -409,7 +443,13 @@ fn extract_raw_media_info_with_webpage(
                 doc_media.round,
                 doc_media.voice,
             );
-            Some((name, size, mt.to_string(), None))
+            Some((
+                name,
+                size,
+                mt.to_string(),
+                None,
+                Some(doc.mime_type.clone()),
+            ))
         }
         tl::enums::MessageMedia::WebPage(wp_media) => match &wp_media.webpage {
             tl::enums::WebPage::Page(page) => {
@@ -427,7 +467,7 @@ fn extract_raw_media_info_with_webpage(
                     embed_type: page.embed_type.clone(),
                     duration_sec: page.duration,
                 };
-                Some((name, 0, "webpage".to_string(), Some(info)))
+                Some((name, 0, "webpage".to_string(), Some(info), None))
             }
             _ => None,
         },
@@ -538,7 +578,7 @@ async fn fetch_media_page(
     offset: i32,
     limit: i32,
     fix_extensions: bool,
-) -> anyhow::Result<Vec<TelegramMediaItem>> {
+) -> anyhow::Result<RawMediaPage> {
     let filter = media_filter(media_type);
     let request = tl::functions::messages::Search {
         peer: input_peer.clone(),
@@ -562,12 +602,24 @@ async fn fetch_media_page(
         .await
         .map_err(|e| anyhow::anyhow!("messages.Search failed: {}", e))?;
 
-    let messages = match result {
-        tl::enums::messages::Messages::Messages(m) => m.messages,
-        tl::enums::messages::Messages::Slice(m) => m.messages,
-        tl::enums::messages::Messages::ChannelMessages(m) => m.messages,
-        tl::enums::messages::Messages::NotModified(_) => vec![],
+    let (messages, total_count) = match result {
+        tl::enums::messages::Messages::Messages(m) => {
+            let total = m.messages.len() as i64;
+            (m.messages, Some(total))
+        }
+        tl::enums::messages::Messages::Slice(m) => (m.messages, Some(m.count as i64)),
+        tl::enums::messages::Messages::ChannelMessages(m) => (m.messages, Some(m.count as i64)),
+        tl::enums::messages::Messages::NotModified(_) => (vec![], Some(0)),
     };
+    let raw_count = messages.len();
+    let min_message_id = messages
+        .iter()
+        .filter_map(|m| match m {
+            tl::enums::Message::Message(msg) => Some(msg.id),
+            tl::enums::Message::Service(msg) => Some(msg.id),
+            _ => None,
+        })
+        .min();
 
     let mut items = Vec::new();
     for raw_msg in messages {
@@ -582,7 +634,7 @@ async fn fetch_media_page(
         };
         let grouped_id = msg.grouped_id;
         if let Some(raw_media) = msg.media {
-            if let Some((file_name, file_size, media_type_str, webpage)) =
+            if let Some((file_name, file_size, media_type_str, webpage, mime_type)) =
                 extract_raw_media_info_with_webpage(&raw_media, fix_extensions)
             {
                 items.push(TelegramMediaItem {
@@ -590,6 +642,7 @@ async fn fetch_media_page(
                     file_name,
                     file_size,
                     media_type: media_type_str,
+                    mime_type,
                     date: msg.date as i64,
                     webpage,
                     caption,
@@ -599,82 +652,222 @@ async fn fetch_media_page(
         }
     }
 
-    Ok(items)
+    Ok(RawMediaPage {
+        items,
+        raw_count,
+        total_count,
+        min_message_id,
+    })
 }
 
-/// Fetch one tab filter ("photo" / "video" / "photo_video") the item-M way:
-/// Telegram's server-side photo/video search filters only match messages
-/// sent *as* photo/video media and miss mp4s/jpgs uploaded as documents, so
-/// merge the photo, video AND document searches and keep only the items
-/// whose document classification matches the requested tab.
-async fn fetch_media_classified(
+/// One raw `messages.Search` page before tab classification.
+#[derive(Debug, Clone)]
+pub struct RawMediaPage {
+    pub items: Vec<TelegramMediaItem>,
+    pub raw_count: usize,
+    pub total_count: Option<i64>,
+    pub min_message_id: Option<i32>,
+}
+
+/// One truthful media page for the frontend. `total_count` is only
+/// present when Telegram itself reports an exact count for the exact
+/// requested filter; merged/classified tabs report `None` rather than
+/// inventing a total, and the UI shows loaded count + has-more.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct TelegramMediaPage {
+    pub items: Vec<TelegramMediaItem>,
+    pub total_count: Option<i64>,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+}
+
+/// Opaque per-source paging cursor. Each server filter (photo, video,
+/// document, audio) advances by its own oldest message id; the old
+/// code fetched one page per filter, merged, truncated to the limit
+/// and only then filtered by classification — which is how a channel
+/// with thousands of files showed 12 photos / 13 videos.
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+struct MediaCursor {
+    #[serde(default)]
+    offsets: std::collections::BTreeMap<String, i32>,
+    #[serde(default)]
+    exhausted: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    totals: std::collections::BTreeMap<String, i64>,
+}
+
+impl MediaCursor {
+    fn decode(raw: Option<&str>) -> Self {
+        raw.and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default()
+    }
+    fn encode(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+fn media_sources(media_type: Option<&str>) -> Vec<&'static str> {
+    match media_type {
+        None | Some("all") => vec!["photo", "video", "document", "audio"],
+        Some("photo") => vec!["photo", "document"],
+        Some("video") => vec!["video", "document"],
+        Some("photo_video") => vec!["photo", "video", "document"],
+        Some("audio") => vec!["audio", "document"],
+        Some("document") => vec!["document"],
+        Some("webpage") => vec!["webpage"],
+        Some("gif") => vec!["gif"],
+        Some("round_video") => vec!["round_video"],
+        Some("round_voice") => vec!["round_voice"],
+        Some("chat_photos") => vec!["chat_photos"],
+        Some(_) => vec!["document"],
+    }
+}
+
+fn media_item_matches(media_type: Option<&str>, item: &TelegramMediaItem) -> bool {
+    match media_type {
+        None | Some("all") => true,
+        Some(requested) => media_kind_matches_filter(requested, &item.media_type),
+    }
+}
+
+/// Accumulates classified items across source pages until the page is
+/// full or every source is exhausted. Pure and unit-tested with fake
+/// pages where matching videos hide behind pages of other documents.
+struct MediaPagingState {
+    cursor: MediaCursor,
+    collected: Vec<TelegramMediaItem>,
+    seen: std::collections::HashSet<i32>,
+}
+
+impl MediaPagingState {
+    fn new(cursor: MediaCursor) -> Self {
+        Self {
+            cursor,
+            collected: Vec::new(),
+            seen: std::collections::HashSet::new(),
+        }
+    }
+
+    fn offset_for(&self, source: &str) -> i32 {
+        self.cursor.offsets.get(source).copied().unwrap_or(0)
+    }
+
+    fn is_exhausted(&self, source: &str) -> bool {
+        self.cursor.exhausted.contains(source)
+    }
+
+    fn ingest(
+        &mut self,
+        media_type: Option<&str>,
+        source: &str,
+        page: RawMediaPage,
+        page_size: i32,
+    ) {
+        if let Some(total) = page.total_count {
+            self.cursor.totals.insert(source.to_string(), total);
+        }
+        let previous_offset = self.offset_for(source);
+        if page.raw_count == 0 {
+            self.cursor.exhausted.insert(source.to_string());
+        } else if let Some(min_id) = page.min_message_id {
+            // offset_id pages older than the given id. If a page ever
+            // includes the offset id itself as its oldest message,
+            // step one below it so paging always makes progress.
+            let next = if previous_offset == 0 || min_id < previous_offset {
+                min_id
+            } else {
+                min_id.saturating_sub(1)
+            };
+            self.cursor.offsets.insert(source.to_string(), next);
+            if page.raw_count < page_size as usize || min_id <= 1 {
+                self.cursor.exhausted.insert(source.to_string());
+            }
+        } else {
+            self.cursor.exhausted.insert(source.to_string());
+        }
+        for item in page.items {
+            if media_item_matches(media_type, &item) && self.seen.insert(item.message_id) {
+                self.collected.push(item);
+            }
+        }
+    }
+
+    fn finish(mut self, sources: &[&str], limit: usize) -> TelegramMediaPage {
+        self.collected
+            .sort_by(|a, b| b.date.cmp(&a.date).then(b.message_id.cmp(&a.message_id)));
+        let mut has_more = sources.iter().any(|source| !self.is_exhausted(source));
+        if self.collected.len() > limit {
+            self.collected.truncate(limit);
+            // Items beyond the limit were fetched but not returned.
+            // Rewind every source to the oldest returned id so the
+            // next page rescans and returns them — truncating with
+            // the fetched cursors would silently lose them forever.
+            if let Some(oldest) = self.collected.iter().map(|item| item.message_id).min() {
+                for source in sources {
+                    self.cursor.offsets.insert(source.to_string(), oldest);
+                }
+                self.cursor.exhausted.clear();
+            }
+            has_more = true;
+        }
+        let total_count = if sources.len() == 1 {
+            self.cursor.totals.get(sources[0]).copied()
+        } else {
+            None
+        };
+        TelegramMediaPage {
+            items: self.collected,
+            total_count,
+            has_more,
+            next_cursor: has_more.then(|| self.cursor.encode()),
+        }
+    }
+}
+
+async fn fetch_media_paged(
     client: &Client,
     input_peer: &tl::enums::InputPeer,
-    media_type: &str,
+    media_type: Option<&str>,
     query: &str,
-    offset: i32,
-    limit: i32,
+    cursor: Option<&str>,
+    limit: u32,
     fix_extensions: bool,
-) -> anyhow::Result<Vec<TelegramMediaItem>> {
-    let (photos, videos, docs) = tokio::join!(
-        fetch_media_page(
-            client,
-            input_peer,
-            Some("photo"),
-            query,
-            offset,
-            limit,
-            fix_extensions
-        ),
-        fetch_media_page(
-            client,
-            input_peer,
-            Some("video"),
-            query,
-            offset,
-            limit,
-            fix_extensions
-        ),
-        fetch_media_page(
-            client,
-            input_peer,
-            Some("document"),
-            query,
-            offset,
-            limit,
-            fix_extensions
-        ),
-    );
-    let mut items = merge_dedup_media([photos, videos, docs, Ok(Vec::new())], limit as usize);
-    items.retain(|item| media_kind_matches_filter(media_type, &item.media_type));
-    Ok(items)
-}
-
-fn merge_dedup_media(
-    results: [anyhow::Result<Vec<TelegramMediaItem>>; 4],
-    limit: usize,
-) -> Vec<TelegramMediaItem> {
-    let mut all_items = Vec::new();
-    for items in results.into_iter().flatten() {
-        all_items.extend(items);
+) -> anyhow::Result<TelegramMediaPage> {
+    let limit = limit.clamp(1, 100) as usize;
+    let page_size = (limit.max(50)).min(100) as i32;
+    let sources = media_sources(media_type);
+    let mut state = MediaPagingState::new(MediaCursor::decode(cursor));
+    // Keep fetching older source pages until the requested tab page
+    // is actually full. A document page full of archives must not
+    // end a Videos page at 13 items when older videos exist.
+    while state.collected.len() < limit && sources.iter().any(|source| !state.is_exhausted(source))
+    {
+        for source in &sources {
+            if state.is_exhausted(source) {
+                continue;
+            }
+            let offset = state.offset_for(source);
+            let page = fetch_media_page(
+                client,
+                input_peer,
+                Some(source),
+                query,
+                offset,
+                page_size,
+                fix_extensions,
+            )
+            .await?;
+            state.ingest(media_type, source, page, page_size);
+        }
     }
-    let mut seen = std::collections::HashSet::new();
-    all_items.retain(|item| seen.insert(item.message_id));
-    all_items.sort_by_key(|b| std::cmp::Reverse(b.date));
-    all_items.truncate(limit);
-    all_items
+    Ok(state.finish(&sources, limit))
 }
 
-pub async fn list_media(
+async fn media_client_and_peer(
     handle: &TelegramSessionHandle,
     chat_id: i64,
     chat_type: &str,
-    media_type: Option<&str>,
-    offset: i32,
-    limit: u32,
-    fix_extensions: bool,
-) -> anyhow::Result<Vec<TelegramMediaItem>> {
-    let _t = std::time::Instant::now();
+) -> anyhow::Result<(Client, tl::enums::InputPeer)> {
     let guard = handle.lock().await;
     let client = guard
         .client
@@ -683,97 +876,41 @@ pub async fn list_media(
         .clone();
     let access_hash = guard.peer_hashes.get(&chat_id).copied().unwrap_or(0);
     drop(guard);
+    Ok((client, make_input_peer(chat_id, chat_type, access_hash)))
+}
 
-    tracing::debug!(
-        "[tg-api] list_media: chat_id={}, type={}, hash={}, filter={:?}",
-        chat_id,
-        chat_type,
-        access_hash,
-        media_type
-    );
-
-    let input_peer = make_input_peer(chat_id, chat_type, access_hash);
-
-    let fetch = async {
-        if media_type.is_none() {
-            let (photos, videos, docs, audio) = tokio::join!(
-                fetch_media_page(
-                    &client,
-                    &input_peer,
-                    Some("photo"),
-                    "",
-                    offset,
-                    limit as i32,
-                    fix_extensions
-                ),
-                fetch_media_page(
-                    &client,
-                    &input_peer,
-                    Some("video"),
-                    "",
-                    offset,
-                    limit as i32,
-                    fix_extensions
-                ),
-                fetch_media_page(
-                    &client,
-                    &input_peer,
-                    Some("document"),
-                    "",
-                    offset,
-                    limit as i32,
-                    fix_extensions
-                ),
-                fetch_media_page(
-                    &client,
-                    &input_peer,
-                    Some("audio"),
-                    "",
-                    offset,
-                    limit as i32,
-                    fix_extensions
-                ),
-            );
-            let items = merge_dedup_media([photos, videos, docs, audio], limit as usize);
-            return Ok(items);
-        }
-
-        if filter_needs_document_merge(media_type) {
-            return fetch_media_classified(
-                &client,
-                &input_peer,
-                media_type.unwrap_or_default(),
-                "",
-                offset,
-                limit as i32,
-                fix_extensions,
-            )
-            .await;
-        }
-
-        fetch_media_page(
+pub async fn list_media(
+    handle: &TelegramSessionHandle,
+    chat_id: i64,
+    chat_type: &str,
+    media_type: Option<&str>,
+    cursor: Option<&str>,
+    limit: u32,
+    fix_extensions: bool,
+) -> anyhow::Result<TelegramMediaPage> {
+    let _t = std::time::Instant::now();
+    let (client, input_peer) = media_client_and_peer(handle, chat_id, chat_type).await?;
+    let page = tokio::time::timeout(
+        Duration::from_secs(120),
+        fetch_media_paged(
             &client,
             &input_peer,
             media_type,
             "",
-            offset,
-            limit as i32,
+            cursor,
+            limit,
             fix_extensions,
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e))
-    };
-
-    let items = tokio::time::timeout(Duration::from_secs(30), fetch)
-        .await
-        .map_err(|_| anyhow::anyhow!("Loading media timed out — please try again"))??;
-
+        ),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("Loading media timed out — please try again"))??;
     tracing::info!(
-        "[tg-perf] list_media completed in {:?}, found {} items",
+        "[tg-perf] list_media completed in {:?}, found {} items, has_more={}",
         _t.elapsed(),
-        items.len()
+        page.items.len(),
+        page.has_more
     );
-    Ok(items)
+    Ok(page)
 }
 
 pub async fn search_media(
@@ -782,102 +919,33 @@ pub async fn search_media(
     chat_type: &str,
     query: &str,
     media_type: Option<&str>,
+    cursor: Option<&str>,
     limit: u32,
     fix_extensions: bool,
-) -> anyhow::Result<Vec<TelegramMediaItem>> {
+) -> anyhow::Result<TelegramMediaPage> {
     let _t = std::time::Instant::now();
-    let guard = handle.lock().await;
-    let client = guard
-        .client
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Not authenticated"))?
-        .clone();
-    let access_hash = guard.peer_hashes.get(&chat_id).copied().unwrap_or(0);
-    drop(guard);
-
-    let input_peer = make_input_peer(chat_id, chat_type, access_hash);
-
-    let fetch = async {
-        if media_type.is_none() {
-            let (photos, videos, docs, audio) = tokio::join!(
-                fetch_media_page(
-                    &client,
-                    &input_peer,
-                    Some("photo"),
-                    query,
-                    0,
-                    limit as i32,
-                    fix_extensions
-                ),
-                fetch_media_page(
-                    &client,
-                    &input_peer,
-                    Some("video"),
-                    query,
-                    0,
-                    limit as i32,
-                    fix_extensions
-                ),
-                fetch_media_page(
-                    &client,
-                    &input_peer,
-                    Some("document"),
-                    query,
-                    0,
-                    limit as i32,
-                    fix_extensions
-                ),
-                fetch_media_page(
-                    &client,
-                    &input_peer,
-                    Some("audio"),
-                    query,
-                    0,
-                    limit as i32,
-                    fix_extensions
-                ),
-            );
-            let items = merge_dedup_media([photos, videos, docs, audio], limit as usize);
-            return Ok(items);
-        }
-
-        if filter_needs_document_merge(media_type) {
-            return fetch_media_classified(
-                &client,
-                &input_peer,
-                media_type.unwrap_or_default(),
-                query,
-                0,
-                limit as i32,
-                fix_extensions,
-            )
-            .await;
-        }
-
-        fetch_media_page(
+    let (client, input_peer) = media_client_and_peer(handle, chat_id, chat_type).await?;
+    let page = tokio::time::timeout(
+        Duration::from_secs(120),
+        fetch_media_paged(
             &client,
             &input_peer,
             media_type,
             query,
-            0,
-            limit as i32,
+            cursor,
+            limit,
             fix_extensions,
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e))
-    };
-
-    let items = tokio::time::timeout(Duration::from_secs(30), fetch)
-        .await
-        .map_err(|_| anyhow::anyhow!("Search timed out — please try again"))??;
-
+        ),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("Search timed out — please try again"))??;
     tracing::info!(
-        "[tg-perf] search_media completed in {:?}, found {} items for query={:?}",
+        "[tg-perf] search_media completed in {:?}, found {} items, has_more={}",
         _t.elapsed(),
-        items.len(),
-        query
+        page.items.len(),
+        page.has_more
     );
-    Ok(items)
+    Ok(page)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -997,7 +1065,10 @@ pub async fn download_media(
                 // Keep the `.tmp` partial on failure so a resume can
                 // continue from it via upload.getFile offsets; only a
                 // cancellation discards it.
-                if e.to_string().to_lowercase().contains("cancelled") {
+                // Only the exact local-cancel error discards the
+                // partial. A network drop displays as "dropped
+                // (cancelled)" in grammers and must keep it for resume.
+                if e.to_string() == "Download cancelled" {
                     let _ = tokio::fs::remove_file(&tmp_path).await;
                 }
                 let err_lower = e.to_string().to_lowercase();
@@ -1030,6 +1101,10 @@ fn is_retryable_error(err_str: &str) -> bool {
         || lower.contains("rpc error 404")
     {
         return false;
+    }
+    if super::parallel_download::is_network_error(err_str) || lower.contains("dropped (cancelled)")
+    {
+        return true;
     }
     let retryable = [
         "connection reset",
@@ -1286,7 +1361,7 @@ async fn fetch_global_search_filter(
             Some(ref m) => m,
             None => continue,
         };
-        let (file_name, file_size, media_type, webpage) =
+        let (file_name, file_size, media_type, webpage, _mime_type) =
             match extract_raw_media_info_with_webpage(raw_media, fix_extensions) {
                 Some(info) => info,
                 None => continue,
@@ -2480,7 +2555,7 @@ pub async fn expand_album(
             Some(msg.message.clone())
         };
         if let Some(ref media) = msg.media {
-            if let Some((file_name, file_size, media_type, webpage)) =
+            if let Some((file_name, file_size, media_type, webpage, mime_type)) =
                 extract_raw_media_info_with_webpage(media, fix_extensions)
             {
                 parsed.push((
@@ -2491,6 +2566,7 @@ pub async fn expand_album(
                         file_name,
                         file_size,
                         media_type,
+                        mime_type,
                         date: msg.date as i64,
                         webpage,
                         caption,
@@ -2563,12 +2639,13 @@ pub async fn diag_list_media(
     for filter_name in ["photo", "video", "document", "audio"] {
         let t0 = std::time::Instant::now();
         match fetch_media_page(&client, &peer, Some(filter_name), "", 0, 10, true).await {
-            Ok(items) => search_probes.push(serde_json::json!({
+            Ok(page) => search_probes.push(serde_json::json!({
                 "filter": filter_name,
                 "ok": true,
                 "elapsed_ms": t0.elapsed().as_millis() as u64,
-                "raw_messages": items.len(),
-                "extracted_media": items.len(),
+                "raw_messages": page.raw_count,
+                "extracted_media": page.items.len(),
+                "total_count": page.total_count,
             })),
             Err(e) => search_probes.push(serde_json::json!({
                 "filter": filter_name,
@@ -3122,7 +3199,10 @@ async fn handle_stream_connection(
 
 #[cfg(test)]
 mod classification_tests {
-    use super::{classify_document_media, filter_needs_document_merge, media_kind_matches_filter};
+    use super::{
+        classify_document_media, filter_needs_document_merge, media_kind_matches_filter,
+        media_sources, MediaCursor, MediaPagingState, RawMediaPage, TelegramMediaItem,
+    };
 
     #[test]
     fn document_media_classified_by_mime() {
@@ -3187,12 +3267,106 @@ mod classification_tests {
         );
     }
 
+    fn media_item(message_id: i32, media_type: &str) -> TelegramMediaItem {
+        TelegramMediaItem {
+            message_id,
+            file_name: format!("file_{message_id}.bin"),
+            file_size: 10,
+            media_type: media_type.to_string(),
+            mime_type: None,
+            date: message_id as i64,
+            webpage: None,
+            caption: None,
+            grouped_id: None,
+        }
+    }
+
+    #[test]
+    fn paging_fills_past_nonmatching_document_pages() {
+        // The 12/13 bug: first document page is mostly archives, the
+        // videos live on older pages. Paging must keep going until
+        // the Videos page is full, with per-source cursors.
+        let sources = media_sources(Some("video"));
+        let mut state = MediaPagingState::new(MediaCursor::default());
+        state.ingest(
+            Some("video"),
+            "video",
+            RawMediaPage {
+                items: vec![media_item(100, "video")],
+                raw_count: 1,
+                total_count: Some(1),
+                min_message_id: Some(100),
+            },
+            50,
+        );
+        let mut docs: Vec<_> = (51..=99).map(|id| media_item(id, "document")).collect();
+        docs.push(media_item(50, "video"));
+        state.ingest(
+            Some("video"),
+            "document",
+            RawMediaPage {
+                items: docs,
+                raw_count: 50,
+                total_count: Some(5000),
+                min_message_id: Some(50),
+            },
+            50,
+        );
+        assert_eq!(state.collected.len(), 2);
+        assert!(!state.is_exhausted("document"));
+        assert_eq!(state.offset_for("document"), 50);
+        state.ingest(
+            Some("video"),
+            "document",
+            RawMediaPage {
+                items: vec![media_item(49, "video"), media_item(48, "video")],
+                raw_count: 2,
+                total_count: Some(5000),
+                min_message_id: Some(48),
+            },
+            50,
+        );
+        let page = state.finish(&sources, 50);
+        assert_eq!(page.items.len(), 4);
+        assert!(!page.has_more);
+        assert!(page.next_cursor.is_none());
+        assert_eq!(page.total_count, None, "classified total is not invented");
+    }
+
+    #[test]
+    fn paging_truncation_rewinds_cursor_so_nothing_is_lost() {
+        let sources = media_sources(Some("video"));
+        let mut state = MediaPagingState::new(MediaCursor::default());
+        state.ingest(
+            Some("video"),
+            "document",
+            RawMediaPage {
+                items: (1..=10).map(|id| media_item(id, "video")).collect(),
+                raw_count: 10,
+                total_count: Some(10),
+                min_message_id: Some(1),
+            },
+            50,
+        );
+        let page = state.finish(&sources, 3);
+        assert_eq!(
+            page.items.iter().map(|i| i.message_id).collect::<Vec<_>>(),
+            vec![10, 9, 8]
+        );
+        assert!(page.has_more);
+        let cursor = MediaCursor::decode(page.next_cursor.as_deref());
+        assert_eq!(cursor.offsets.get("document"), Some(&8));
+        assert!(cursor.exhausted.is_empty());
+    }
+
     #[test]
     fn tab_filter_matching() {
         assert!(media_kind_matches_filter("photo", "photo"));
         assert!(!media_kind_matches_filter("photo", "video"));
         assert!(media_kind_matches_filter("photo_video", "video"));
         assert!(!media_kind_matches_filter("video", "document"));
+        assert!(media_kind_matches_filter("audio", "audio"));
+        assert!(media_kind_matches_filter("document", "video"));
         assert!(filter_needs_document_merge(Some("photo")));
         assert!(filter_needs_document_merge(Some("video")));
         assert!(!filter_needs_document_merge(Some("document")));

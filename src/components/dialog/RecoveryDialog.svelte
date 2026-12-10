@@ -62,7 +62,7 @@
     busy = true;
     try {
       const restored = await invoke<number>("restore_recovery");
-      showToast("info", $t("recovery.restored", { values: { count: restored } }));
+      showToast("info", $t("recovery.restored", { count: restored }));
       items = [];
       isOpen = false;
     } catch (e: any) {
@@ -79,7 +79,7 @@
     {$t("recovery.title")}
   </h3>
   <p class="dialog-body">
-    {$t("recovery.message", { values: { count: items.length } })}
+    {$t("recovery.message", { count: items.length })}
   </p>
   {#if items.length > 0}
     <ul class="dialog-items">
@@ -91,7 +91,7 @@
       {/each}
       {#if items.length > 5}
         <li class="dialog-item dialog-item-more">
-          {$t("recovery.more", { values: { count: items.length - 5 } })}
+          {$t("recovery.more", { count: items.length - 5 })}
         </li>
       {/if}
     </ul>

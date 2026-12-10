@@ -2444,10 +2444,13 @@ pub async fn undo_cancel_downloads(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     ids: Vec<u64>,
-) -> Result<u32, String> {
+) -> Result<Vec<u64>, String> {
+    // Round 7: return the ids actually restored, so the frontend can
+    // un-latch exactly those cards (its cancelled-is-terminal merge
+    // otherwise ghosts restored items as "Cancelled" while they run).
     let (state_to_emit, restored) = {
         let mut q = state.download_queue.lock().await;
-        let restored = q.undo_cancel(&ids).len() as u32;
+        let restored = q.undo_cancel(&ids);
         (q.get_state(), restored)
     };
     emit_queue_state_from_state(&app, state_to_emit);

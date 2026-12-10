@@ -30,15 +30,20 @@ impl From<SessionData> for MemorySession {
 
 impl Session for MemorySession {
     fn home_dc_id(&self) -> i32 {
-        self.0.lock().unwrap().home_dc
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).home_dc
     }
 
     fn set_home_dc_id(&self, dc_id: i32) {
-        self.0.lock().unwrap().home_dc = dc_id;
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).home_dc = dc_id;
     }
 
     fn dc_option(&self, dc_id: i32) -> Option<DcOption> {
-        self.0.lock().unwrap().dc_options.get(&dc_id).cloned()
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dc_options
+            .get(&dc_id)
+            .cloned()
     }
 
     fn set_dc_option(&self, dc_option: &DcOption) {
@@ -50,7 +55,12 @@ impl Session for MemorySession {
     }
 
     fn peer(&self, peer: PeerId) -> Option<PeerInfo> {
-        self.0.lock().unwrap().peer_infos.get(&peer).cloned()
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .peer_infos
+            .get(&peer)
+            .cloned()
     }
 
     fn cache_peer(&self, peer: &PeerInfo) {
@@ -62,11 +72,15 @@ impl Session for MemorySession {
     }
 
     fn updates_state(&self) -> UpdatesState {
-        self.0.lock().unwrap().updates_state.clone()
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .updates_state
+            .clone()
     }
 
     fn set_update_state(&self, update: UpdateState) {
-        let mut data = self.0.lock().unwrap();
+        let mut data = self.0.lock().unwrap_or_else(|e| e.into_inner());
 
         match update {
             UpdateState::All(updates_state) => {

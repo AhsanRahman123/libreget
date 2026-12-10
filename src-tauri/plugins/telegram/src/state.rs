@@ -319,6 +319,11 @@ pub struct TelegramTransferRecord {
     pub file_name: String,
     pub file_size: u64,
     pub status: TransferStatus,
+    /// Status to return to when a paused transfer resumes. Internal:
+    /// a file paused while waiting must resume as Queued, not pretend
+    /// to be Active before it owns a download slot.
+    #[serde(skip)]
+    pub paused_from: Option<TransferStatus>,
     pub percent: f64,
     /// Human-readable failure reason (status == Failed).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -466,6 +471,13 @@ impl TransferRegistry {
         if rec.status != status && !rec.status.can_transition_to(status) {
             return false;
         }
+        if status == TransferStatus::Paused
+            && matches!(rec.status, TransferStatus::Queued | TransferStatus::Active)
+        {
+            rec.paused_from = Some(rec.status);
+        } else if status != TransferStatus::Paused {
+            rec.paused_from = None;
+        }
         rec.status = status;
         if status == TransferStatus::Failed {
             rec.error = error;
@@ -489,6 +501,24 @@ impl TransferRegistry {
                 rec.updated_at = unix_now_secs();
             }
         }
+    }
+
+    /// Explicit user-initiated reopen (Undo / Retry) of a terminal
+    /// transfer. Late engine events still cannot resurrect terminal
+    /// records through `set_status`; only this named path can, and
+    /// only into Queued with the old failure cleared.
+    pub async fn reopen_for_retry(&self, key: &str) -> Option<TelegramTransferRecord> {
+        let mut map = self.records.lock().await;
+        let rec = map.get_mut(key)?;
+        if rec.status == TransferStatus::Completed {
+            return None;
+        }
+        rec.status = TransferStatus::Queued;
+        rec.paused_from = None;
+        rec.error = None;
+        rec.error_kind = None;
+        rec.updated_at = unix_now_secs();
+        Some(rec.clone())
     }
 
     /// Snapshot of all transfer records, newest first.
@@ -589,6 +619,7 @@ mod transfer_state_tests {
             file_name: "file.mp4".to_string(),
             file_size: 100,
             status,
+            paused_from: None,
             percent: 0.0,
             error: None,
             error_kind: None,
@@ -657,6 +688,37 @@ mod transfer_state_tests {
         assert_eq!(rec.status, TransferStatus::Failed);
         assert_eq!(rec.error.as_deref(), Some("boom"));
         assert_eq!(rec.error_kind.as_deref(), Some("session_needs_relogin"));
+    }
+
+    #[tokio::test]
+    async fn reopen_for_retry_only_via_explicit_path() {
+        let registry = TransferRegistry::default();
+        registry.register(record("8", TransferStatus::Queued)).await;
+        registry
+            .set_status("8", TransferStatus::Active, None, None)
+            .await;
+        registry
+            .set_status("8", TransferStatus::Paused, None, None)
+            .await;
+        assert_eq!(
+            registry.get("8").await.unwrap().paused_from,
+            Some(TransferStatus::Active)
+        );
+        registry
+            .set_status("8", TransferStatus::Cancelled, None, None)
+            .await;
+        assert!(
+            !registry
+                .set_status("8", TransferStatus::Queued, None, None)
+                .await
+        );
+        let reopened = registry.reopen_for_retry("8").await.unwrap();
+        assert_eq!(reopened.status, TransferStatus::Queued);
+        assert!(reopened.error.is_none());
+        registry
+            .set_status("8", TransferStatus::Completed, None, None)
+            .await;
+        assert!(registry.reopen_for_retry("8").await.is_none());
     }
 
     #[tokio::test]

@@ -17,6 +17,7 @@
     clearFinished as clearFinishedLocal,
     markGenericPaused,
     markGenericCancelled,
+    markGenericRestored,
     type CourseDownloadItem,
     type GenericDownloadItem,
     type QueueKind,
@@ -49,6 +50,7 @@
   import {
     allVisibleSelected,
     bulkTargets,
+    clickSelection,
     deselectAllVisible,
     pruneSelection,
     selectAllVisible,
@@ -61,6 +63,23 @@
   import { get } from "svelte/store";
   import timeAgo from "$lib/time-ago";
   import { stopDownload as stopNamiDownload } from "$lib/stores/nami_download_store.svelte";
+  import {
+    cancelAllTelegramTransfersLocal,
+    cancelTelegramTransferLocal,
+    getTelegramTransferByKey,
+    pauseAllTelegramTransfers,
+    restoreTelegramTransferLocal,
+    resumeAllTelegramTransfers,
+    setTelegramTransferPaused,
+  } from "$lib/stores/telegram-transfers.svelte";
+  import {
+    telegramCancelAllTransfers,
+    telegramCancelTransfer,
+    telegramPauseAllTransfers,
+    telegramPauseTransfer,
+    telegramResumeAllTransfers,
+    telegramResumeTransfer,
+  } from "$lib/telegram-bridge";
 
 
 
@@ -132,14 +151,10 @@
     return audio ? streamLabel(audio) : streamLabel(all[all.length - 1]);
   }
 
-  // Tamanho anunciado pelos streams, quando o total real ainda não existe
-  // (bv+ba: o áudio só revela o tamanho quando começa).
-  function plannedSize(item: GenericDownloadItem): number | null {
-    const all: StreamInfo[] = [...(item.streamsDone ?? []), ...(item.stream ? [item.stream] : [])];
-    let sum = 0;
-    for (const s of all) if (s.filesize) sum += s.filesize;
-    return sum > 0 ? sum : null;
-  }
+  // Round 7: no planned-size sum here. It added up stream `filesize`
+  // values that proved bogus (~60x too small on 2160p VP9 — the
+  // "≈3.1 MB" chip). The backend now carries a truthful total
+  // estimate on every progress update; the chip shows that.
 
   const NON_TRANSFER_PHASES = new Set([
     "preparing", "fetching_info", "starting", "connecting", "queued_starting",
@@ -283,10 +298,35 @@
   $effect(() => {
     const pruned = pruneSelection(selectedIds, visibleIds);
     if (pruned.size !== selectedIds.size) selectedIds = pruned;
+    if (selectionAnchor !== null && !visibleIds.includes(selectionAnchor)) {
+      selectionAnchor = null;
+    }
   });
+
+  // Round 7: file-manager card selection. The anchor is the last
+  // plain/Ctrl-clicked (or ticked) card; Shift+click ranges from it.
+  let selectionAnchor = $state<number | null>(null);
 
   function toggleItemSelected(id: number) {
     selectedIds = toggleSelected(selectedIds, id);
+    selectionAnchor = id;
+  }
+
+  function onCardClick(event: MouseEvent, id: number) {
+    // Working controls stay buttons: any click that lands on a button,
+    // input, link or editable field is theirs, never selection's.
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("button, input, select, textarea, a, [contenteditable]")) return;
+    // Don't fight text copying, and ignore the click that ends a
+    // queue drag-reorder.
+    if (window.getSelection()?.toString()) return;
+    if (dragId !== null) return;
+    const next = clickSelection(selectedIds, visibleIds, selectionAnchor, id, {
+      ctrlOrMeta: event.ctrlKey || event.metaKey,
+      shift: event.shiftKey,
+    });
+    selectedIds = next.selected;
+    selectionAnchor = next.anchorId;
   }
 
   function toggleSelectAllVisible() {
@@ -303,10 +343,22 @@
     for (const id of [...bulkIds]) await resumeDownload(id);
   }
 
+  function telegramKeyFor(id: number): string | null {
+    const item = getDownloads().get(id);
+    return item?.kind === "generic" && item.platform === "telegram" && item.externalKey
+      ? item.externalKey
+      : null;
+  }
+
   async function bulkCancel() {
     const ids = [...bulkIds];
+    const telegramKeys: Record<number, string> = {};
+    for (const id of ids) {
+      const key = telegramKeyFor(id);
+      if (key) telegramKeys[id] = key;
+    }
     for (const id of ids) await cancelGenericDownload(id, false);
-    showUndoBar(ids);
+    showUndoBar(ids, telegramKeys);
   }
 
   async function bulkDeleteWithFiles() {
@@ -358,6 +410,20 @@
   }
 
   async function cancelGenericDownload(id: number, offerUndo = true) {
+    const tgKey = telegramKeyFor(id);
+    if (tgKey) {
+      // Telegram citizen: stop the plugin transfer itself, permanently.
+      // The local tombstone stops any late progress resurrecting it.
+      cancelTelegramTransferLocal(tgKey);
+      markGenericCancelled(id);
+      try {
+        await telegramCancelTransfer(tgKey);
+      } catch {
+        // Local state already truthful; plugin may be absent.
+      }
+      if (offerUndo) showUndoBar([id], { [id]: tgKey });
+      return;
+    }
     // Optimistic ack (ITEM 13ii): the item shows Cancelled in the same tick;
     // the store treats Cancelled as terminal, so the killed process's late
     // error can never flip it to Error afterwards.
@@ -377,6 +443,20 @@
   }
 
   async function pauseDownload(id: number) {
+    const tgKey = telegramKeyFor(id);
+    if (tgKey) {
+      setTelegramTransferPaused(tgKey, true);
+      markGenericPaused(id);
+      try {
+        const ok = await telegramPauseTransfer(tgKey);
+        if (!ok) throw new Error($t("common.error") as string);
+      } catch (e: any) {
+        setTelegramTransferPaused(tgKey, false);
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
+      return;
+    }
     // Optimistic ack (ITEM 13ii): show Paused in the same tick. The backend
     // now accepts pause in every phase, starting/connecting included.
     markGenericPaused(id);
@@ -389,6 +469,19 @@
   }
 
   async function resumeDownload(id: number) {
+    const tgKey = telegramKeyFor(id);
+    if (tgKey) {
+      setTelegramTransferPaused(tgKey, false);
+      try {
+        const ok = await telegramResumeTransfer(tgKey);
+        if (!ok) throw new Error($t("common.error") as string);
+      } catch (e: any) {
+        setTelegramTransferPaused(tgKey, true);
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
+      return;
+    }
     try {
       await invoke("resume_download", { downloadId: id });
     } catch (e: any) {
@@ -398,8 +491,22 @@
   }
 
   async function retryDownload(id: number) {
+    const tgKey = telegramKeyFor(id);
+    if (tgKey) {
+      restoreTelegramTransferLocal(tgKey);
+      markGenericRestored(id);
+      try {
+        const ok = await telegramResumeTransfer(tgKey);
+        if (!ok) throw new Error($t("common.error") as string);
+      } catch (e: any) {
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
+      return;
+    }
     try {
       await invoke("retry_download", { downloadId: id });
+      markGenericRestored(id);
     } catch (e: any) {
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
@@ -583,6 +690,12 @@
   }
 
   async function pauseAll() {
+    pauseAllTelegramTransfers();
+    try {
+      await telegramPauseAllTransfers();
+    } catch {
+      // Telegram plugin absent: nothing to pause there.
+    }
     try {
       await invoke("pause_all_downloads");
     } catch (e: any) {
@@ -592,6 +705,12 @@
   }
 
   async function resumeAll() {
+    resumeAllTelegramTransfers();
+    try {
+      await telegramResumeAllTransfers();
+    } catch {
+      // Telegram plugin absent: nothing to resume there.
+    }
     try {
       await invoke("resume_all_downloads");
     } catch (e: any) {
@@ -619,17 +738,42 @@
 
   async function confirmCancelAll() {
     cancelAllConfirmOpen = false;
+    const ids: number[] = [];
+    const telegramKeys: Record<number, string> = {};
     try {
       const res = await invoke<{
         active: number;
         queued: number;
         cancelled_ids: number[];
       }>("cancel_all_downloads");
-      if (res) showUndoBar(res.cancelled_ids ?? []);
+      ids.push(...(res?.cancelled_ids ?? []));
     } catch (e: any) {
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
     }
+    // Telegram transfers are citizens too: Cancel all stops them in
+    // the plugin, permanently — on FIXED6 they kept running and
+    // reappeared after every cancel.
+    try {
+      const cancelled = await telegramCancelAllTransfers();
+      const keys = cancelled.map((r) => r.key);
+      for (const tr of cancelAllTelegramTransfersLocal(keys)) {
+        ids.push(tr.genericId);
+        telegramKeys[tr.genericId] = tr.key;
+        markGenericCancelled(tr.genericId);
+      }
+      // Any key the local store did not know still maps for Undo.
+      for (const key of keys) {
+        const tr = getTelegramTransferByKey(key);
+        if (tr && !(tr.genericId in telegramKeys)) {
+          ids.push(tr.genericId);
+          telegramKeys[tr.genericId] = key;
+        }
+      }
+    } catch {
+      // Telegram plugin absent: backend cancel already done.
+    }
+    if (ids.length > 0) showUndoBar(ids, telegramKeys);
   }
 
   // ── Round 6 (item 4): Undo cancel ────────────────────────────────
@@ -638,33 +782,62 @@
   // exactly those ids to the backend, which restores the ones still
   // Cancelled. The bar dismisses itself after a while; the cancelled
   // cards keep their own retry button after that.
-  let undoBar = $state<{ ids: number[]; count: number } | null>(null);
-  let undoTimer: ReturnType<typeof setTimeout> | undefined;
+  let undoBar = $state<{
+    ids: number[];
+    count: number;
+    telegramKeys: Record<number, string>;
+  } | null>(null);
 
-  function showUndoBar(ids: readonly number[]) {
+  // Round 7: the bar stays until Undo is pressed or it is closed —
+  // the 20-second whisper was easy to miss entirely (Pranto found it
+  // late on FIXED6). A cancel the user might want back does not expire.
+  function showUndoBar(
+    ids: readonly number[],
+    telegramKeys: Record<number, string> = {},
+  ) {
     const snap = undoSnapshot(ids);
     if (!snap) return;
-    undoBar = snap;
-    if (undoTimer) clearTimeout(undoTimer);
-    undoTimer = setTimeout(() => {
-      undoBar = null;
-    }, 20000);
+    undoBar = { ...snap, telegramKeys };
   }
 
   function dismissUndoBar() {
     undoBar = null;
-    if (undoTimer) clearTimeout(undoTimer);
   }
 
   async function undoCancel() {
     const bar = undoBar;
     if (!bar) return;
     dismissUndoBar();
-    try {
-      await invoke("undo_cancel_downloads", { ids: bar.ids });
-    } catch (e: any) {
-      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-      showToast("error", msg);
+    const backendIds: number[] = [];
+    const telegramIds: { id: number; key: string }[] = [];
+    for (const id of bar.ids) {
+      const key = bar.telegramKeys[id] ?? telegramKeyFor(id);
+      if (key) telegramIds.push({ id, key });
+      else backendIds.push(id);
+    }
+    if (backendIds.length > 0) {
+      try {
+        const restored = await invoke<number[]>("undo_cancel_downloads", {
+          ids: backendIds,
+        });
+        // Un-latch exactly the cards the backend restored, so they show
+        // their true status (Queued/Active/Completed) instead of
+        // ghosting as "Cancelled" while they run.
+        for (const id of restored ?? []) markGenericRestored(id);
+      } catch (e: any) {
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
+    }
+    for (const { id, key } of telegramIds) {
+      restoreTelegramTransferLocal(key);
+      markGenericRestored(id);
+      try {
+        await telegramResumeTransfer(key);
+      } catch (e: any) {
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
     }
   }
 
@@ -1290,7 +1463,14 @@
 {/if}
 
 {#snippet genericItem(item: GenericDownloadItem)}
-  <div class="download-item" data-status={item.status} data-phase={item.phase}>
+  <div
+    class="download-item"
+    class:selected={selectedIds.has(item.id)}
+    data-status={item.status}
+    data-phase={item.phase}
+    onclick={(event) => onCardClick(event, item.id)}
+    role="presentation"
+  >
     <div class="item-row">
       <input
         type="checkbox"
@@ -1638,9 +1818,9 @@
               <span class="meta-sep" aria-hidden="true">·</span>
               <span class="meta-text">{item.fileCount} {item.fileCount === 1 ? 'file' : 'files'}</span>
             {/if}
-          {:else if item.status === "downloading" && !item.totalBytes && plannedSize(item)}
+          {:else if item.status === "downloading" && item.totalBytes}
             <span class="meta-sep" aria-hidden="true">·</span>
-            <span class="meta-text">≈ {formatBytes(plannedSize(item)!)}</span>
+            <span class="meta-text">≈ {formatBytes(Math.max(item.totalBytes, item.downloadedBytes))}</span>
           {/if}
         </div>
 
@@ -2065,9 +2245,10 @@
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    padding: var(--space-2) var(--space-3);
+    padding: var(--space-3) var(--space-3);
     border-radius: var(--radius-md);
     background: var(--fill-1);
+    box-shadow: inset 0 0 0 2px var(--accent, var(--content-border));
   }
 
   .undo-bar-text {
@@ -2339,6 +2520,11 @@
     .download-item:hover {
       background: var(--surface-hi);
     }
+  }
+
+  .download-item.selected {
+    background: var(--surface-hi);
+    box-shadow: inset 0 0 0 2px var(--accent, var(--content-border));
   }
 
   .download-item[data-status="queued"] .item-name {

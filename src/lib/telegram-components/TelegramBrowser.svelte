@@ -609,6 +609,8 @@
   let mediaFilter = $state<FilterChip>("all");
   let mediaThumbs = $state<Map<number, string>>(new Map());
   let mediaHasMore = $state(false);
+  let mediaCursor = $state<string | null>(null);
+  let mediaTotal = $state<number | null>(null);
   let albumModal = $state<{ chatId: number; chatType: string; messageId: number } | null>(null);
 
   let chatSearch = $state("");
@@ -1471,6 +1473,8 @@
     mediaItems = [];
     mediaThumbs = new Map();
     mediaHasMore = false;
+    mediaCursor = null;
+    mediaTotal = null;
     mediaSearch = "";
     mediaSearchServer = false;
     playbackByMessage = new Map();
@@ -1528,13 +1532,16 @@
     selectedChat = null;
     mediaItems = [];
     mediaThumbs = new Map();
+    mediaHasMore = false;
+    mediaCursor = null;
+    mediaTotal = null;
     mediaError = "";
     mediaSearch = "";
     mediaSearchServer = false;
     clearSelection();
   }
 
-  async function searchOnServer() {
+  async function searchOnServer(loadMore = false) {
     if (!selectedChat) return;
     const q = mediaSearch.trim();
     if (q.length < 2) return;
@@ -1545,27 +1552,26 @@
         chatId: selectedChat.id,
         chatType: selectedChat.chat_type,
         query: q,
+        cursor: loadMore ? mediaCursor : null,
         limit: PAGE_SIZE,
       };
       if (mediaFilter !== "all") args.mediaType = mediaFilter;
-      let items = await telegramSearchMedia(args);
-      // ITEM 11: on the Photos/Videos tabs, also search documents and keep
-      // only the ones that classify as photo/video (TeleDrive-style uploads
-      // are documents, invisible to the photo/video server filters).
-      if (mediaFilter === "photo" || mediaFilter === "video") {
-        try {
-          const docs = await telegramSearchMedia({ ...args, mediaType: "document" });
-          const seen = new Set(items.map((it) => it.message_id));
-          items = [...items, ...docs.filter((it) => !seen.has(it.message_id))];
-        } catch {
-          /* document search is best-effort; primary results still apply */
-        }
-        items = items
-          .filter((it) => telegramMediaMatchesFilter(it, mediaFilter))
-          .sort((a, b) => b.date - a.date);
+      // Backend owns classification and paging (round 7): documents
+      // uploaded as files are merged and filtered server-side, and
+      // the opaque cursor pages the full history. No second merge.
+      const page = await telegramSearchMedia(args);
+      if (loadMore) {
+        const existingIds = new Set(mediaItems.map((it) => it.message_id));
+        mediaItems = [
+          ...mediaItems,
+          ...page.items.filter((it) => !existingIds.has(it.message_id)),
+        ];
+      } else {
+        mediaItems = page.items;
       }
-      mediaItems = items;
-      mediaHasMore = false;
+      mediaHasMore = page.has_more;
+      mediaCursor = page.next_cursor;
+      mediaTotal = page.total_count;
       mediaSearchServer = true;
     } catch (e) {
       mediaError = e instanceof Error ? e.message : String(e);
@@ -1580,10 +1586,12 @@
     void loadMedia(true);
   }
 
-  function fetchMediaPage(args: Parameters<typeof telegramListMedia>[0]): Promise<TelegramMediaItem[]> {
+  function fetchMediaPage(args: Parameters<typeof telegramListMedia>[0]) {
     const fetchPromise = telegramListMedia(args);
-    const timeoutMs = 25_000;
-    const timeoutPromise = new Promise<TelegramMediaItem[]>((_, reject) =>
+    // Filling one classified page can page many older document pages
+    // server-side; the old 25s cap aborted valid full-history paging.
+    const timeoutMs = 130_000;
+    const timeoutPromise = new Promise<never>((_, reject) =>
       setTimeout(
         () => reject(new Error(`telegram_list_media timeout (${timeoutMs}ms) — provavelmente FLOOD_WAIT, tente novamente em alguns segundos`)),
         timeoutMs,
@@ -1597,43 +1605,32 @@
     mediaLoading = true;
     mediaError = "";
     const t0 = performance.now();
-    console.log(`[TG] loadMedia reset=${reset} offset=${reset ? 0 : mediaItems.length} filter=${mediaFilter}`);
     try {
       const args: Parameters<typeof telegramListMedia>[0] = {
         chatId: selectedChat.id,
         chatType: selectedChat.chat_type,
-        offset: reset ? 0 : mediaItems.length,
+        cursor: reset ? null : mediaCursor,
         limit: PAGE_SIZE,
       };
       if (mediaFilter !== "all") args.mediaType = mediaFilter;
-      let items = await fetchMediaPage(args);
-      let rawPageSize = items.length;
-      // ITEM 11: the Photos/Videos server filters only match true
-      // photo/video messages. Documents uploaded as files (e.g. everything
-      // TeleDrive sends) are fetched alongside and kept only when they
-      // classify as photo/video by MIME type / filename extension. The
-      // document (Files) tab is untouched and keeps showing everything.
-      if (mediaFilter === "photo" || mediaFilter === "video") {
-        try {
-          const docs = await fetchMediaPage({ ...args, mediaType: "document" });
-          rawPageSize = Math.max(rawPageSize, docs.length);
-          const seen = new Set(items.map((it) => it.message_id));
-          items = [...items, ...docs.filter((it) => !seen.has(it.message_id))];
-        } catch {
-          /* document fetch is best-effort; primary results still apply */
-        }
-        items = items
-          .filter((it) => telegramMediaMatchesFilter(it, mediaFilter))
-          .sort((a, b) => b.date - a.date);
-      }
-      console.log(`[TG] loadMedia ok in ${(performance.now() - t0).toFixed(0)}ms, returned ${items.length} items`);
+      // Backend owns classification and paging (round 7): one call
+      // returns a full page of this tab from the full history, with
+      // an opaque cursor for the next page. The old client merge
+      // truncated before filtering and showed 12/13 of thousands.
+      const page = await fetchMediaPage(args);
+      console.log(`[TG] loadMedia ok in ${(performance.now() - t0).toFixed(0)}ms, returned ${page.items.length} items`);
       if (reset) {
-        mediaItems = items;
+        mediaItems = page.items;
       } else {
         const existingIds = new Set(mediaItems.map((it) => it.message_id));
-        mediaItems = [...mediaItems, ...items.filter((it) => !existingIds.has(it.message_id))];
+        mediaItems = [
+          ...mediaItems,
+          ...page.items.filter((it) => !existingIds.has(it.message_id)),
+        ];
       }
-      mediaHasMore = rawPageSize >= PAGE_SIZE;
+      mediaHasMore = page.has_more;
+      mediaCursor = page.next_cursor;
+      mediaTotal = page.total_count;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.warn(`[TG] loadMedia failed in ${(performance.now() - t0).toFixed(0)}ms:`, msg);
@@ -2987,7 +2984,7 @@
           {$t("study.library.telegram.clear_server_search")}
         </button>
       {:else if mediaSearch.trim().length >= 2}
-        <button type="button" class="ghost-btn small" onclick={searchOnServer}>
+        <button type="button" class="ghost-btn small" onclick={() => searchOnServer()}>
           {$t("study.library.telegram.search_server")}
         </button>
       {/if}
@@ -3279,17 +3276,18 @@
         {/each}
       </div>
 
-      {#if mediaHasMore && !mediaSearchServer}
+      {#if mediaHasMore}
         <div class="load-more-row">
           <button
             type="button"
             class="ghost-btn"
             disabled={mediaLoading}
-            onclick={() => loadMedia(false)}
+            onclick={() => (mediaSearchServer ? searchOnServer(true) : loadMedia(false))}
           >
             {mediaLoading
               ? $t("study.common.loading")
               : $t("study.library.telegram.load_more")}
+            ({mediaItems.length}{mediaTotal !== null ? ` / ${mediaTotal}` : "+"})
           </button>
         </div>
       {/if}

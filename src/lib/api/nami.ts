@@ -83,6 +83,9 @@ export interface DownloadProgress {
   stage?: string | null;
   stage_index?: number | null;
   stage_total?: number | null;
+  posts_checked?: number | null;
+  skipped_count?: number;
+  failed_count?: number;
 }
 
 export interface AppSettings {
@@ -274,6 +277,8 @@ export interface PullBatchProgress {
   username?: string | null;
   files_downloaded: number;
   status: string;
+  download_id?: string;
+  profile_files_downloaded?: number;
 }
 
 export interface PullBatchSummary {

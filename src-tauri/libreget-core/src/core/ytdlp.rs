@@ -3340,7 +3340,14 @@ fn adjusted_multi_stream_progress(
     last_raw_percent: &mut Option<f64>,
     max_reported: f64,
     percent: f64,
+    planned_count: usize,
 ) -> f64 {
+    // Round 7: a single-format download is the whole download — halving
+    // it pinned every single stream at 50% until completion.
+    if planned_count <= 1 {
+        *last_raw_percent = Some(percent);
+        return percent;
+    }
     // Some external downloader output does not include a second Destination line.
     // Detect the second stream when the raw percentage resets after the first
     // stream has reached the 50% boundary.
@@ -5218,8 +5225,8 @@ fn spawn_stdout_reader(
                 // takes its place everywhere below.
                 let effective_pct = fragment_effective_percent(
                     fragment,
-                    stream.as_ref(),
                     parse_downloaded_bytes_line(&line),
+                    parse_real_total_bytes_line(&line),
                     pct,
                 );
                 let stream_id = stream.as_ref().map(|s| s.format_id.clone());
@@ -5233,11 +5240,19 @@ fn spawn_stdout_reader(
                     current_stream_bytes = current_stream_bytes.max(dl);
                 }
                 let overall_bytes = Some(prev_streams_bytes + current_stream_bytes);
-                let single_total = if planned_count <= 1 {
-                    parse_total_bytes_line(&line)
-                } else {
-                    None
-                };
+                // Round 7: carry a truthful total estimate for every
+                // plan shape (round 6 threw it away for bv+ba, and the
+                // card fell back to summing bogus `fsz:` values — the
+                // "≈3.1 MB" beside a 2160p file). Finished streams
+                // contribute their real bytes; the current stream
+                // contributes its extrapolated/estimated total.
+                let single_total = stream_total_estimate(
+                    fragment,
+                    Some(current_stream_bytes),
+                    parse_real_total_bytes_line(&line),
+                    parse_total_bytes_line(&line),
+                )
+                .map(|current_total| prev_streams_bytes + current_total);
                 let attach = |mut u: ProgressUpdate| {
                     u.stream = stream.clone();
                     u.fragment_index = fragment.map(|f| f.0);
@@ -5247,7 +5262,12 @@ fn spawn_stdout_reader(
                 if is_audio_only {
                     if stream_changed || effective_pct >= 99.0 || last_send.elapsed() >= throttle {
                         let dl = parse_downloaded_bytes_line(&line);
-                        let tot = parse_total_bytes_line(&line);
+                        let tot = stream_total_estimate(
+                            fragment,
+                            dl,
+                            parse_real_total_bytes_line(&line),
+                            parse_total_bytes_line(&line),
+                        );
                         let _ = progress_tx
                             .send(attach(ProgressUpdate::rich(
                                 effective_pct,
@@ -5265,6 +5285,7 @@ fn spawn_stdout_reader(
                         &mut last_raw_percent,
                         max_reported,
                         effective_pct,
+                        planned_count,
                     );
                     // Round 6 (item 1a): the old gate sent ONLY when the
                     // percent rose. With the raw per-fragment percent
@@ -5892,29 +5913,71 @@ fn parse_stream_info(line: &str) -> Option<StreamInfo> {
     })
 }
 
-/// Round 6 (item 1a): the percent that tells the truth for one progress
-/// line. For a fragmented stream (DASH with `-N` concurrency) the
-/// template's own percent is yt-dlp's PER-FRAGMENT bookkeeping: it
-/// spikes to 100.0 when the first fragment lands and then oscillates
-/// (measured on a real 2160p VP9 download: 100.0 → 1.4 → 100.0 → 2.8 …),
-/// while `dl:` stays the stream's cumulative byte count and `fsz:` is
-/// the stream's real size. Dividing the two gives the byte-true stream
-/// percent. Non-fragment lines (and fragment lines missing either
-/// figure) keep the template percent untouched.
+/// The percent that tells the truth for one progress line.
+///
+/// Round 6 divided cumulative `dl:` by `fsz:` — and round 7's evidence
+/// (Pranto's flight log, 2026-12-10) falsified that denominator: for a
+/// 2160p VP9 stream `fsz:` read 5,874,053 (≈5.6 MiB, the
+/// `filesize_approx` of something else entirely) while the real file
+/// was ~365 MB and `tot:` was NA. The percent saturated at 100 within
+/// seconds and stayed there at fragment 23/38. `est:` was no better
+/// (~44 MB, fluctuating).
+///
+/// The one truthful share on a fragmented line is the fragment tuple
+/// itself: piece 23 of 38 is ~60% done. Byte truth is used only when
+/// yt-dlp reports a real `tot:` that covers the bytes already down.
+/// Non-fragment lines keep the template percent (it is a real percent
+/// there). A fragmented stream never reads 100 before its last piece.
 fn fragment_effective_percent(
     fragment: Option<(u32, u32)>,
-    stream: Option<&StreamInfo>,
     downloaded: Option<u64>,
+    real_total: Option<u64>,
     raw_percent: f64,
 ) -> f64 {
-    if fragment.is_some() {
-        if let (Some(total), Some(dl)) = (stream.and_then(|s| s.filesize), downloaded) {
-            if total > 0 {
-                return (dl as f64 / total as f64 * 100.0).clamp(0.0, 100.0);
-            }
+    if let Some((index, count)) = fragment {
+        if count > 1 {
+            return (index as f64 / count as f64 * 100.0).clamp(0.0, 99.0);
+        }
+    }
+    if let (Some(total), Some(dl)) = (real_total, downloaded) {
+        if total > 0 && dl <= total {
+            return (dl as f64 / total as f64 * 100.0).clamp(0.0, 100.0);
         }
     }
     raw_percent
+}
+
+/// A total-size figure that never lies below the bytes already on disk.
+/// Real `tot:` wins; on fragmented lines the total is extrapolated from
+/// the fragment share (`dl` at piece i of n ⇒ ≈ dl·n/i), which converges
+/// to the true size; otherwise yt-dlp's `est:` — floored at `dl`.
+/// `fsz:` is never used: round 7 proved it can be ~60× too small.
+fn stream_total_estimate(
+    fragment: Option<(u32, u32)>,
+    downloaded: Option<u64>,
+    real_total: Option<u64>,
+    estimate: Option<u64>,
+) -> Option<u64> {
+    let dl = downloaded.unwrap_or(0);
+    if let Some(total) = real_total {
+        if total >= dl && total > 0 {
+            return Some(total);
+        }
+    }
+    if let (Some((index, count)), Some(dl)) = (fragment, downloaded) {
+        if count > 1 && index > 0 && dl > 0 {
+            let extrapolated = (dl as f64 * count as f64 / index as f64) as u64;
+            return Some(extrapolated.max(dl));
+        }
+    }
+    estimate.map(|est| est.max(dl)).filter(|v| *v > 0)
+}
+
+fn parse_real_total_bytes_line(line: &str) -> Option<u64> {
+    template_field(line, "tot:")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| *v > 0.0)
+        .map(|v| v as u64)
 }
 
 /// `(índice, total)` de fragmentos, só para formato fragmentado.
@@ -6472,9 +6535,10 @@ mod tests {
     }
 
     use super::{
-        build_download_format_args, build_format_selector, fragment_effective_percent,
-        parse_fragment_progress, parse_planned_formats, parse_stream_info, postprocess_phase,
-        prepare_override_args, tuner_host_key, YoutubeExtractorArgs, PROGRESS_TEMPLATE,
+        adjusted_multi_stream_progress, build_download_format_args, build_format_selector,
+        fragment_effective_percent, parse_fragment_progress, parse_planned_formats,
+        parse_stream_info, postprocess_phase, prepare_override_args, stream_total_estimate,
+        tuner_host_key, YoutubeExtractorArgs, PROGRESS_TEMPLATE,
     };
     use crate::models::progress::StreamInfo;
 
@@ -6731,44 +6795,81 @@ mod tests {
     }
 
     #[test]
-    fn fragment_effective_percent_is_byte_true_not_per_fragment() {
-        // Round 6 (item 1a). Real lines measured on a 2160p VP9 DASH
-        // download (Pink Venom, format 625, 36 fragments): the raw
-        // template percent spikes to 100.0 on the first fragment and
-        // oscillates after that, while dl: is cumulative.
-        let stream = StreamInfo {
-            format_id: "625".to_string(),
-            filesize: Some(400_000_000),
-            ..Default::default()
-        };
-        // First fragment just landed: raw says 100%, truth is ~0%.
+    fn fragment_effective_percent_is_the_fragment_share() {
+        // Round 7. Pranto's flight log (2026-12-10): a 2160p VP9 stream
+        // with tot:NA, est:~44MB and fsz:5874053 for a ~365MB file.
+        // Round 6 divided dl by that bogus fsz and pinned the card at
+        // 100% from fragment ~2 of 38. The fragment share is the truth:
+        // piece 23 of 38 reads ~60%, never 100 early.
         assert_eq!(
-            fragment_effective_percent(Some((0, 36)), Some(&stream), Some(712), 100.0),
-            712.0 / 400_000_000.0 * 100.0
+            fragment_effective_percent(Some((23, 38)), Some(200_000_000), None, 100.0),
+            23.0 / 38.0 * 100.0
         );
-        // Mid-stream: raw oscillates (2.8 here), truth follows the bytes.
+        // First fragment: raw spikes to 100, truth is near zero.
         assert_eq!(
-            fragment_effective_percent(Some((2, 36)), Some(&stream), Some(100_000_000), 2.8),
+            fragment_effective_percent(Some((0, 36)), Some(712), None, 100.0),
+            0.0
+        );
+        // Last piece still never reads 100 before the stream ends.
+        assert_eq!(
+            fragment_effective_percent(Some((38, 38)), Some(365_000_000), None, 100.0),
+            99.0
+        );
+        // A real tot: that covers the bytes is byte truth (non-fragment).
+        assert_eq!(
+            fragment_effective_percent(None, Some(100_000_000), Some(400_000_000), 2.8),
             25.0
         );
-        // Stream complete in bytes clamps at 100 even if raw disagrees.
+        // A tot: already exceeded by dl is bogus — raw percent stands.
         assert_eq!(
-            fragment_effective_percent(Some((35, 36)), Some(&stream), Some(450_000_000), 68.8),
-            100.0
+            fragment_effective_percent(None, Some(450_000_000), Some(400_000_000), 68.8),
+            68.8
         );
         // Non-fragment lines keep the raw percent.
         assert_eq!(
-            fragment_effective_percent(None, Some(&stream), Some(100), 42.0),
+            fragment_effective_percent(None, Some(100), None, 42.0),
             42.0
         );
-        // Fragment line without a known size keeps the raw percent.
-        let no_size = StreamInfo {
-            format_id: "625".to_string(),
-            ..Default::default()
-        };
+        // Single-fragment lines keep the raw percent too.
         assert_eq!(
-            fragment_effective_percent(Some((1, 36)), Some(&no_size), Some(100), 12.0),
+            fragment_effective_percent(Some((0, 1)), Some(100), None, 12.0),
             12.0
+        );
+    }
+
+    #[test]
+    fn stream_total_estimate_never_lies_below_downloaded() {
+        // Fragment extrapolation: 200MB at piece 23/38 => ~330MB total.
+        assert_eq!(
+            stream_total_estimate(Some((23, 38)), Some(200_000_000), None, Some(44_000_000)),
+            Some((200_000_000f64 * 38.0 / 23.0) as u64)
+        );
+        // Real total wins when it covers the bytes.
+        assert_eq!(
+            stream_total_estimate(None, Some(100), Some(400), Some(44)),
+            Some(400)
+        );
+        // Estimate is floored at downloaded bytes.
+        assert_eq!(
+            stream_total_estimate(None, Some(500), None, Some(44)),
+            Some(500)
+        );
+        // Nothing known => no total, never an invented one.
+        assert_eq!(stream_total_estimate(None, Some(500), None, None), None);
+    }
+
+    #[test]
+    fn single_format_plan_is_not_halved() {
+        let (mut phase, mut last) = (1u32, None);
+        assert_eq!(
+            adjusted_multi_stream_progress(&mut phase, &mut last, 0.0, 60.0, 1),
+            60.0
+        );
+        // Two-format plan still splits into halves.
+        let (mut phase, mut last) = (1u32, None);
+        assert_eq!(
+            adjusted_multi_stream_progress(&mut phase, &mut last, 0.0, 60.0, 2),
+            30.0
         );
     }
 

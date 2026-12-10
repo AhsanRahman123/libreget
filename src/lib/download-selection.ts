@@ -54,3 +54,34 @@ export function allVisibleSelected(selected: ReadonlySet<number>, visibleIds: re
 export function anyVisibleSelected(selected: ReadonlySet<number>, visibleIds: readonly number[]): boolean {
   return visibleIds.some((id) => selected.has(id));
 }
+
+/**
+ * Card-body click selection (round 7, Pranto's file-manager spec):
+ * clicking a card's empty space selects like a file manager —
+ * plain click selects only that card, Ctrl/Cmd+click adds/removes
+ * without clearing the rest, Shift+click selects the whole range
+ * between the anchor card and the clicked card, Ctrl+Shift+click
+ * adds that range. The anchor is the last plain/Ctrl-clicked card;
+ * Shift-clicks leave it where it is, exactly like Explorer/Finder.
+ */
+export function clickSelection(
+  selected: ReadonlySet<number>,
+  visibleIds: readonly number[],
+  anchorId: number | null,
+  id: number,
+  mods: { ctrlOrMeta: boolean; shift: boolean },
+): { selected: Set<number>; anchorId: number | null } {
+  if (mods.shift && anchorId !== null && visibleIds.includes(anchorId) && visibleIds.includes(id)) {
+    const a = visibleIds.indexOf(anchorId);
+    const b = visibleIds.indexOf(id);
+    const [lo, hi] = a <= b ? [a, b] : [b, a];
+    const range = visibleIds.slice(lo, hi + 1);
+    const next = mods.ctrlOrMeta ? new Set(selected) : new Set<number>();
+    for (const rid of range) next.add(rid);
+    return { selected: next, anchorId };
+  }
+  if (mods.ctrlOrMeta) {
+    return { selected: toggleSelected(selected, id), anchorId: id };
+  }
+  return { selected: new Set([id]), anchorId: id };
+}

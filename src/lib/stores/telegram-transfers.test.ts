@@ -41,6 +41,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   store.__resetTelegramTransfersForTest();
+  for (const id of [...downloads.getDownloads().keys()]) downloads.removeDownload(id);
   downloads.syncQueueState([]);
   storageData.clear();
   listenMock.mockClear();
@@ -171,11 +172,19 @@ describe("telegram transfer store (ITEM 10)", () => {
     expect(store.getTelegramActiveCount()).toBe(1);
     expect(store.getTelegramTransfers()[0]).toMatchObject({ fileName: "one.mp4", percent: 40, batchId: 500, messageId: 1 });
 
-    // The batch aggregate generic progress must not create a duplicate
-    // panel entry, but must mirror into the main Downloads store.
-    store.handleTelegramGenericProgress({ id: 500, title: "Chat", platform: "telegram", percent: 50 });
+    // The batch aggregate generic progress is a summary only: it must
+    // create neither a panel entry nor a Downloads card. Each file is
+    // its own citizen under its own generic id.
+    store.handleTelegramGenericProgress({
+      id: 500, title: "Chat", platform: "telegram", percent: 50, aggregate: true,
+    });
     expect(store.getTelegramActiveCount()).toBe(1);
-    expect(downloads.getDownloads().get(500)?.kind).toBe("generic");
+    expect(downloads.getDownloads().get(500)).toBeUndefined();
+    const citizens = [...downloads.getDownloads().values()].filter(
+      (i) => i.kind === "generic" && i.platform === "telegram",
+    );
+    expect(citizens).toHaveLength(2);
+    expect(citizens.map((i) => i.status).sort()).toEqual(["downloading", "queued"]);
 
     store.handleTelegramBatchFileStatus({ batch_id: 500, message_id: 1, status: "done", percent: 100, error: null });
     expect(store.getTelegramActiveCount()).toBe(0);
@@ -321,4 +330,121 @@ describe("telegram transfer store (ITEM 10)", () => {
     expect(singles).toHaveLength(1);
     expect(singles[0]!.items[0]!.fileName).toBe("single.mp4");
   });
+  it("ROUND 7: batch files are individual Downloads citizens with true tabs", () => {
+    store.registerTelegramBatch(1100, { chatId: 7, chatTitle: "Chat" }, [
+      { message_id: 1, file_name: "one.mp4", file_size: 100 },
+      { message_id: 2, file_name: "two.mp4", file_size: 200 },
+      { message_id: 3, file_name: "three.mp4", file_size: 300 },
+    ]);
+    const byName = () =>
+      new Map(
+        [...downloads.getDownloads().values()]
+          .filter((i) => i.kind === "generic" && i.platform === "telegram")
+          .map((i) => [i.name, i]),
+      );
+    expect([...byName().values()].map((i) => i.status)).toEqual([
+      "queued", "queued", "queued",
+    ]);
+    // Queue sync must not wipe external citizens.
+    downloads.syncQueueState([]);
+    expect(byName().size).toBe(3);
+
+    store.handleTelegramBatchFileStatus({
+      batch_id: 1100, message_id: 1, status: "downloading", percent: 19, error: null,
+      transfer_key: "1100:1", file_name: "one.mp4", file_size: 100,
+    });
+    expect(byName().get("one.mp4")?.status).toBe("downloading");
+    expect(byName().get("one.mp4")?.percent).toBe(19);
+    expect(byName().get("two.mp4")?.status).toBe("queued");
+
+    store.handleTelegramBatchFileStatus({
+      batch_id: 1100, message_id: 1, status: "done", percent: 100, error: null,
+      transfer_key: "1100:1", file_name: "one.mp4", file_size: 100,
+      file_path: "/tmp/one.mp4",
+    });
+    expect(byName().get("one.mp4")?.status).toBe("complete");
+    expect(store.getTelegramTransferCounts()).toMatchObject({
+      active: 0, queued: 2, completed: 1, pending: 2,
+    });
+  });
+
+  it("ROUND 7: cancel is permanent — late progress and registration cannot resurrect", () => {
+    store.registerTelegramBatch(1200, { chatId: 7, chatTitle: "Chat" }, [
+      { message_id: 1, file_name: "one.mp4", file_size: 100 },
+      { message_id: 2, file_name: "two.mp4", file_size: 200 },
+    ]);
+    store.handleTelegramBatchFileStatus({
+      batch_id: 1200, message_id: 1, status: "downloading", percent: 30, error: null,
+    });
+    const cancelled = store.cancelAllTelegramTransfersLocal();
+    expect(cancelled.map((t) => t.key).sort()).toEqual(["1200:1", "1200:2"]);
+    expect(store.getTelegramTransferCounts()).toMatchObject({
+      pending: 0, cancelled: 2, completed: 0, failed: 0,
+    });
+    const cards = [...downloads.getDownloads().values()].filter(
+      (i) => i.kind === "generic" && i.platform === "telegram",
+    );
+    expect(cards.map((i) => i.status)).toEqual(["cancelled", "cancelled"]);
+
+    // The FIXED6 resurrection paths: late progress, late registration,
+    // and a batch aggregate completion.
+    store.handleTelegramBatchFileStatus({
+      batch_id: 1200, message_id: 1, status: "downloading", percent: 60, error: null,
+    });
+    store.handleTelegramGenericProgress({
+      id: 1200, title: "one.mp4", platform: "telegram", percent: 60,
+      transfer_key: "1200:1", batch_id: 1200, message_id: 1, status: "downloading",
+    });
+    store.registerTelegramBatch(1200, { chatId: 7, chatTitle: "Chat" }, [
+      { message_id: 1, file_name: "one.mp4", file_size: 100 },
+    ]);
+    store.handleTelegramGenericComplete({
+      id: 1200, title: "Chat", platform: "telegram", success: false,
+      error: "batch cancelled", file_path: null, file_size_bytes: null,
+      file_count: 2, aggregate: true, status: "cancelled",
+    });
+    expect(store.getTelegramTransferCounts()).toMatchObject({ pending: 0, cancelled: 2 });
+    expect(
+      [...downloads.getDownloads().values()].filter(
+        (i) => i.kind === "generic" && i.platform === "telegram" && i.status !== "cancelled",
+      ),
+    ).toHaveLength(0);
+
+    // Explicit restore (Undo) is the only way back.
+    const restored = store.restoreTelegramTransferLocal("1200:1");
+    expect(restored?.status).toBe("queued");
+    expect(store.getTelegramTransferCounts()).toMatchObject({ queued: 1, cancelled: 1 });
+  });
+
+  it("ROUND 7: early batch event before registration creates the right citizen", () => {
+    store.handleTelegramBatchFileStatus({
+      batch_id: 1300, message_id: 9, status: "downloading", percent: 42, error: null,
+      transfer_key: "1300:9", file_name: "early.mp4", file_size: 1000,
+      chat_id: 7, chat_title: "Chat",
+    });
+    expect(store.getTelegramTransfers()).toHaveLength(1);
+    expect(store.getTelegramTransfers()[0]).toMatchObject({
+      fileName: "early.mp4", status: "active", percent: 42, chatTitle: "Chat",
+    });
+    const card = [...downloads.getDownloads().values()].find(
+      (i) => i.kind === "generic" && i.platform === "telegram",
+    );
+    expect(card?.status).toBe("downloading");
+    expect(card?.kind === "generic" ? card.externalKey : null).toBe("1300:9");
+    // Registration afterwards enriches, never duplicates or resets.
+    store.registerTelegramBatch(1300, { chatId: 7, chatTitle: "Chat" }, [
+      { message_id: 9, file_name: "early.mp4", file_size: 1000 },
+      { message_id: 10, file_name: "later.mp4", file_size: 500 },
+    ]);
+    expect(store.getTelegramTransferCounts()).toMatchObject({ active: 1, queued: 1, pending: 2 });
+  });
+
+  it("ROUND 7: cancelled history survives as cancelled, not done", () => {
+    store.startTelegramTransfer({ id: 1400, fileName: "x.mp4", sizeBytes: 10 });
+    store.cancelTelegramTransferLocal("1400");
+    const parsed = JSON.parse(storageData.get("tg-transfer-history")!);
+    expect(parsed[0]).toMatchObject({ fileName: "x.mp4", status: "cancelled" });
+    expect(downloads.getDownloads().get(1400)?.status).toBe("cancelled");
+  });
+
 });

@@ -78,6 +78,22 @@ fn extract_messages(result: tl::enums::messages::Messages) -> Vec<tl::enums::Mes
     }
 }
 
+/// Bound one Telegram RPC so a dead network becomes a retryable
+/// network error instead of a hang (round 7 network-loss survival).
+async fn with_network_timeout<T, F>(context: &str, fut: F) -> anyhow::Result<T>
+where
+    F: std::future::Future<Output = anyhow::Result<T>>,
+{
+    match tokio::time::timeout(std::time::Duration::from_secs(60), fut).await {
+        Ok(r) => r,
+        Err(_) => Err(anyhow::anyhow!(
+            "{}{} timed out after 60s (network)",
+            NETWORK_ERROR_PREFIX,
+            context
+        )),
+    }
+}
+
 pub async fn fetch_raw_media(
     client: &Client,
     chat_id: i64,
@@ -97,17 +113,23 @@ pub async fn fetch_raw_media(
             }),
             id: msg_input,
         };
-        let result = client
-            .invoke(&request)
-            .await
-            .map_err(|e| anyhow::anyhow!("channels.getMessages: {}", e))?;
+        let result = with_network_timeout("channels.getMessages", async {
+            client
+                .invoke(&request)
+                .await
+                .map_err(|e| invocation_error("channels.getMessages", &e))
+        })
+        .await?;
         extract_messages(result)
     } else {
         let request = tl::functions::messages::GetMessages { id: msg_input };
-        let result = client
-            .invoke(&request)
-            .await
-            .map_err(|e| anyhow::anyhow!("messages.getMessages: {}", e))?;
+        let result = with_network_timeout("messages.getMessages", async {
+            client
+                .invoke(&request)
+                .await
+                .map_err(|e| invocation_error("messages.getMessages", &e))
+        })
+        .await?;
         extract_messages(result)
     };
 
@@ -142,14 +164,23 @@ pub async fn clear_auth_copied_dcs() {
 /// One `auth.exportAuthorization` + `auth.importAuthorization` round-trip
 /// copying this session's authorization onto `target_dc_id`.
 async fn export_and_import_auth(client: &Client, target_dc_id: i32) -> anyhow::Result<()> {
-    let exported = match client
-        .invoke(&tl::functions::auth::ExportAuthorization {
+    let exported = match tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        client.invoke(&tl::functions::auth::ExportAuthorization {
             dc_id: target_dc_id,
-        })
-        .await
+        }),
+    )
+    .await
     {
-        Ok(tl::enums::auth::ExportedAuthorization::Authorization(exported)) => exported,
-        Err(e) => {
+        Err(_) => {
+            return Err(anyhow::anyhow!(
+                "{}ExportAuthorization to DC {} timed out after 60s (network)",
+                NETWORK_ERROR_PREFIX,
+                target_dc_id
+            ));
+        }
+        Ok(Ok(tl::enums::auth::ExportedAuthorization::Authorization(exported))) => exported,
+        Ok(Err(e)) => {
             let err_str = e.to_string();
             if err_str.contains("DC_ID_INVALID") {
                 tracing::warn!(
@@ -159,24 +190,31 @@ async fn export_and_import_auth(client: &Client, target_dc_id: i32) -> anyhow::R
                 super::auth::set_home_dc(target_dc_id);
                 return Ok(());
             }
-            return Err(anyhow::anyhow!(
-                "ExportAuthorization to DC {}: {}",
-                target_dc_id,
-                e
+            return Err(invocation_error(
+                &format!("ExportAuthorization to DC {}", target_dc_id),
+                &e,
             ));
         }
     };
 
-    let _: tl::enums::auth::Authorization = client
-        .invoke_in_dc(
-            target_dc_id,
-            &tl::functions::auth::ImportAuthorization {
-                id: exported.id,
-                bytes: exported.bytes,
-            },
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("ImportAuthorization on DC {}: {}", target_dc_id, e))?;
+    let _: tl::enums::auth::Authorization = with_network_timeout(
+        &format!("ImportAuthorization on DC {}", target_dc_id),
+        async {
+            client
+                .invoke_in_dc(
+                    target_dc_id,
+                    &tl::functions::auth::ImportAuthorization {
+                        id: exported.id,
+                        bytes: exported.bytes,
+                    },
+                )
+                .await
+                .map_err(|e| {
+                    invocation_error(&format!("ImportAuthorization on DC {}", target_dc_id), &e)
+                })
+        },
+    )
+    .await?;
     Ok(())
 }
 
@@ -271,6 +309,31 @@ pub fn resume_offset(existing_len: u64, total: u64) -> Option<i64> {
         None
     } else {
         Some(aligned as i64)
+    }
+}
+
+/// Machine-readable prefix for a transport/network failure. The
+/// grammers `Dropped` error displays as "dropped (cancelled)", which
+/// string-matching callers once mistook for a user cancellation:
+/// the partial was deleted, the transfer recorded Cancelled, and a
+/// batch could even report success. Network failures now carry this
+/// prefix so every layer can tell them from a local cancel token.
+pub const NETWORK_ERROR_PREFIX: &str = "network_error: ";
+
+pub fn is_network_error(err_str: &str) -> bool {
+    err_str.contains(NETWORK_ERROR_PREFIX)
+}
+
+fn invocation_error(context: &str, e: &grammers_mtsender::InvocationError) -> anyhow::Error {
+    use grammers_mtsender::InvocationError;
+    match e {
+        InvocationError::Dropped
+        | InvocationError::Io(_)
+        | InvocationError::Transport(_)
+        | InvocationError::Authentication(_) => {
+            anyhow::anyhow!("{}{}: {}", NETWORK_ERROR_PREFIX, context, e)
+        }
+        _ => anyhow::anyhow!("{}: {}", context, e),
     }
 }
 
@@ -388,8 +451,20 @@ pub async fn download_file(
             limit: MAX_CHUNK_SIZE,
         };
 
-        match client.invoke_in_dc(dc, &request).await {
-            Ok(tl::enums::upload::File::File(f)) => {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            client.invoke_in_dc(dc, &request),
+        )
+        .await
+        {
+            Err(_) => {
+                drop(file);
+                return Err(anyhow::anyhow!(
+                    "{}upload.getFile timed out after 90s (network)",
+                    NETWORK_ERROR_PREFIX
+                ));
+            }
+            Ok(Ok(tl::enums::upload::File::File(f))) => {
                 if f.bytes.is_empty() {
                     break;
                 }
@@ -421,16 +496,17 @@ pub async fn download_file(
                     break;
                 }
             }
-            Ok(tl::enums::upload::File::CdnRedirect(_)) => {
+            Ok(Ok(tl::enums::upload::File::CdnRedirect(_))) => {
                 return Err(anyhow::anyhow!("CDN redirect not supported"));
             }
-            Err(grammers_mtsender::InvocationError::Rpc(ref err))
+            Ok(Err(grammers_mtsender::InvocationError::Rpc(ref err)))
                 if err.name == "AUTH_KEY_UNREGISTERED" =>
             {
                 let home_dc = super::auth::get_home_dc();
                 if dc == home_dc {
+                    // Keep the partial: after re-login the transfer can
+                    // resume from it instead of starting over.
                     drop(file);
-                    let _ = tokio::fs::remove_file(output_path).await;
                     return Err(anyhow::anyhow!(
                         "Telegram session is unauthorized. Please log in again."
                     ));
@@ -446,7 +522,7 @@ pub async fn download_file(
                 ensure_auth_on_dc(client, dc).await?;
                 continue;
             }
-            Err(grammers_mtsender::InvocationError::Rpc(ref err))
+            Ok(Err(grammers_mtsender::InvocationError::Rpc(ref err)))
                 if err.code == FILE_MIGRATE_ERROR =>
             {
                 let new_dc = err.value.map(|v| v as i32).unwrap_or(dc);
@@ -455,10 +531,12 @@ pub async fn download_file(
                 ensure_auth_on_dc(client, dc).await?;
                 continue;
             }
-            Err(e) => {
+            Ok(Err(e)) => {
+                // Round 7: a network drop must not destroy the resume
+                // partial. Only an explicit local cancel deletes it
+                // (the cancel-token branches above).
                 drop(file);
-                let _ = tokio::fs::remove_file(output_path).await;
-                return Err(anyhow::anyhow!("upload.getFile failed: {}", e));
+                return Err(invocation_error("upload.getFile failed", &e));
             }
         }
     }
@@ -476,7 +554,7 @@ pub async fn download_file(
 
 #[cfg(test)]
 mod tests {
-    use super::resume_offset;
+    use super::{invocation_error, is_network_error, resume_offset};
 
     #[test]
     fn resume_offset_rules() {
@@ -495,6 +573,20 @@ mod tests {
             "unaligned tail is rounded down to the 1024 boundary"
         );
         assert_eq!(resume_offset(2048, 0), None, "unknown total size");
+    }
+
+    #[test]
+    fn dropped_request_is_network_error_not_cancellation() {
+        let err = invocation_error(
+            "upload.getFile failed",
+            &grammers_mtsender::InvocationError::Dropped,
+        );
+        let text = err.to_string();
+        assert!(is_network_error(&text), "{text}");
+        // The display still contains grammers' "(cancelled)" wording;
+        // classification must come from the typed prefix, never from
+        // substring-matching that word.
+        assert!(text.contains("dropped (cancelled)"), "{text}");
     }
 }
 
@@ -516,12 +608,23 @@ pub async fn fetch_media_chunk(
             limit,
         };
 
-        match client.invoke_in_dc(dc, &request).await {
-            Ok(tl::enums::upload::File::File(f)) => return Ok(f.bytes),
-            Ok(tl::enums::upload::File::CdnRedirect(_)) => {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            client.invoke_in_dc(dc, &request),
+        )
+        .await
+        {
+            Err(_) => {
+                return Err(anyhow::anyhow!(
+                    "{}upload.getFile timed out after 90s (network)",
+                    NETWORK_ERROR_PREFIX
+                ));
+            }
+            Ok(Ok(tl::enums::upload::File::File(f))) => return Ok(f.bytes),
+            Ok(Ok(tl::enums::upload::File::CdnRedirect(_))) => {
                 return Err(anyhow::anyhow!("CDN redirect not supported"));
             }
-            Err(grammers_mtsender::InvocationError::Rpc(ref err))
+            Ok(Err(grammers_mtsender::InvocationError::Rpc(ref err)))
                 if err.name == "AUTH_KEY_UNREGISTERED" =>
             {
                 {
@@ -530,14 +633,14 @@ pub async fn fetch_media_chunk(
                 }
                 ensure_auth_on_dc(client, dc).await?;
             }
-            Err(grammers_mtsender::InvocationError::Rpc(ref err))
+            Ok(Err(grammers_mtsender::InvocationError::Rpc(ref err)))
                 if err.code == FILE_MIGRATE_ERROR =>
             {
                 let new_dc = err.value.map(|v| v as i32).unwrap_or(dc);
                 dc = new_dc;
                 ensure_auth_on_dc(client, dc).await?;
             }
-            Err(e) => return Err(anyhow::anyhow!("upload.getFile failed: {}", e)),
+            Ok(Err(e)) => return Err(invocation_error("upload.getFile failed", &e)),
         }
     }
 

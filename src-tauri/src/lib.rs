@@ -208,7 +208,22 @@ pub struct AppState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tracing_subscriber::fmt::init();
+    core::flight_recorder::install_panic_hook();
+    {
+        use tracing_subscriber::filter::LevelFilter;
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::Layer as _;
+        use tracing_subscriber::util::SubscriberInitExt;
+        let _ = tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer())
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(core::flight_recorder::FlightMakeWriter)
+                    .with_filter(LevelFilter::WARN),
+            )
+            .try_init();
+    }
 
     // Emitido antes do single-instance poder sair em silencio: ver
     // core::portable::startup_banner.

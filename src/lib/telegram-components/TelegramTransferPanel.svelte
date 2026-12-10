@@ -35,7 +35,10 @@
   );
   let queued = $derived(items.filter((i: TelegramTransfer) => i.status === "queued"));
   let historyItems = $derived(
-    items.filter((i: TelegramTransfer) => i.status === "done" || i.status === "error"),
+    items.filter(
+      (i: TelegramTransfer) =>
+        i.status === "done" || i.status === "error" || i.status === "cancelled",
+    ),
   );
 
   let inProgressGroups = $derived(groupTelegramTransfers(inProgress));
@@ -70,8 +73,10 @@
   function batchSummary(group: TelegramTransferGroup): string {
     const done = group.items.filter((i) => i.status === "done").length;
     const failed = group.items.filter((i) => i.status === "error").length;
+    const cancelled = group.items.filter((i) => i.status === "cancelled").length;
     const parts = [`${done}/${group.items.length}`];
     if (failed > 0) parts.push(`${failed} ✕`);
+    if (cancelled > 0) parts.push(`${cancelled} ⊘`);
     return parts.join(" · ");
   }
 
@@ -85,6 +90,8 @@
         return $t("telegram.transfers.status_done");
       case "error":
         return $t("telegram.transfers.status_error");
+      case "cancelled":
+        return $t("downloads.status.cancelled");
       default:
         return "";
     }
@@ -99,7 +106,7 @@
         {#if item.status === "active"}
           {fmtSize(item.sizeBytes)} · {Math.round(item.percent)}%
           {#if fmtSpeed(item.speed)}· {fmtSpeed(item.speed)}{/if}
-        {:else if item.status === "done" || item.status === "error"}
+        {:else if item.status === "done" || item.status === "error" || item.status === "cancelled"}
           {statusLabel(item)} · {fmtSize(item.sizeBytes)}
           {#if item.completedAt}· {fmtTime(item.completedAt)}{/if}
         {:else}
@@ -160,7 +167,7 @@
       <header class="drawer-header">
         <div>
           <h2>{$t("telegram.transfers.title")}</h2>
-          <p class="subtitle">{$t("telegram.transfers.subtitle", { active: counts.pending, history: counts.completed + counts.failed })}</p>
+          <p class="subtitle">{$t("telegram.transfers.subtitle", { active: counts.pending, history: counts.completed + counts.failed + counts.cancelled })}</p>
         </div>
         <button type="button" class="icon-btn" onclick={close} aria-label={$t("common.close")}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

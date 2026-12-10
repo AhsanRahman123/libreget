@@ -41,6 +41,15 @@ pub struct PullBatchProgress {
     pub username: Option<String>,
     pub files_downloaded: u32,
     pub status: String,
+    /// Round 7: the per-profile download id, so the frontend can
+    /// listen to this profile's live progress and show the pull in
+    /// Downloads like every other download. Previously pull-all
+    /// generated ids the frontend never learned — invisible work.
+    #[serde(default)]
+    pub download_id: String,
+    /// Files this profile's pull delivered (set on the finishing emit).
+    #[serde(default)]
+    pub profile_files_downloaded: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -165,6 +174,11 @@ pub async fn pull_all_creators(
     let mut total_downloaded = 0u32;
 
     for (idx, prof) in all_profiles.into_iter().enumerate() {
+        let download_id = format!(
+            "pull_{}_{}",
+            Utc::now().timestamp_millis(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0) % 1_000_000
+        );
         let _ = app.emit(
             "nami_pull_batch_progress",
             PullBatchProgress {
@@ -175,19 +189,45 @@ pub async fn pull_all_creators(
                 username: prof.username.clone(),
                 files_downloaded: total_downloaded,
                 status: "syncing".to_string(),
+                download_id: download_id.clone(),
+                profile_files_downloaded: 0,
             },
         );
 
-        match pull_single_creator(
+        let pull_outcome = pull_single_creator(
             app.clone(),
             prof.url.clone(),
             prof.platform.clone(),
             content_type.clone(),
             early_exit_threshold,
-            None,
+            Some(download_id.clone()),
         )
-        .await
-        {
+        .await;
+
+        // Finishing emit for this profile, so its Downloads card can
+        // land in Completed/Failed when IT finishes, not at batch end.
+        let (finish_status, profile_files) = match &pull_outcome {
+            Ok(res) if res.success => ("done", res.files_downloaded),
+            Ok(res) if res.partial => ("partial", res.files_downloaded),
+            Ok(res) => ("failed", res.files_downloaded),
+            Err(_) => ("failed", 0),
+        };
+        let _ = app.emit(
+            "nami_pull_batch_progress",
+            PullBatchProgress {
+                current_index: idx + 1,
+                total,
+                profile_url: prof.url.clone(),
+                platform: prof.platform.clone(),
+                username: prof.username.clone(),
+                files_downloaded: total_downloaded + profile_files,
+                status: finish_status.to_string(),
+                download_id,
+                profile_files_downloaded: profile_files,
+            },
+        );
+
+        match pull_outcome {
             Ok(res) => {
                 if res.success {
                     succeeded += 1;

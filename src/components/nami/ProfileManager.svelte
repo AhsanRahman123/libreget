@@ -21,6 +21,12 @@
     stageStatusLabel,
   } from '$lib/nami/guidance';
   import { showToast } from '$lib/stores/toast-store.svelte';
+  import {
+    markGenericComplete,
+    registerGenericDownload,
+    setGenericStatus,
+    upsertGenericProgress,
+  } from '$lib/stores/download-store.svelte';
   import { t } from '$lib/i18n';
   import { getCachedCreator, resolveCreatorMetadata } from '$lib/nami/metadata';
   import { parseProfileUrl } from '$lib/utils/nami_parser';
@@ -59,6 +65,9 @@
     filesDownloaded: number;
     hasFiles: boolean;
     message: string;
+    postsChecked: number;
+    skipped: number;
+    failed: number;
   }
 
   /** Live progress per profile URL, fed only by real progress events —
@@ -152,11 +161,65 @@
     return `Downloaded ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
   }
 
+  /**
+   * Round 7: a profile pull is a citizen of Downloads, like every
+   * other download — visible while checking/downloading with real
+   * counts, landing in Completed/Failed when it ends. Previously
+   * pulls existed only as a blank status line on this page.
+   */
+  function startPullCitizen(profile: Profile, downloadId: string) {
+    const qId = Date.now() + Math.floor(Math.random() * 100000);
+    const title = `${profile.username || profile.url} — ${activePlatform} profile`;
+    registerGenericDownload(qId, title, activePlatform, null, profile.username ?? null, 'image', false, {
+      status: 'downloading',
+      externalKey: downloadId,
+    });
+    return {
+      qId,
+      onProgress(p: {
+        message?: string;
+        files_downloaded?: number;
+        stage?: string | null;
+        posts_checked?: number | null;
+        skipped_count?: number;
+        failed_count?: number;
+      }) {
+        const files = p.files_downloaded ?? 0;
+        const skipped = p.skipped_count ?? 0;
+        const checked = p.posts_checked ?? 0;
+        const percent =
+          checked > 0 ? Math.min(99, ((files + skipped) / checked) * 100) : 0;
+        upsertGenericProgress(
+          qId,
+          title,
+          activePlatform,
+          percent,
+          0,
+          0,
+          null,
+          p.stage ? `${p.stage} — ${p.message ?? ''}` : (p.message ?? 'Checking posts...'),
+          null,
+          { fileCount: files },
+        );
+      },
+      finish(success: boolean, message: string, files: number) {
+        if (success) {
+          markGenericComplete(qId, true, undefined, undefined, files);
+        } else if (message.toLowerCase().includes('cancelled')) {
+          setGenericStatus(qId, 'cancelled');
+        } else {
+          markGenericComplete(qId, false, message.split('\n')[0], undefined, files);
+        }
+      },
+    };
+  }
+
   async function handlePull(profile: Profile) {
     syncingProfileUrl = profile.url;
     syncFeedback = null;
     error = '';
     const downloadId = generateDownloadId();
+    const citizen = startPullCitizen(profile, downloadId);
     livePulls[profile.url] = {
       stage: null,
       stageIndex: null,
@@ -164,10 +227,14 @@
       filesDownloaded: 0,
       hasFiles: false,
       message: '',
+      postsChecked: 0,
+      skipped: 0,
+      failed: 0,
     };
     let unlisten: (() => void) | undefined;
     try {
       unlisten = await listenToDownloadProgress(downloadId, (p) => {
+        citizen.onProgress(p);
         const cur = livePulls[profile.url];
         if (!cur) return;
         livePulls[profile.url] = {
@@ -178,6 +245,12 @@
             typeof p.files_downloaded === 'number' ? p.files_downloaded : cur.filesDownloaded,
           hasFiles: typeof p.files_downloaded === 'number' ? true : cur.hasFiles,
           message: p.message || cur.message,
+          postsChecked:
+            typeof p.posts_checked === 'number' && p.posts_checked > 0
+              ? p.posts_checked
+              : cur.postsChecked,
+          skipped: typeof p.skipped_count === 'number' ? p.skipped_count : cur.skipped,
+          failed: typeof p.failed_count === 'number' ? p.failed_count : cur.failed,
         };
       });
     } catch {
@@ -185,6 +258,7 @@
     }
     try {
       const res = await pullCreator(profile.url, activePlatform, 'all', undefined, downloadId);
+      citizen.finish(res.success, res.message || '', res.files_downloaded);
       if (isPartialResult(res)) {
         // Partial pulls report success=false on the backend; the guidance
         // panel (not a plain error) is the right surface for them.
@@ -203,6 +277,7 @@
         showToast('error', error);
       }
     } catch (err) {
+      citizen.finish(false, errorMessage(err, 'Failed to download profile'), 0);
       error = errorMessage(err, 'Failed to download profile');
       showToast('error', error);
     } finally {
@@ -222,9 +297,46 @@
     batchSummary = null;
     batchProgress = null;
     let unlisten: (() => void) | undefined;
+    // Round 7: each profile in the batch gets its own Downloads card
+    // with live counts, finished when that profile finishes.
+    const citizens = new Map<string, { citizen: ReturnType<typeof startPullCitizen>; unlisten?: () => void }>();
     try {
-      unlisten = await listenToPullBatchProgress((p) => {
+      unlisten = await listenToPullBatchProgress(async (p) => {
         batchProgress = p;
+        if (!p.download_id) return;
+        if (p.status === 'syncing' && !citizens.has(p.download_id)) {
+          const prof = profiles.find((pr) => pr.url === p.profile_url) ?? {
+            url: p.profile_url,
+            platform: p.platform,
+            username: p.username ?? undefined,
+            added_at: 0,
+          };
+          const citizen = startPullCitizen(prof, p.download_id);
+          const entry: { citizen: typeof citizen; unlisten?: () => void } = { citizen };
+          citizens.set(p.download_id, entry);
+          try {
+            entry.unlisten = await listenToDownloadProgress(p.download_id, (prog) =>
+              citizen.onProgress(prog),
+            );
+          } catch {}
+        } else if (p.status !== 'syncing') {
+          const entry = citizens.get(p.download_id);
+          if (entry) {
+            entry.citizen.finish(
+              p.status === 'done',
+              p.status === 'partial'
+                ? 'Some stages finished only partly'
+                : p.status === 'done'
+                  ? ''
+                  : 'Download failed',
+              p.profile_files_downloaded ?? 0,
+            );
+            try {
+              entry.unlisten?.();
+            } catch {}
+            citizens.delete(p.download_id);
+          }
+        }
       });
     } catch {
       // Batch progress events are best-effort.
@@ -327,12 +439,10 @@
     <div class="notice notice-info" role="status">
       <span>
         {$t('nami.batch_progress', {
-          values: {
             index: batchProgress.current_index,
             total: batchProgress.total,
             name: batchProgress.username || batchProgress.profile_url,
             count: batchProgress.files_downloaded,
-          },
         })}
       </span>
     </div>
@@ -342,7 +452,7 @@
     <div class="notice notice-info pm-batch-partial" role="status">
       <span>
         {$t('nami.batch_partial', {
-          values: { partial: batchSummary.partial_count ?? 0, total: batchSummary.total },
+          partial: batchSummary.partial_count ?? 0, total: batchSummary.total,
         })}
       </span>
       <span class="pm-batch-partial-actions">
@@ -484,14 +594,26 @@
           {#if live.stage || live.hasFiles || live.message}
             <div class="pm-live-row" role="status">
               {#if live.stage && live.stageTotal && live.stageTotal > 1 && live.stageIndex !== null}
-                <span>{$t('nami.live_stage_of', { values: { index: live.stageIndex, total: live.stageTotal, stage: live.stage } })}</span>
+                <span>{$t('nami.live_stage_of', { index: live.stageIndex, total: live.stageTotal, stage: live.stage })}</span>
               {:else if live.stage}
-                <span>{$t('nami.live_stage', { values: { stage: live.stage } })}</span>
+                <span>{$t('nami.live_stage', { stage: live.stage })}</span>
               {:else if live.message}
                 <span>{live.message}</span>
               {/if}
+              {#if live.postsChecked > 0}
+                <span>{$t('nami.live_checked', { count: live.postsChecked })}</span>
+              {/if}
               {#if live.hasFiles}
-                <span>{$t('nami.live_files_so_far', { values: { count: live.filesDownloaded } })}</span>
+                <span>{$t('nami.live_files_so_far', { count: live.filesDownloaded })}</span>
+              {/if}
+              {#if live.skipped > 0}
+                <span>{$t('nami.live_skipped', { count: live.skipped })}</span>
+              {/if}
+              {#if live.failed > 0}
+                <span>{$t('nami.live_failed', { count: live.failed })}</span>
+              {/if}
+              {#if live.message && live.stage}
+                <span class="pm-live-message">{live.message}</span>
               {/if}
             </div>
           {/if}
@@ -512,16 +634,16 @@
               <div class="pm-stage-row">
                 <span class="pm-stage-line">
                   <strong>{stage.stage}</strong> — {stageStatusLabel(stage.status)} ·
-                  {$t('nami.partial_stage_files', { values: { count: stage.files_downloaded } })}
+                  {$t('nami.partial_stage_files', { count: stage.files_downloaded })}
                   {#if stage.skipped_count !== null && stage.skipped_count !== undefined}
-                    · {$t('nami.partial_stage_skipped', { values: { count: stage.skipped_count } })}
+                    · {$t('nami.partial_stage_skipped', { count: stage.skipped_count })}
                   {/if}
                 </span>
                 {#if partialReasonMessage(stage.partial_reason)}
                   <span class="pm-stage-sub">{partialReasonMessage(stage.partial_reason)}</span>
                 {/if}
                 {#if stage.output_folder}
-                  <span class="pm-stage-sub">{$t('nami.partial_folder', { values: { folder: stage.output_folder } })}</span>
+                  <span class="pm-stage-sub">{$t('nami.partial_folder', { folder: stage.output_folder })}</span>
                 {/if}
               </div>
             {/each}

@@ -120,3 +120,59 @@ describe("generic download progress", () => {
     });
   });
 });
+
+describe("undo-restored truth (round 7)", () => {
+  const queuedItem = (id: number) => ({ ...queueItem(id), status: { type: "Queued" as const } });
+
+  it("cancel -> restore -> sync/progress shows true running status", () => {
+    const id = 930;
+    store.syncQueueState([queueItem(id)]);
+    store.markGenericCancelled(id);
+    expect(store.getDownloads().get(id)?.status).toBe("cancelled");
+
+    // Undo: backend restored it; the page un-latches the returned id.
+    store.markGenericRestored(id);
+    expect(store.getDownloads().get(id)?.status).toBe("queued");
+
+    store.syncQueueState([queuedItem(id)]);
+    expect(store.getDownloads().get(id)?.status).toBe("queued");
+
+    store.upsertGenericProgress(id, "Example video", "youtube", 40, 10, 40, 100, "downloading");
+    expect(store.getDownloads().get(id)).toMatchObject({ status: "downloading", percent: 40 });
+
+    store.syncQueueState([{ ...queueItem(id), status: { type: "Complete" as const }, percent: 100 }]);
+    expect(store.getDownloads().get(id)?.status).toBe("complete");
+  });
+
+  it("restore only un-latches cancelled items", () => {
+    const id = 931;
+    store.syncQueueState([queueItem(id)]);
+    store.markGenericRestored(id);
+    expect(store.getDownloads().get(id)?.status).toBe("downloading");
+  });
+
+  it("external citizens survive queue syncs and keep their status", () => {
+    const id = 932;
+    store.registerGenericDownload(id, "clip.mp4", "telegram", null, "Chan", "telegram_media", true, {
+      status: "queued",
+      externalKey: "batch1:42",
+      totalBytes: 1000,
+    });
+    expect(store.getDownloads().get(id)).toMatchObject({ status: "queued", external: true });
+
+    // A backend queue sync that knows nothing about it must not wipe it.
+    store.syncQueueState([queueItem(933)]);
+    expect(store.getDownloads().get(id)?.status).toBe("queued");
+
+    store.setGenericStatus(id, "downloading");
+    store.upsertGenericProgress(id, "clip.mp4", "telegram", 19, 10, 190, 1000, "downloading");
+    expect(store.getDownloads().get(id)).toMatchObject({ status: "downloading", percent: 19 });
+
+    store.setGenericStatus(id, "cancelled");
+    // Late progress must not resurrect a cancelled external citizen.
+    store.upsertGenericProgress(id, "clip.mp4", "telegram", 50, 10, 500, 1000, "downloading");
+    expect(store.getDownloads().get(id)?.status).toBe("cancelled");
+
+    store.removeDownload(id);
+  });
+});

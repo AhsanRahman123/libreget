@@ -152,15 +152,28 @@ pub fn build_gallery_dl_args(options: &GalleryDlArgsOptions) -> Vec<String> {
             args.push(sleep_delay.to_string());
         }
         "videos" => {
-            args.push("--filter".to_string());
-            args.push(VIDEO_FILTER.to_string());
+            if options.platform.eq_ignore_ascii_case("tiktok") {
+                // Round 7: mirror the photos stage. The old videos stage
+                // relied purely on an extension filter; if a video item
+                // carries no/different `extension` metadata at filter
+                // time (direct playAddr URL, ytdl-delegated item), every
+                // video is silently filtered out. `audio=false` stops
+                // photo-post soundtracks, and the filter now also
+                // passes extension-less items (photo/audio items still
+                // carry their real extensions and stay filtered out).
+                args.push("--filter".to_string());
+                args.push(format!("{} or not extension", VIDEO_FILTER));
+                args.push("-o".to_string());
+                args.push("audio=false".to_string());
+                args.push("-o".to_string());
+                args.push("format=best".to_string());
+            } else {
+                args.push("--filter".to_string());
+                args.push(VIDEO_FILTER.to_string());
+            }
             if options.platform.eq_ignore_ascii_case("instagram") {
                 args.push("-o".to_string());
                 args.push("include=posts,reels".to_string());
-            }
-            if options.platform.eq_ignore_ascii_case("tiktok") {
-                args.push("-o".to_string());
-                args.push("format=best".to_string());
             }
             args.push("--sleep-request".to_string());
             args.push(sleep_delay.to_string());
@@ -418,6 +431,13 @@ mod tests {
             "gallery-dl must include format=best for TikTok to prevent silent DASH streams"
         );
         assert_eq!(args[format_pos.unwrap() - 1], "-o");
+        // Round 7: no photo-post audio, and extension-less video items
+        // must not be silently filtered out of the videos stage.
+        assert!(args.contains(&"audio=false".to_string()));
+        assert!(
+            args.iter().any(|a| a.contains("or not extension")),
+            "TikTok videos filter must pass extension-less items: {args:?}"
+        );
     }
 
     #[test]

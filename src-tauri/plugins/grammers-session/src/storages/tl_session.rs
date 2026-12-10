@@ -93,7 +93,13 @@ impl TlSession {
 
     #[must_use]
     pub fn save(&self) -> Vec<u8> {
-        enums::Session::Session(self.session.lock().unwrap().clone()).to_bytes()
+        enums::Session::Session(
+            self.session
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        )
+        .to_bytes()
     }
 
     /// Saves the session to a file.
@@ -108,7 +114,7 @@ impl TlSession {
 
 impl crate::Session for TlSession {
     fn home_dc_id(&self) -> i32 {
-        let session = self.session.lock().unwrap();
+        let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         session
             .user
             .as_ref()
@@ -117,7 +123,7 @@ impl crate::Session for TlSession {
     }
 
     fn set_home_dc_id(&self, dc_id: i32) {
-        let mut session = self.session.lock().unwrap();
+        let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(enums::User::User(user)) = &mut session.user {
             user.dc = dc_id
         } else {
@@ -130,7 +136,7 @@ impl crate::Session for TlSession {
     }
 
     fn dc_option(&self, dc_id: i32) -> Option<crate::defs::DcOption> {
-        let session = self.session.lock().unwrap();
+        let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         session.dcs.iter().find_map(|dc| match dc {
             enums::DataCenter::Center(center) if center.id == dc_id => {
                 Some(crate::defs::DcOption {
@@ -158,7 +164,7 @@ impl crate::Session for TlSession {
     }
 
     fn set_dc_option(&self, dc_option: &crate::defs::DcOption) {
-        let mut session = self.session.lock().unwrap();
+        let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(pos) = session.dcs.iter().position(|dc| dc.id() == dc_option.id) {
             session.dcs.remove(pos);
@@ -175,7 +181,7 @@ impl crate::Session for TlSession {
     }
 
     fn peer(&self, peer: crate::defs::PeerId) -> Option<crate::defs::PeerInfo> {
-        let session = self.session.lock().unwrap();
+        let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         if peer.kind() == crate::defs::PeerKind::UserSelf {
             session
                 .user
@@ -192,7 +198,7 @@ impl crate::Session for TlSession {
     }
 
     fn cache_peer(&self, peer: &crate::defs::PeerInfo) {
-        let mut session = self.session.lock().unwrap();
+        let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         match peer {
             crate::defs::PeerInfo::User {
                 id,
@@ -216,7 +222,7 @@ impl crate::Session for TlSession {
     }
 
     fn updates_state(&self) -> crate::defs::UpdatesState {
-        let session = self.session.lock().unwrap();
+        let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         session
             .state
             .as_ref()
@@ -244,7 +250,7 @@ impl crate::Session for TlSession {
     fn set_update_state(&self, update: crate::defs::UpdateState) {
         match update {
             crate::defs::UpdateState::All(updates_state) => {
-                let mut session = self.session.lock().unwrap();
+                let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
                 session.state = Some(
                     types::UpdateState {
                         pts: updates_state.pts,
