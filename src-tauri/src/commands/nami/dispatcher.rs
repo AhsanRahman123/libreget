@@ -563,15 +563,19 @@ pub fn run_isolated<F: FnMut(&[String]) -> AttemptOutcome>(
         let outcome = run(&result.failed_ids);
         result.landed += outcome.landed;
         for id in &outcome.accounted_ids {
-            accounted.insert(id.clone());
+            // A skip-listed blocker reported as "accounted" by the
+            // engine was filtered out, not landed: it stays failed
+            // and stays skip-listed, or the next attempt dies on it
+            // again and the loop skip-lists everything after it.
+            if !result.failed_ids.contains(id) {
+                accounted.insert(id.clone());
+            }
         }
         for id in outcome.failed_ids {
             if !result.failed_ids.contains(&id) && !accounted.contains(&id) {
                 result.failed_ids.push(id);
             }
         }
-        // An item that later lands/skips is not failed.
-        result.failed_ids.retain(|id| !accounted.contains(id));
         if outcome.cancelled {
             result.cancelled = true;
             return result;
