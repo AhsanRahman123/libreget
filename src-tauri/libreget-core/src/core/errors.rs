@@ -66,6 +66,24 @@ pub fn classify_download_error(error: &str) -> (&str, &str) {
         );
     }
 
+    // Round 6 (item 1c): genuine yt-dlp absence is checked BEFORE the
+    // generic "not found" bucket — the bare platform error "yt-dlp not
+    // found" would otherwise be swallowed by it. This bucket fires ONLY
+    // when yt-dlp is genuinely absent or cannot be started; it used to
+    // match any message merely CONTAINING "yt-dlp", and since every
+    // engine failure is prefixed "yt-dlp: …" by the error translator,
+    // every failure wore the "install yt-dlp" headline over its real
+    // reason (Pink Venom, 2026-12-10).
+    if lower.contains("failed to start yt-dlp")
+        || lower.contains("yt-dlp not found")
+        || lower.contains("no downloader")
+    {
+        return (
+            "ytdlp_needed",
+            "yt-dlp is required. Install it from Settings.",
+        );
+    }
+
     if lower.contains("not found")
         || lower.contains("404")
         || lower.contains("unavailable")
@@ -74,17 +92,24 @@ pub fn classify_download_error(error: &str) -> (&str, &str) {
         return ("not_found", "Content not found or has been deleted.");
     }
 
+    // Round 6 (item 1c): a partial file that vanished mid-download must
+    // say so — and must be checked BEFORE the yt-dlp bucket below,
+    // because the raw message ("yt-dlp: Unable to download video:
+    // [Errno 2] No such file or directory: '...f313.webm.part-Frag24'")
+    // names a fragment temp file, not a missing binary.
+    if (lower.contains("no such file or directory") || lower.contains("errno 2"))
+        && (lower.contains(".part-frag") || lower.contains(".part") || lower.contains(".ytdl"))
+    {
+        return (
+            "partial_missing",
+            "A partial download file went missing mid-download, so the engine could not continue. Retrying resumes from the parts that are still on disk.",
+        );
+    }
+
     if lower.contains("ffmpeg") || lower.contains("mux") || lower.contains("merge") {
         return (
             "ffmpeg_needed",
             "FFmpeg is required for this download. Install it from Settings.",
-        );
-    }
-
-    if lower.contains("yt-dlp") || lower.contains("ytdlp") || lower.contains("no downloader") {
-        return (
-            "ytdlp_needed",
-            "yt-dlp is required. Install it from Settings.",
         );
     }
 
@@ -116,6 +141,44 @@ mod tests {
             assert_ne!(cat, "unknown");
             assert_ne!(cat, "ytdlp_needed");
         }
+    }
+
+    #[test]
+    fn missing_partial_is_partial_missing_not_ytdlp_needed() {
+        // Pink Venom (2026-12-10): the failure that wore the
+        // "yt-dlp is required" headline over its real reason.
+        let (cat, hint) = classify_download_error(
+            "yt-dlp: Unable to download video: [Errno 2] No such file or directory: 'D:\\\\Libreget Downloads\\\\YT - BLACKPINK - Pink Venom [2160p VP9].f313.webm.part-Frag24'",
+        );
+        assert_eq!(cat, "partial_missing");
+        assert!(hint.contains("partial download file went missing"));
+        assert!(!is_terminal_category(cat));
+    }
+
+    #[test]
+    fn ytdlp_needed_only_when_the_binary_is_really_missing() {
+        assert_eq!(
+            classify_download_error(
+                "Failed to start yt-dlp: No such file or directory (os error 2)"
+            )
+            .0,
+            "ytdlp_needed"
+        );
+        assert_eq!(
+            classify_download_error("yt-dlp not found").0,
+            "ytdlp_needed"
+        );
+        // A failure that merely CARRIES the "yt-dlp:" prefix must not be
+        // told to install the yt-dlp that just ran.
+        assert_ne!(
+            classify_download_error("yt-dlp: HTTP Error 500: Internal Server Error").0,
+            "ytdlp_needed"
+        );
+        assert_ne!(
+            classify_download_error("yt-dlp: Unable to download video: HTTP Error 404: Not Found")
+                .0,
+            "ytdlp_needed"
+        );
     }
 
     #[test]

@@ -55,6 +55,7 @@
     toggleSelected,
   } from "$lib/download-selection";
   import { showsOriginLine } from "$lib/download-status-label";
+  import { cancelAllConfirmKey, undoSnapshot } from "$lib/cancel-all";
   import { getLogActivity } from "$lib/stores/log-activity.svelte";
   import { locale as i18nLocale } from "$lib/i18n";
   import { get } from "svelte/store";
@@ -303,7 +304,9 @@
   }
 
   async function bulkCancel() {
-    for (const id of [...bulkIds]) await cancelGenericDownload(id);
+    const ids = [...bulkIds];
+    for (const id of ids) await cancelGenericDownload(id, false);
+    showUndoBar(ids);
   }
 
   async function bulkDeleteWithFiles() {
@@ -354,7 +357,7 @@
     }
   }
 
-  async function cancelGenericDownload(id: number) {
+  async function cancelGenericDownload(id: number, offerUndo = true) {
     // Optimistic ack (ITEM 13ii): the item shows Cancelled in the same tick;
     // the store treats Cancelled as terminal, so the killed process's late
     // error can never flip it to Error afterwards.
@@ -369,6 +372,8 @@
     } catch {
       // Ignore if not a nami task
     }
+    // Round 6 (item 4): every individual cancel offers its Undo.
+    if (offerUndo) showUndoBar([id]);
   }
 
   async function pauseDownload(id: number) {
@@ -595,22 +600,68 @@
     }
   }
 
-  // Round 5: Cancel all — one backend command cancels every active and
-  // queued download. The confirm names both counts (or the one side
-  // that exists). The returned counts need no display: the backend
-  // emits fresh queue state and the list refreshes itself.
-  async function cancelAllDownloads() {
-    const { active, queued } = cancelCounts;
-    if (active + queued === 0) return;
-    const confirmKey =
-      queued === 0
-        ? "downloads.cancel_all_confirm_active"
-        : active === 0
-          ? "downloads.cancel_all_confirm_queued"
-          : "downloads.cancel_all_confirm";
-    if (!confirm($t(confirmKey, { active, queued }) as string)) return;
+  // Round 6 (items 3–4): Cancel all, in two steps that cannot be
+  // confused. `requestCancelAll` ONLY opens the in-app confirm dialog
+  // — on FIXED5 the ambient window.confirm did not gate the action
+  // (everything cancelled the moment the button was pressed, whatever
+  // the dialog's answer). The backend command runs solely from
+  // `confirmCancelAll`, the dialog's affirmative button. A successful
+  // cancel offers Undo with the exact ids it stopped.
+  let cancelAllConfirmOpen = $state(false);
+  let cancelAllKey = $derived(
+    cancelAllConfirmKey(cancelCounts.active, cancelCounts.queued),
+  );
+
+  function requestCancelAll() {
+    if (!cancelAllKey) return;
+    cancelAllConfirmOpen = true;
+  }
+
+  async function confirmCancelAll() {
+    cancelAllConfirmOpen = false;
     try {
-      await invoke("cancel_all_downloads");
+      const res = await invoke<{
+        active: number;
+        queued: number;
+        cancelled_ids: number[];
+      }>("cancel_all_downloads");
+      if (res) showUndoBar(res.cancelled_ids ?? []);
+    } catch (e: any) {
+      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+      showToast("error", msg);
+    }
+  }
+
+  // ── Round 6 (item 4): Undo cancel ────────────────────────────────
+  // One undo bar serves Cancel all, bulk cancel and single cancels:
+  // it holds the snapshot of ids the action stopped, and Undo hands
+  // exactly those ids to the backend, which restores the ones still
+  // Cancelled. The bar dismisses itself after a while; the cancelled
+  // cards keep their own retry button after that.
+  let undoBar = $state<{ ids: number[]; count: number } | null>(null);
+  let undoTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function showUndoBar(ids: readonly number[]) {
+    const snap = undoSnapshot(ids);
+    if (!snap) return;
+    undoBar = snap;
+    if (undoTimer) clearTimeout(undoTimer);
+    undoTimer = setTimeout(() => {
+      undoBar = null;
+    }, 20000);
+  }
+
+  function dismissUndoBar() {
+    undoBar = null;
+    if (undoTimer) clearTimeout(undoTimer);
+  }
+
+  async function undoCancel() {
+    const bar = undoBar;
+    if (!bar) return;
+    dismissUndoBar();
+    try {
+      await invoke("undo_cancel_downloads", { ids: bar.ids });
     } catch (e: any) {
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
@@ -881,11 +932,17 @@
 {#if hasDownloads || viewMode !== "active"}
   <div class="downloads-page downloads-mac">
     {#if viewMode === "active"}
-    <!-- Round 5: the header is TWO explicit zones at opposite ends with
-         empty space (the buffer) between them. Each zone is its own
-         visual box and never shrinks below its content, so the filter
-         pills and the control boxes can never collide — in any tab
-         state (this replaces the round-4 .header-controls container). -->
+    <!-- Round 6 (item 2): Pranto's final header shape. The page is a
+         two-column grid: the main column (filter pills, selection row,
+         bulk bar, card list) and a RIGHT RAIL whose column is reserved
+         by the grid itself. The rail holds the controls as a VERTICAL
+         stack in its own box and sticks in place while the list
+         scrolls — no card, selection row or bulk bar can ever flow
+         into its column, so nothing can overlap it in any tab state.
+         (Rounds 4–5 put the controls in a horizontal zone inside the
+         list's own flow; content kept sliding over it.) -->
+    <div class="downloads-layout">
+      <div class="downloads-main">
     <div class="downloads-header">
       <div class="header-zone header-zone-left">
         <div class="filter-pills segmented" role="tablist" aria-label={$t('downloads.filter_label')}>
@@ -909,41 +966,6 @@
             </button>
           {/each}
         </div>
-      </div>
-      <div class="header-zone header-zone-right">
-        <label class="speed-limit-field">
-          <span class="speed-limit-label">{$t('downloads.sort_label')}</span>
-          <select
-            class="speed-limit-selector"
-            value={downloadSort}
-            onchange={(e) => setDownloadSort(e.currentTarget.value as DownloadSortMode)}
-          >
-            <option value="newest">{$t('downloads.sort.newest')}</option>
-            <option value="oldest">{$t('downloads.sort.oldest')}</option>
-            <option value="name">{$t('downloads.sort.name')}</option>
-            <option value="size">{$t('downloads.sort.size')}</option>
-            <option value="platform">{$t('downloads.sort.platform')}</option>
-          </select>
-        </label>
-        {#if dlStats.totalDownloads > 0}
-          <span class="downloads-stats">{$t('downloads.stats_line', { count: String(dlStats.totalDownloads), size: formatBytes(dlStats.totalBytes) })}</span>
-        {/if}
-        <label class="speed-limit-field">
-          <span class="speed-limit-label">{$t('settings.advanced.max_concurrent_downloads')}</span>
-          <select
-            class="speed-limit-selector"
-            value={maxConcurrent}
-            onchange={(e) => void setMaxConcurrent(parseInt(e.currentTarget.value, 10))}
-            aria-label={$t('settings.advanced.max_concurrent_downloads')}
-          >
-            {#each [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as n (n)}
-              <option value={n}>{n}</option>
-            {/each}
-          </select>
-        </label>
-        {#if hasCancellable}
-          <button type="button" class="cancel-all-btn" onclick={cancelAllDownloads}>{$t('downloads.cancel_all')}</button>
-        {/if}
       </div>
     </div>
 
@@ -969,6 +991,15 @@
         <button type="button" class="bulk-btn" onclick={bulkPause}>{$t('downloads.pause')}</button>
         <button type="button" class="bulk-btn" onclick={bulkResume}>{$t('downloads.resume')}</button>
         <button type="button" class="bulk-btn" onclick={bulkCancel}>{$t('downloads.cancel')}</button>
+      </div>
+    {/if}
+
+    <!-- Round 6 (item 4): the Undo bar for the most recent cancel. -->
+    {#if undoBar}
+      <div class="undo-bar" role="status">
+        <span class="undo-bar-text">{$t('downloads.cancelled_count', { count: undoBar.count })}</span>
+        <button type="button" class="bulk-btn" onclick={undoCancel}>{$t('downloads.undo')}</button>
+        <button type="button" class="undo-bar-close" aria-label={$t('downloads.cancel_all_keep')} onclick={dismissUndoBar}>×</button>
       </div>
     {/if}
 
@@ -1020,6 +1051,68 @@
         {/each}
       {/if}
     </div>
+      </div><!-- .downloads-main -->
+
+      <!-- Round 6 (item 2): the controls rail — a VERTICAL stack in a
+           fixed box on the right. Its grid column is always reserved,
+           whether or not Cancel all is currently offered. -->
+      <aside class="controls-rail">
+        <div class="controls-stack">
+          <label class="speed-limit-field">
+            <span class="speed-limit-label">{$t('downloads.sort_label')}</span>
+            <select
+              class="speed-limit-selector"
+              value={downloadSort}
+              onchange={(e) => setDownloadSort(e.currentTarget.value as DownloadSortMode)}
+            >
+              <option value="newest">{$t('downloads.sort.newest')}</option>
+              <option value="oldest">{$t('downloads.sort.oldest')}</option>
+              <option value="name">{$t('downloads.sort.name')}</option>
+              <option value="size">{$t('downloads.sort.size')}</option>
+              <option value="platform">{$t('downloads.sort.platform')}</option>
+            </select>
+          </label>
+          {#if dlStats.totalDownloads > 0}
+            <span class="downloads-stats">{$t('downloads.stats_line', { count: String(dlStats.totalDownloads), size: formatBytes(dlStats.totalBytes) })}</span>
+          {/if}
+          <label class="speed-limit-field">
+            <span class="speed-limit-label">{$t('settings.advanced.max_concurrent_downloads')}</span>
+            <select
+              class="speed-limit-selector"
+              value={maxConcurrent}
+              onchange={(e) => void setMaxConcurrent(parseInt(e.currentTarget.value, 10))}
+              aria-label={$t('settings.advanced.max_concurrent_downloads')}
+            >
+              {#each [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as n (n)}
+                <option value={n}>{n}</option>
+              {/each}
+            </select>
+          </label>
+          {#if hasCancellable}
+            <button type="button" class="cancel-all-btn" onclick={requestCancelAll}>{$t('downloads.cancel_all')}</button>
+          {/if}
+        </div>
+      </aside>
+    </div><!-- .downloads-layout -->
+
+    <!-- Round 6 (item 3): the Cancel-all confirm is an in-app dialog.
+         It is the ONLY path to the cancel_all_downloads command:
+         nothing runs until "Cancel downloads" is pressed. -->
+    {#if cancelAllConfirmOpen && cancelAllKey}
+      <div
+        class="cancel-all-backdrop"
+        role="presentation"
+        onclick={(e) => { if (e.target === e.currentTarget) cancelAllConfirmOpen = false; }}
+      >
+        <div class="cancel-all-dialog" role="alertdialog" aria-modal="true" aria-label={$t('downloads.cancel_all')}>
+          <p class="cancel-all-message">{$t(cancelAllKey, { active: cancelCounts.active, queued: cancelCounts.queued })}</p>
+          <div class="cancel-all-actions">
+            <button type="button" class="bulk-btn" onclick={() => (cancelAllConfirmOpen = false)}>{$t('downloads.cancel_all_keep')}</button>
+            <button type="button" class="bulk-btn danger" onclick={confirmCancelAll}>{$t('downloads.cancel_all_do')}</button>
+          </div>
+        </div>
+      </div>
+    {/if}
     {:else if viewMode === "history"}
       <div class="history-view">
         <div class="history-hero-head">
@@ -1817,7 +1910,9 @@
     flex-direction: column;
     gap: var(--space-3);
     padding: var(--space-4) var(--space-5) var(--space-6);
-    max-width: 880px;
+    /* Round 6: widened 880 → 1180 so the controls rail gets its own
+       reserved column beside the list (the list keeps ~880px). */
+    max-width: 1180px;
     margin: 0 auto;
     width: 100%;
     overflow-y: auto;
@@ -1858,16 +1953,20 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* Round 5 — header two-zone layout (Pranto's prescribed design,
-     replacing the round-4 .header-controls fix for ITEM 9).
-     The header is a flex row whose only children are two zones at
-     opposite ends — .header-zone-left (filter pills) and
-     .header-zone-right (sort, totals, simultaneous-downloads, Cancel
-     all) — with empty space (the buffer) between them. Each zone is
-     its own visual box (surface, hairline border, rounded corners,
-     internal padding) and never shrinks below its content, so the
-     zones can never collide in any tab state; only at genuinely
-     narrow widths does the right zone wrap under the left, full-width. */
+  /* Round 6 — header layout (Pranto's final design, superseding the
+     round-5 two-zone row). The active view is a GRID with two columns:
+     the main column (pills box, selection row, bulk bar, card list)
+     and a 248px right rail. The grid reserves the rail's column
+     permanently — the list physically cannot flow into it — and the
+     rail is sticky, so the controls box never moves while the list
+     scrolls, whatever arrives. Inside the box the controls form a
+     VERTICAL stack: each field full-width, label over its select,
+     even gaps, one matching control height. The page widened from
+     880px to 1180px so the rail's column comes out of the window
+     width that was already there; the card list keeps its old
+     measure. Only below 1100px does the layout collapse to one
+     column, with the rail's box docked above the list, still its own
+     reserved space. */
   .downloads-page .downloads-header {
     flex-wrap: wrap;
     justify-content: space-between;
@@ -1887,28 +1986,63 @@
     border-radius: var(--radius-md);
   }
 
-  .downloads-page .header-zone-right {
-    justify-content: flex-end;
-  }
-
   .downloads-page .filter-pills {
     flex-wrap: nowrap;
     min-width: 0;
     flex: 0 1 auto;
   }
 
-  .downloads-page .downloads-stats {
-    white-space: nowrap;
+  .downloads-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 248px;
+    gap: var(--space-4);
+    align-items: start;
   }
 
-  .downloads-page .speed-limit-field {
-    flex: 0 0 auto;
+  .downloads-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
   }
 
-  /* Cancel all (round 5): same height as the selects in its zone,
-     danger-tinted like .bulk-btn.danger. */
+  .controls-rail {
+    position: sticky;
+    top: 0;
+    min-width: 0;
+  }
+
+  .controls-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    background: var(--surface);
+    border: var(--hairline) solid var(--content-border);
+    border-radius: var(--radius-md);
+  }
+
+  .controls-stack .speed-limit-field {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-1);
+  }
+
+  .controls-stack .speed-limit-selector {
+    width: 100%;
+    height: var(--control-h);
+  }
+
+  .controls-stack .downloads-stats {
+    white-space: normal;
+  }
+
+  /* Cancel all (round 5, moved into the rail in round 6): full-width
+     at the bottom of the stack, danger-tinted like .bulk-btn.danger. */
   .cancel-all-btn {
     height: var(--control-h);
+    width: 100%;
     padding: 0 var(--space-3);
     border: none;
     border-radius: var(--radius-sm);
@@ -1918,7 +2052,6 @@
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
-    flex: 0 0 auto;
   }
 
   @media (hover: hover) {
@@ -1927,12 +2060,83 @@
     }
   }
 
+  /* Round 6 (item 4): the Undo bar — slim, in-flow above the list. */
+  .undo-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--fill-1);
+  }
+
+  .undo-bar-text {
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .undo-bar-close {
+    margin-left: auto;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--text-md);
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 var(--space-1);
+  }
+
+  /* Round 6 (item 3): the Cancel-all confirm dialog. */
+  .cancel-all-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.35);
+  }
+
+  .cancel-all-dialog {
+    width: min(420px, calc(100vw - 48px));
+    padding: var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    border: var(--hairline) solid var(--content-border);
+    box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.25));
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .cancel-all-message {
+    margin: 0;
+    font-size: var(--text-md);
+    color: var(--text);
+  }
+
+  .cancel-all-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+
   .downloads-page .history-hero-head {
     flex-wrap: wrap;
     row-gap: var(--space-2);
   }
 
   @media (max-width: 1100px) {
+    .downloads-layout {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .controls-rail {
+      position: static;
+      order: -1;
+    }
+
     .downloads-page .downloads-header {
       flex-direction: column;
       align-items: stretch;
@@ -1941,11 +2145,6 @@
     .downloads-page .header-zone {
       width: 100%;
       min-width: 0;
-    }
-
-    .downloads-page .header-zone-right {
-      justify-content: flex-start;
-      flex-wrap: wrap;
     }
   }
 

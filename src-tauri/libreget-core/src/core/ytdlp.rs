@@ -4508,7 +4508,18 @@ pub async fn download_video(
                 last_was_429
             );
             tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-            cleanup_part_files(output_dir).await;
+            // Round 6 (item 1b): NO partial cleanup before a retry. The
+            // .part / .ytdl / .part-FragN files in the output folder are
+            // yt-dlp's resume state — this download's own AND every
+            // other concurrent download's, since they all share the
+            // folder. The old directory-wide sweep deleted them all
+            // before every retry: the retry then restarted from zero,
+            // and a neighbour's live yt-dlp lost fragment files out
+            // from under its append step ("[Errno 2] No such file or
+            // directory: '...f313.webm.part-Frag24'" — Pink Venom,
+            // 2026-12-10). Partials are now only ever removed by the
+            // explicit per-download delete-partials action, which is
+            // scoped to that download's own destinations.
         }
 
         let aria2c_args = if use_aria2c && !use_cfb {
@@ -4646,7 +4657,11 @@ pub async fn download_video(
                 }
                 let _ = line_reader.await;
                 let _ = stderr_reader.await;
-                cleanup_part_files(output_dir).await;
+                // Round 6 (item 1b/4): a cancel no longer sweeps the
+                // output folder's partials — the sweep deleted OTHER
+                // downloads' resume state too, and this download's own
+                // partials are exactly what an Undo cancel resumes
+                // from. They stay on disk for the leftovers flow.
                 tracing::debug!("[perf] download_video took {:?}", _timer_start.elapsed());
                 anyhow::bail!("Download cancelled");
             }
@@ -5060,6 +5075,11 @@ fn spawn_stdout_reader(
         let mut authoritative_capture = false;
         let mut last_send = std::time::Instant::now();
         let throttle = std::time::Duration::from_millis(250);
+        // Round 6 (item 1a): what the last update we SENT carried — a
+        // byte or fragment advance must be able to trigger a send on its
+        // own, even when the percent has not moved.
+        let mut last_sent_bytes: u64 = 0;
+        let mut last_sent_fragment_idx: Option<u32> = None;
         let mut last_stream_id: Option<String> = None;
         // Bytes reais: o `dl:` do template é do stream atual; somando os
         // streams já terminados a tela mostra "123 MB" de verdade em vez
@@ -5192,6 +5212,16 @@ fn spawn_stdout_reader(
                     }
                 }
                 let fragment = parse_fragment_progress(&line);
+                // Round 6 (item 1a): for a fragmented stream the raw
+                // template percent is per-fragment bookkeeping and must
+                // never drive the card; the byte-true stream percent
+                // takes its place everywhere below.
+                let effective_pct = fragment_effective_percent(
+                    fragment,
+                    stream.as_ref(),
+                    parse_downloaded_bytes_line(&line),
+                    pct,
+                );
                 let stream_id = stream.as_ref().map(|s| s.format_id.clone());
                 let stream_changed = stream_id.is_some() && stream_id != last_stream_id;
                 if stream_changed {
@@ -5215,11 +5245,17 @@ fn spawn_stdout_reader(
                     u
                 };
                 if is_audio_only {
-                    if stream_changed || pct >= 99.0 || last_send.elapsed() >= throttle {
+                    if stream_changed || effective_pct >= 99.0 || last_send.elapsed() >= throttle {
                         let dl = parse_downloaded_bytes_line(&line);
                         let tot = parse_total_bytes_line(&line);
                         let _ = progress_tx
-                            .send(attach(ProgressUpdate::rich(pct, dl, tot, speed, eta)))
+                            .send(attach(ProgressUpdate::rich(
+                                effective_pct,
+                                dl,
+                                tot,
+                                speed,
+                                eta,
+                            )))
                             .await;
                         last_send = std::time::Instant::now();
                     }
@@ -5228,11 +5264,30 @@ fn spawn_stdout_reader(
                         &mut phase,
                         &mut last_raw_percent,
                         max_reported,
-                        pct,
+                        effective_pct,
                     );
+                    // Round 6 (item 1a): the old gate sent ONLY when the
+                    // percent rose. With the raw per-fragment percent
+                    // that meant one send (the first fragment's 100%
+                    // spike, halved to the phase ceiling) and then
+                    // silence for the whole stream — bar, bytes and
+                    // fragment counter frozen while the file poured in,
+                    // until the merge woke the card up. A byte advance
+                    // or a fragment advance now triggers a send on its
+                    // own (throttled like everything else), so the
+                    // forwarder's stall detector sees the truth: bytes
+                    // moving means not stalled.
+                    let bytes_advanced = overall_bytes.is_some_and(|b| b > last_sent_bytes);
+                    let fragment_advanced = match (fragment, last_sent_fragment_idx) {
+                        (Some((idx, _)), Some(prev)) => idx > prev,
+                        (Some(_), None) => true,
+                        _ => false,
+                    };
                     if stream_changed
                         || (adjusted > max_reported
                             && (adjusted >= 99.0 || last_send.elapsed() >= throttle))
+                        || ((bytes_advanced || fragment_advanced)
+                            && last_send.elapsed() >= throttle)
                     {
                         max_reported = max_reported.max(adjusted);
                         let _ = progress_tx
@@ -5245,6 +5300,12 @@ fn spawn_stdout_reader(
                             )))
                             .await;
                         last_send = std::time::Instant::now();
+                        if let Some(b) = overall_bytes {
+                            last_sent_bytes = b;
+                        }
+                        if let Some((idx, _)) = fragment {
+                            last_sent_fragment_idx = Some(idx);
+                        }
                     }
                 }
             } else if line.trim_start().starts_with("download:") || line.contains("[download]") {
@@ -5338,7 +5399,8 @@ async fn run_override_command(
             }
             let _ = line_reader.await;
             let _ = stderr_reader.await;
-            cleanup_part_files(output_dir).await;
+            // Round 6 (item 1b): no folder-wide partial sweep on
+            // cancel — see the download_video cancel path.
             anyhow::bail!("Download cancelled");
         }
     };
@@ -5420,18 +5482,6 @@ async fn convert_vtt_sidecars_to_srt(video_path: &Path) {
                     name
                 );
                 let _ = std::fs::remove_file(&srt_path);
-            }
-        }
-    }
-}
-
-async fn cleanup_part_files(dir: &Path) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.ends_with(".part") || name.ends_with(".ytdl") {
-                let _ = std::fs::remove_file(entry.path());
             }
         }
     }
@@ -5840,6 +5890,31 @@ fn parse_stream_info(line: &str) -> Option<StreamInfo> {
         filesize: num("fsz:").filter(|v| *v > 0.0).map(|v| v as u64),
         format_note: text("note:"),
     })
+}
+
+/// Round 6 (item 1a): the percent that tells the truth for one progress
+/// line. For a fragmented stream (DASH with `-N` concurrency) the
+/// template's own percent is yt-dlp's PER-FRAGMENT bookkeeping: it
+/// spikes to 100.0 when the first fragment lands and then oscillates
+/// (measured on a real 2160p VP9 download: 100.0 → 1.4 → 100.0 → 2.8 …),
+/// while `dl:` stays the stream's cumulative byte count and `fsz:` is
+/// the stream's real size. Dividing the two gives the byte-true stream
+/// percent. Non-fragment lines (and fragment lines missing either
+/// figure) keep the template percent untouched.
+fn fragment_effective_percent(
+    fragment: Option<(u32, u32)>,
+    stream: Option<&StreamInfo>,
+    downloaded: Option<u64>,
+    raw_percent: f64,
+) -> f64 {
+    if fragment.is_some() {
+        if let (Some(total), Some(dl)) = (stream.and_then(|s| s.filesize), downloaded) {
+            if total > 0 {
+                return (dl as f64 / total as f64 * 100.0).clamp(0.0, 100.0);
+            }
+        }
+    }
+    raw_percent
 }
 
 /// `(índice, total)` de fragmentos, só para formato fragmentado.
@@ -6397,10 +6472,11 @@ mod tests {
     }
 
     use super::{
-        build_download_format_args, build_format_selector, parse_fragment_progress,
-        parse_planned_formats, parse_stream_info, postprocess_phase, prepare_override_args,
-        tuner_host_key, YoutubeExtractorArgs, PROGRESS_TEMPLATE,
+        build_download_format_args, build_format_selector, fragment_effective_percent,
+        parse_fragment_progress, parse_planned_formats, parse_stream_info, postprocess_phase,
+        prepare_override_args, tuner_host_key, YoutubeExtractorArgs, PROGRESS_TEMPLATE,
     };
+    use crate::models::progress::StreamInfo;
 
     #[test]
     fn xiaohongshu_format_args_use_short_edge_and_keep_explicit_formats() {
@@ -6652,6 +6728,48 @@ mod tests {
         a.formats_dashy = false;
         a.lang = None;
         assert!(a.to_flags().is_empty());
+    }
+
+    #[test]
+    fn fragment_effective_percent_is_byte_true_not_per_fragment() {
+        // Round 6 (item 1a). Real lines measured on a 2160p VP9 DASH
+        // download (Pink Venom, format 625, 36 fragments): the raw
+        // template percent spikes to 100.0 on the first fragment and
+        // oscillates after that, while dl: is cumulative.
+        let stream = StreamInfo {
+            format_id: "625".to_string(),
+            filesize: Some(400_000_000),
+            ..Default::default()
+        };
+        // First fragment just landed: raw says 100%, truth is ~0%.
+        assert_eq!(
+            fragment_effective_percent(Some((0, 36)), Some(&stream), Some(712), 100.0),
+            712.0 / 400_000_000.0 * 100.0
+        );
+        // Mid-stream: raw oscillates (2.8 here), truth follows the bytes.
+        assert_eq!(
+            fragment_effective_percent(Some((2, 36)), Some(&stream), Some(100_000_000), 2.8),
+            25.0
+        );
+        // Stream complete in bytes clamps at 100 even if raw disagrees.
+        assert_eq!(
+            fragment_effective_percent(Some((35, 36)), Some(&stream), Some(450_000_000), 68.8),
+            100.0
+        );
+        // Non-fragment lines keep the raw percent.
+        assert_eq!(
+            fragment_effective_percent(None, Some(&stream), Some(100), 42.0),
+            42.0
+        );
+        // Fragment line without a known size keeps the raw percent.
+        let no_size = StreamInfo {
+            format_id: "625".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            fragment_effective_percent(Some((1, 36)), Some(&no_size), Some(100), 12.0),
+            12.0
+        );
     }
 
     #[test]

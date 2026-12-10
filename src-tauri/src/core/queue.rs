@@ -169,7 +169,10 @@ pub fn is_retryable_error_message(message: &str) -> bool {
         return false;
     }
     let (category, _) = libreget_core::core::errors::classify_download_error(message);
-    matches!(category, "unknown" | "rate_limited")
+    // Round 6: a partial file that vanished mid-download is worth an
+    // automatic retry — with the folder sweep gone (item 1b) the parts
+    // that remain on disk are exactly what the retry resumes from.
+    matches!(category, "unknown" | "rate_limited" | "partial_missing")
 }
 
 #[derive(Clone, Serialize)]
@@ -1240,6 +1243,29 @@ impl DownloadQueue {
             .find(|i| i.id == id)
             .map(|i| i.status == QueueStatus::Cancelled || i.cancel_token.is_cancelled())
             .unwrap_or(false)
+    }
+
+    /// Round 6 (Undo cancel): restore the items one cancel action
+    /// stopped — a Cancel all, a bulk cancel, or a single cancel — back
+    /// to the queue. Only ids that are STILL `Cancelled` are restored:
+    /// an item the user has since retried, removed, or re-cancelled on
+    /// purpose is left exactly as it is. Restoring is the same requeue
+    /// a manual retry performs (fresh cancel token, run state reset),
+    /// so an undone item re-enters as a full queue citizen under the
+    /// concurrency gate, and the engine resumes from the partial files
+    /// the cancel left on disk. Returns the ids actually restored.
+    pub fn undo_cancel(&mut self, ids: &[u64]) -> Vec<u64> {
+        let mut restored = Vec::new();
+        for &id in ids {
+            let still_cancelled = self
+                .items
+                .iter()
+                .any(|i| i.id == id && i.status == QueueStatus::Cancelled);
+            if still_cancelled && self.retry(id) {
+                restored.push(id);
+            }
+        }
+        restored
     }
 
     /// Manual retry only. Auto-retry never touches `Cancelled` items (it
@@ -3907,6 +3933,56 @@ mod fork_round5_tests {
         assert!(q.next_queued_ids().is_empty());
         assert_eq!(q.active_count(), 0);
         assert!(q.cancel_all().is_empty());
+    }
+
+    #[test]
+    fn undo_cancel_restores_exactly_the_cancelled_ids() {
+        // Round 6 (item 4): cancel a mixed queue with cancel_all, then
+        // undo — the Active/Queued/Seeding items come back as Queued
+        // citizens with FRESH tokens; Paused/Complete/Error never move.
+        let mut q = queue_with(vec![
+            QueueStatus::Active,
+            QueueStatus::Queued,
+            QueueStatus::Seeding,
+            QueueStatus::Paused,
+            QueueStatus::Complete { success: true },
+            QueueStatus::Error {
+                message: "boom".to_string(),
+                retryable: true,
+            },
+        ]);
+        let ids: Vec<u64> = q.items.iter().map(|i| i.id).collect();
+        let cancelled: Vec<u64> = q.cancel_all().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(cancelled, vec![ids[0], ids[1], ids[2]]);
+
+        let restored = q.undo_cancel(&cancelled);
+        assert_eq!(restored, cancelled);
+        for idx in 0..3 {
+            assert_eq!(q.items[idx].status, QueueStatus::Queued);
+            assert!(!q.items[idx].cancel_token.is_cancelled());
+        }
+        // The restored items are visible to the starter again.
+        assert_eq!(q.next_queued_ids(), restored);
+        // Untouched statuses stay untouched.
+        assert_eq!(q.items[3].status, QueueStatus::Paused);
+        assert_eq!(q.items[4].status, QueueStatus::Complete { success: true });
+        assert!(matches!(q.items[5].status, QueueStatus::Error { .. }));
+    }
+
+    #[test]
+    fn undo_cancel_leaves_repurposed_items_alone() {
+        // An id that is no longer Cancelled (retried already, or an
+        // Error the snapshot never covered) is not restored; an id
+        // that does not exist is skipped silently.
+        let mut q = queue_with(vec![QueueStatus::Cancelled, QueueStatus::Cancelled]);
+        let ids: Vec<u64> = q.items.iter().map(|i| i.id).collect();
+        assert!(q.retry(ids[0])); // user retried the first one already
+        let restored = q.undo_cancel(&[ids[0], ids[1], 424_242]);
+        assert_eq!(restored, vec![ids[1]]);
+        assert_eq!(q.items[0].status, QueueStatus::Queued);
+        assert_eq!(q.items[1].status, QueueStatus::Queued);
+        // A second undo of the same snapshot restores nothing.
+        assert!(q.undo_cancel(&[ids[0], ids[1]]).is_empty());
     }
 
     #[tokio::test]

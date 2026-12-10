@@ -2379,11 +2379,13 @@ pub async fn pause_all_downloads(
 
 /// Round 5 (Cancel all): how many downloads a `cancel_all_downloads`
 /// call stopped, split by whether they were running (Active or
-/// Seeding) or still waiting (Queued).
+/// Seeding) or still waiting (Queued). Round 6: `cancelled_ids` is
+/// the exact snapshot an Undo cancel restores from.
 #[derive(Clone, Serialize)]
 pub struct CancelAllResult {
     pub active: u32,
     pub queued: u32,
+    pub cancelled_ids: Vec<u64>,
 }
 
 #[tauri::command]
@@ -2399,6 +2401,7 @@ pub async fn cancel_all_downloads(
         let mut result = CancelAllResult {
             active: 0,
             queued: 0,
+            cancelled_ids: Vec::new(),
         };
         for item in q.items.iter() {
             match item.status {
@@ -2410,6 +2413,7 @@ pub async fn cancel_all_downloads(
             }
         }
         let cancelled = q.cancel_all();
+        result.cancelled_ids = cancelled.iter().map(|(id, _)| *id).collect();
         let torrents: Vec<usize> = cancelled.iter().filter_map(|(_, tid)| *tid).collect();
         (q.get_state(), result, torrents)
     };
@@ -2426,6 +2430,29 @@ pub async fn cancel_all_downloads(
     // everything else was cancelled too, so nothing may auto-start.
     emit_queue_state_from_state(&app, state_to_emit);
     Ok(result)
+}
+
+/// Round 6 (Undo cancel): restore the downloads one cancel action
+/// stopped. `ids` is the snapshot the cancel returned (Cancel all) or
+/// the ids the user cancelled (single / bulk cancel). Items that are
+/// no longer Cancelled are skipped by the queue itself. Restored
+/// items re-enter as Queued and the starter is poked, so they run
+/// again under the concurrency gate — resuming from the partial
+/// files the cancel left on disk.
+#[tauri::command]
+pub async fn undo_cancel_downloads(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    ids: Vec<u64>,
+) -> Result<u32, String> {
+    let (state_to_emit, restored) = {
+        let mut q = state.download_queue.lock().await;
+        let restored = q.undo_cancel(&ids).len() as u32;
+        (q.get_state(), restored)
+    };
+    emit_queue_state_from_state(&app, state_to_emit);
+    queue::try_start_next(app, state.download_queue.clone()).await;
+    Ok(restored)
 }
 
 #[tauri::command]
