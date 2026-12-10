@@ -3307,7 +3307,9 @@
     "bulk_pause_failed": "{{count}} could not be paused",
     "bulk_resume_failed": "{{count}} could not be resumed",
     "bulk_delete_failed": "{{count}} could not be deleted",
-    "bulk_undo_failed": "{{count}} could not be restored"
+    "bulk_undo_failed": "{{count}} could not be restored",
+    "bulk_summary": "{{done}} terminés · {{skipped}} déjà finis (ignorés) · {{failed}} échoués",
+    "paused_count": "{{count}} en pause"
   },
   "toast": {
     "download_preparing": "Préparation du téléchargement...",
@@ -3702,7 +3704,23 @@
       "manage": "Gérer",
       "manage_channel": "Gérer le canal",
       "manage_chat": "Gérer {{title}}"
-    }
+    },
+    "pager_first": "Première",
+    "pager_previous": "Précédente",
+    "pager_next": "Suivante",
+    "pager_last": "Dernière",
+    "pager_page_of": "Page {{page}} sur {{total}}",
+    "pager_go": "Aller",
+    "pager_go_to_page": "Aller à la page",
+    "counting_media": "Comptage du chat… {{scanned}} messages sur {{total}} vérifiés, {{found}} trouvés",
+    "counting_media_no_total": "Comptage du chat… {{scanned}} messages vérifiés, {{found}} trouvés",
+    "collecting_media": "Collecte… {{found}} sur {{total}} trouvés",
+    "collecting_media_no_total": "Collecte… {{found}} trouvés pour le moment",
+    "sort_date": "Date",
+    "sort_toggle_hint": "Cliquez à nouveau pour inverser l’ordre",
+    "drive_empty_title": "Aucun dossier Drive",
+    "drive_empty_body": "Les dossiers Drive sont des canaux créés ici avec « Nouveau dossier » (nom se terminant par [lg]). Les autres canaux restent dans Tout.",
+    "concurrency_main_note": "Comme dans Téléchargements : téléchargements simultanés"
   },
   "settings": {
     "title": "Paramètres",

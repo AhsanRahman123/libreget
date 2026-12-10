@@ -3307,7 +3307,9 @@
     "bulk_pause_failed": "{{count}} could not be paused",
     "bulk_resume_failed": "{{count}} could not be resumed",
     "bulk_delete_failed": "{{count}} could not be deleted",
-    "bulk_undo_failed": "{{count}} could not be restored"
+    "bulk_undo_failed": "{{count}} could not be restored",
+    "bulk_summary": "{{done}} done · {{skipped}} already finished (skipped) · {{failed}} failed",
+    "paused_count": "{{count}} paused"
   },
   "toast": {
     "download_preparing": "Preparing download...",
@@ -3702,7 +3704,23 @@
       "manage": "Manage",
       "manage_channel": "Manage channel",
       "manage_chat": "Manage {{title}}"
-    }
+    },
+    "pager_first": "First",
+    "pager_previous": "Previous",
+    "pager_next": "Next",
+    "pager_last": "Last",
+    "pager_page_of": "Page {{page}} of {{total}}",
+    "pager_go": "Go",
+    "pager_go_to_page": "Go to page",
+    "counting_media": "Counting this chat… checked {{scanned}} of {{total}} messages, {{found}} found so far",
+    "counting_media_no_total": "Counting this chat… checked {{scanned}} messages, {{found}} found so far",
+    "collecting_media": "Collecting… {{found}} of {{total}} found",
+    "collecting_media_no_total": "Collecting… {{found}} found so far",
+    "sort_date": "Date",
+    "sort_toggle_hint": "Click again to reverse the order",
+    "drive_empty_title": "No Drive folders yet",
+    "drive_empty_body": "Drive folders are channels created here with “New folder” (their names end with [lg]). Other channels stay in All — they are not hidden, they just are not Drive folders.",
+    "concurrency_main_note": "Same as Downloads: simultaneous downloads"
   },
   "settings": {
     "title": "Settings",

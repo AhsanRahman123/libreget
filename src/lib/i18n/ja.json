@@ -3307,7 +3307,9 @@
     "bulk_pause_failed": "{{count}} could not be paused",
     "bulk_resume_failed": "{{count}} could not be resumed",
     "bulk_delete_failed": "{{count}} could not be deleted",
-    "bulk_undo_failed": "{{count}} could not be restored"
+    "bulk_undo_failed": "{{count}} could not be restored",
+    "bulk_summary": "{{done}} 件完了 · {{skipped}} 件は終了済み（スキップ）· {{failed}} 件失敗",
+    "paused_count": "{{count}} 件一時停止中"
   },
   "toast": {
     "download_preparing": "ダウンロードを準備中...",
@@ -3702,7 +3704,23 @@
       "manage": "管理",
       "manage_channel": "チャンネルを管理",
       "manage_chat": "{{title}} を管理"
-    }
+    },
+    "pager_first": "最初",
+    "pager_previous": "前へ",
+    "pager_next": "次へ",
+    "pager_last": "最後",
+    "pager_page_of": "{{total}} ページ中 {{page}} ページ",
+    "pager_go": "移動",
+    "pager_go_to_page": "ページへ移動",
+    "counting_media": "このチャットを数えています… {{total}} 件中 {{scanned}} 件確認、{{found}} 件発見",
+    "counting_media_no_total": "このチャットを数えています… {{scanned}} 件確認、{{found}} 件発見",
+    "collecting_media": "収集中… {{total}} 件中 {{found}} 件",
+    "collecting_media_no_total": "収集中… これまでに {{found}} 件",
+    "sort_date": "日付",
+    "sort_toggle_hint": "もう一度クリックで順序を反転",
+    "drive_empty_title": "Drive フォルダーはまだありません",
+    "drive_empty_body": "Drive フォルダーはここで「新規フォルダー」から作成したチャンネルです（名前が [lg] で終わります）。他のチャンネルは「すべて」にあります。",
+    "concurrency_main_note": "ダウンロードと同じ：同時ダウンロード数"
   },
   "settings": {
     "title": "設定",

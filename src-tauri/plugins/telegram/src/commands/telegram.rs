@@ -7,7 +7,9 @@ use tokio_util::sync::CancellationToken;
 use base64::Engine;
 use libreget_plugin_sdk::PluginHost;
 
-use crate::platforms::telegram::api::{self, TelegramChat, TelegramMediaPage};
+use crate::platforms::telegram::api::{
+    self, TelegramChat, TelegramMediaPage, TelegramMediaPageResult,
+};
 use crate::platforms::telegram::auth::{self, QrPollStatus, VerifyError};
 use crate::platforms::telegram::thumbnail_cache;
 use crate::settings_helper;
@@ -327,6 +329,47 @@ pub async fn telegram_list_media(
     .map_err(|e| e.to_string())
 }
 
+/// Round 8: one exact page of a media tab with true totals/counts.
+/// Counting progress is emitted as `telegram-media-scan-progress`
+/// events so the page can say what it is doing with real numbers.
+#[allow(clippy::too_many_arguments)]
+pub async fn telegram_list_media_page(
+    host: Option<Arc<dyn PluginHost>>,
+    state: &TelegramPluginState,
+    chat_id: i64,
+    chat_type: String,
+    media_type: Option<String>,
+    query: String,
+    page: u32,
+    page_size: u32,
+    sort_key: String,
+    sort_dir: String,
+    refresh: bool,
+) -> Result<TelegramMediaPageResult, String> {
+    let fix_extensions = settings_helper::load_settings()
+        .telegram
+        .fix_file_extensions;
+    let progress = |p: api::MediaScanProgress| {
+        emit_event(&host, "telegram-media-scan-progress", &p);
+    };
+    api::list_media_page(
+        &state.telegram_session,
+        chat_id,
+        &chat_type,
+        media_type.as_deref(),
+        &query,
+        page,
+        page_size,
+        &sort_key,
+        &sort_dir,
+        refresh,
+        fix_extensions,
+        &progress,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
 pub fn sanitize_folder_name(name: &str) -> String {
     let forbidden = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
     let cleaned: String = name
@@ -563,7 +606,7 @@ pub async fn telegram_download_media(
                     } else {
                         TransferStatus::Active
                     };
-                    emit_transfer_event(&host_progress, &rec, status, update.percent, None, None);
+                    emit_transfer_event(&host_progress, &rec, status, update.percent.unwrap_or(rec.percent), None, None);
                 }
             }
         });
@@ -974,7 +1017,7 @@ pub async fn telegram_download_batch(
                                 &host_progress,
                                 &rec,
                                 status,
-                                update.percent,
+                                update.percent.unwrap_or(rec.percent),
                                 None,
                                 None,
                             );
@@ -1412,7 +1455,7 @@ pub async fn telegram_resume_transfer(
                     } else {
                         TransferStatus::Active
                     };
-                    emit_transfer_event(&host_progress, &rec, status, update.percent, None, None);
+                    emit_transfer_event(&host_progress, &rec, status, update.percent.unwrap_or(rec.percent), None, None);
                 }
             }
         });

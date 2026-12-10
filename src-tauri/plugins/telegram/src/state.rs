@@ -397,7 +397,7 @@ impl Default for TransferControl {
 }
 
 /// Semaphore-based concurrency limiter for Telegram downloads. The permit
-/// count comes from the persisted `telegram.concurrent_downloads` setting;
+/// count comes from the main `advanced.max_concurrent_downloads` setting;
 /// when the setting changes, the next acquire swaps in a fresh semaphore
 /// (in-flight permits on the old semaphore simply drain).
 #[derive(Default)]
@@ -493,7 +493,9 @@ impl TransferRegistry {
         true
     }
 
-    pub async fn set_percent(&self, key: &str, percent: f64) {
+    pub async fn set_percent(&self, key: &str, percent: Option<f64>) {
+        // Round 8: unknown total => no percent; keep last measured.
+        let Some(percent) = percent else { return };
         let mut map = self.records.lock().await;
         if let Some(rec) = map.get_mut(key) {
             if !rec.status.is_terminal() {

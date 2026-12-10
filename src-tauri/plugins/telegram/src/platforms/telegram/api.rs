@@ -948,6 +948,462 @@ pub async fn search_media(
     Ok(page)
 }
 
+// ── Round 8: exact counts + full pager + two-way sort ──────────────────
+//
+// The cursor API above can only walk forward, reports no exact total for
+// merged/classified tabs ("100 items+"), and sorts only the loaded page.
+// Pranto's pager (First/Prev/numbers/Next/Last, type-a-page) plus true
+// per-tab counts plus name/size sorting over the WHOLE tab all need the
+// full classified set. So the first page request for a chat scans every
+// media source once (metadata only, 100 messages per request, sources in
+// parallel, empty sources skipped via messages.getSearchCounters),
+// merges + dedupes by message id, caches the index for a few minutes,
+// and then serves any page/sort/tab from it instantly. While scanning,
+// progress events say what is happening with real counts: messages
+// checked so far, the counter-based total to check, and matching items
+// found so far. No percent is invented anywhere: the total to check is
+// Telegram's own counter sum, and the tab total is exact once counted.
+
+/// Every server search source that can contribute to a media tab.
+pub const MEDIA_INDEX_SOURCES: &[&str] = &[
+    "photo",
+    "video",
+    "document",
+    "audio",
+    "webpage",
+    "gif",
+    "round_video",
+    "round_voice",
+    "chat_photos",
+];
+
+/// Tabs whose exact counts are reported with every page.
+pub const MEDIA_COUNT_TABS: &[&str] = &[
+    "all",
+    "photo",
+    "video",
+    "document",
+    "audio",
+    "webpage",
+    "gif",
+    "round_video",
+    "round_voice",
+    "photo_video",
+    "chat_photos",
+];
+
+const MEDIA_INDEX_TTL_SECS: u64 = 600;
+const MEDIA_INDEX_MAX_SCANNED: i64 = 200_000;
+
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+pub struct TelegramMediaCounts {
+    pub all: i64,
+    pub photo: i64,
+    pub video: i64,
+    pub document: i64,
+    pub audio: i64,
+    pub webpage: i64,
+    pub gif: i64,
+    pub round_video: i64,
+    pub round_voice: i64,
+    pub photo_video: i64,
+    pub chat_photos: i64,
+}
+
+impl TelegramMediaCounts {
+    fn set(&mut self, tab: &str, n: i64) {
+        match tab {
+            "all" => self.all = n,
+            "photo" => self.photo = n,
+            "video" => self.video = n,
+            "document" => self.document = n,
+            "audio" => self.audio = n,
+            "webpage" => self.webpage = n,
+            "gif" => self.gif = n,
+            "round_video" => self.round_video = n,
+            "round_voice" => self.round_voice = n,
+            "photo_video" => self.photo_video = n,
+            "chat_photos" => self.chat_photos = n,
+            _ => {}
+        }
+    }
+    pub fn get(&self, tab: &str) -> i64 {
+        match tab {
+            "photo" => self.photo,
+            "video" => self.video,
+            "document" => self.document,
+            "audio" => self.audio,
+            "webpage" => self.webpage,
+            "gif" => self.gif,
+            "round_video" => self.round_video,
+            "round_voice" => self.round_voice,
+            "photo_video" => self.photo_video,
+            "chat_photos" => self.chat_photos,
+            _ => self.all,
+        }
+    }
+}
+
+/// One exact page of a media tab, with the true total and every tab's
+/// true count. `page` is 1-based and clamped into range.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct TelegramMediaPageResult {
+    pub items: Vec<TelegramMediaItem>,
+    pub total_count: i64,
+    pub page: u32,
+    pub page_size: u32,
+    pub total_pages: u32,
+    pub counts: TelegramMediaCounts,
+    /// Messages checked while building the index (0 when served cached).
+    pub scanned_messages: i64,
+    pub from_cache: bool,
+}
+
+/// Live counting progress while the index scans. `total_estimate` is the
+/// sum of Telegram's own per-filter counters (None for text search,
+/// where counters do not apply) — a real denominator, never invented.
+#[derive(Debug, Clone, Serialize)]
+pub struct MediaScanProgress {
+    pub chat_id: i64,
+    pub media_type: Option<String>,
+    pub scanned: i64,
+    pub total_estimate: Option<i64>,
+    pub found: i64,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedMediaItem {
+    item: TelegramMediaItem,
+    sources: std::collections::BTreeSet<&'static str>,
+}
+
+#[derive(Debug, Clone)]
+struct MediaIndex {
+    items: Vec<IndexedMediaItem>,
+    scanned_messages: i64,
+    built_at: std::time::Instant,
+}
+
+/// True when an indexed item belongs in `tab`: it must have arrived from
+/// one of the tab's sources AND classify into the tab (the round-7
+/// membership rule, unchanged).
+fn indexed_item_matches(tab: Option<&str>, entry: &IndexedMediaItem) -> bool {
+    let sources = media_sources(tab);
+    sources.iter().any(|s| entry.sources.contains(s)) && media_item_matches(tab, &entry.item)
+}
+
+fn counts_from_index(items: &[IndexedMediaItem]) -> TelegramMediaCounts {
+    let mut counts = TelegramMediaCounts::default();
+    for tab in MEDIA_COUNT_TABS {
+        let n = items
+            .iter()
+            .filter(|e| indexed_item_matches(Some(tab), e))
+            .count() as i64;
+        counts.set(tab, n);
+    }
+    counts
+}
+
+/// Two-way sort over the whole tab. `key`: date|name|size, `dir`:
+/// asc|desc. Ties always fall back to newest message first so paging is
+/// stable between requests.
+pub fn sort_indexed_media(items: &mut [TelegramMediaItem], key: &str, dir: &str) {
+    let asc = dir == "asc";
+    items.sort_by(|a, b| {
+        let primary = match key {
+            "name" => a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()),
+            "size" => a.file_size.cmp(&b.file_size),
+            _ => a.date.cmp(&b.date),
+        };
+        let primary = if asc { primary } else { primary.reverse() };
+        primary
+            .then(b.date.cmp(&a.date))
+            .then(b.message_id.cmp(&a.message_id))
+    });
+}
+
+/// Pure pager math: clamp `page` into `1..=total_pages` and return the
+/// slice bounds. An empty tab is page 1 of 1 with no items.
+pub fn page_bounds(total: usize, page: u32, page_size: u32) -> (u32, u32, usize, usize) {
+    let page_size = page_size.clamp(1, 500) as usize;
+    let total_pages = if total == 0 {
+        1
+    } else {
+        total.div_ceil(page_size) as u32
+    };
+    let page = page.clamp(1, total_pages);
+    let start = ((page - 1) as usize * page_size).min(total);
+    let end = (start + page_size).min(total);
+    (page, total_pages, start, end)
+}
+
+fn media_index_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<(i64, String, String, bool), MediaIndex>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(i64, String, String, bool), MediaIndex>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Telegram's own per-filter counters (messages.getSearchCounters) —
+/// used to skip empty sources and to give the counting label a real
+/// denominator. Returns source -> count; empty on any failure (the scan
+/// then simply checks every source and reports counted-so-far only).
+async fn media_source_counters(
+    client: &Client,
+    input_peer: &tl::enums::InputPeer,
+) -> std::collections::HashMap<&'static str, i64> {
+    let request = tl::functions::messages::GetSearchCounters {
+        peer: input_peer.clone(),
+        saved_peer_id: None,
+        top_msg_id: None,
+        filters: MEDIA_INDEX_SOURCES
+            .iter()
+            .map(|s| media_filter(Some(s)))
+            .collect(),
+    };
+    let mut out = std::collections::HashMap::new();
+    if let Ok(counters) = invoke_with_flood_wait(client, &request).await {
+        for (source, counter) in MEDIA_INDEX_SOURCES.iter().zip(counters.iter()) {
+            let tl::enums::messages::SearchCounter::Counter(c) = counter;
+            out.insert(*source, c.count as i64);
+        }
+    }
+    out
+}
+
+struct ScanShared {
+    scanned: std::sync::atomic::AtomicI64,
+    found_ids: std::sync::Mutex<std::collections::HashSet<i32>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn scan_media_index(
+    client: &Client,
+    input_peer: &tl::enums::InputPeer,
+    chat_id: i64,
+    media_type: Option<&str>,
+    query: &str,
+    fix_extensions: bool,
+    progress: &(dyn Fn(MediaScanProgress) + Send + Sync),
+) -> anyhow::Result<MediaIndex> {
+    let counters = if query.is_empty() {
+        media_source_counters(client, input_peer).await
+    } else {
+        std::collections::HashMap::new()
+    };
+    let total_estimate = if counters.is_empty() {
+        None
+    } else {
+        Some(counters.values().sum::<i64>())
+    };
+    let sources: Vec<&'static str> = MEDIA_INDEX_SOURCES
+        .iter()
+        .copied()
+        .filter(|s| counters.get(s).copied().unwrap_or(1) > 0)
+        .collect();
+
+    let shared = std::sync::Arc::new(ScanShared {
+        scanned: std::sync::atomic::AtomicI64::new(0),
+        found_ids: std::sync::Mutex::new(std::collections::HashSet::new()),
+    });
+    let report = |done: bool| {
+        progress(MediaScanProgress {
+            chat_id,
+            media_type: media_type.map(|s| s.to_string()),
+            scanned: shared.scanned.load(std::sync::atomic::Ordering::Relaxed),
+            total_estimate,
+            found: shared.found_ids.lock().map(|g| g.len() as i64).unwrap_or(0),
+            done,
+        });
+    };
+    report(false);
+
+    let mut handles = Vec::new();
+    for source in sources {
+        let client = client.clone();
+        let peer = input_peer.clone();
+        let query = query.to_string();
+        let shared = shared.clone();
+        let tab_sources = media_sources(media_type);
+        let tab = media_type.map(|s| s.to_string());
+        handles.push(tokio::spawn(async move {
+            let mut items = Vec::new();
+            let mut offset = 0i32;
+            loop {
+                let page =
+                    fetch_media_page(&client, &peer, Some(source), &query, offset, 100, fix_extensions)
+                        .await?;
+                shared
+                    .scanned
+                    .fetch_add(page.raw_count as i64, std::sync::atomic::Ordering::Relaxed);
+                if shared.scanned.load(std::sync::atomic::Ordering::Relaxed)
+                    > MEDIA_INDEX_MAX_SCANNED
+                {
+                    return Err(anyhow::anyhow!(
+                        "This chat has more than {MEDIA_INDEX_MAX_SCANNED} media messages; counting stopped instead of showing a wrong total"
+                    ));
+                }
+                let raw = page.raw_count;
+                for item in page.items {
+                    if tab_sources.contains(&source)
+                        && media_item_matches(tab.as_deref(), &item)
+                    {
+                        if let Ok(mut g) = shared.found_ids.lock() {
+                            g.insert(item.message_id);
+                        }
+                    }
+                    items.push(item);
+                }
+                match page.min_message_id {
+                    Some(min_id) if raw >= 100 && min_id > 1 => {
+                        offset = if offset == 0 || min_id < offset {
+                            min_id
+                        } else {
+                            min_id.saturating_sub(1)
+                        };
+                    }
+                    _ => break,
+                }
+            }
+            Ok::<_, anyhow::Error>((source, items))
+        }));
+    }
+
+    // Poll progress while sources scan so the label keeps moving with
+    // real counts instead of sitting on a bare "Loading media...".
+    let mut merged: std::collections::HashMap<i32, IndexedMediaItem> =
+        std::collections::HashMap::new();
+    let mut pending: Vec<_> = handles.into_iter().map(Some).collect();
+    loop {
+        let mut all_done = true;
+        for slot in pending.iter_mut() {
+            if let Some(handle) = slot {
+                if handle.is_finished() {
+                    let handle = slot.take().expect("checked present");
+                    let (source, items) = handle
+                        .await
+                        .map_err(|e| anyhow::anyhow!("media scan task failed: {e}"))??;
+                    for item in items {
+                        let entry =
+                            merged
+                                .entry(item.message_id)
+                                .or_insert_with(|| IndexedMediaItem {
+                                    item: item.clone(),
+                                    sources: std::collections::BTreeSet::new(),
+                                });
+                        entry.sources.insert(source);
+                    }
+                } else {
+                    all_done = false;
+                }
+            }
+        }
+        report(all_done);
+        if all_done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+
+    Ok(MediaIndex {
+        items: merged.into_values().collect(),
+        scanned_messages: shared.scanned.load(std::sync::atomic::Ordering::Relaxed),
+        built_at: std::time::Instant::now(),
+    })
+}
+
+/// Exact page of a media tab (round 8). Builds/caches the chat's media
+/// index on first use, then serves tab + sort + page from it with the
+/// true total and true counts for every tab.
+#[allow(clippy::too_many_arguments)]
+pub async fn list_media_page(
+    handle: &TelegramSessionHandle,
+    chat_id: i64,
+    chat_type: &str,
+    media_type: Option<&str>,
+    query: &str,
+    page: u32,
+    page_size: u32,
+    sort_key: &str,
+    sort_dir: &str,
+    refresh: bool,
+    fix_extensions: bool,
+    progress: &(dyn Fn(MediaScanProgress) + Send + Sync),
+) -> anyhow::Result<TelegramMediaPageResult> {
+    let cache_key = (
+        chat_id,
+        chat_type.to_string(),
+        query.trim().to_lowercase(),
+        fix_extensions,
+    );
+    let cached = if refresh {
+        None
+    } else {
+        media_index_cache().lock().ok().and_then(|cache| {
+            cache.get(&cache_key).and_then(|index| {
+                (index.built_at.elapsed().as_secs() < MEDIA_INDEX_TTL_SECS).then(|| index.clone())
+            })
+        })
+    };
+    let (index, from_cache) = match cached {
+        Some(index) => (index, true),
+        None => {
+            let (client, input_peer) = media_client_and_peer(handle, chat_id, chat_type).await?;
+            let index = tokio::time::timeout(
+                Duration::from_secs(900),
+                scan_media_index(
+                    &client,
+                    &input_peer,
+                    chat_id,
+                    media_type,
+                    query.trim(),
+                    fix_extensions,
+                    progress,
+                ),
+            )
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("Counting this chat's media timed out — please try again")
+            })??;
+            if let Ok(mut cache) = media_index_cache().lock() {
+                // One index per chat is plenty; keep the cache small.
+                if cache.len() >= 8 {
+                    cache.clear();
+                }
+                cache.insert(cache_key, index.clone());
+            }
+            (index, false)
+        }
+    };
+
+    let counts = counts_from_index(&index.items);
+    let mut tab_items: Vec<TelegramMediaItem> = index
+        .items
+        .iter()
+        .filter(|e| indexed_item_matches(media_type, e))
+        .map(|e| e.item.clone())
+        .collect();
+    sort_indexed_media(&mut tab_items, sort_key, sort_dir);
+    let total = tab_items.len();
+    let (page, total_pages, start, end) = page_bounds(total, page, page_size);
+    Ok(TelegramMediaPageResult {
+        items: tab_items[start..end].to_vec(),
+        total_count: total as i64,
+        page,
+        page_size: page_size.clamp(1, 500),
+        total_pages,
+        counts,
+        scanned_messages: if from_cache {
+            0
+        } else {
+            index.scanned_messages
+        },
+        from_cache,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn download_media(
     handle: &TelegramSessionHandle,
@@ -3200,8 +3656,9 @@ async fn handle_stream_connection(
 #[cfg(test)]
 mod classification_tests {
     use super::{
-        classify_document_media, filter_needs_document_merge, media_kind_matches_filter,
-        media_sources, MediaCursor, MediaPagingState, RawMediaPage, TelegramMediaItem,
+        classify_document_media, counts_from_index, filter_needs_document_merge,
+        media_kind_matches_filter, media_sources, page_bounds, sort_indexed_media,
+        IndexedMediaItem, MediaCursor, MediaPagingState, RawMediaPage, TelegramMediaItem,
     };
 
     #[test]
@@ -3371,5 +3828,85 @@ mod classification_tests {
         assert!(filter_needs_document_merge(Some("video")));
         assert!(!filter_needs_document_merge(Some("document")));
         assert!(!filter_needs_document_merge(None));
+    }
+
+    fn indexed(message_id: i32, kind: &str, sources: &[&'static str]) -> IndexedMediaItem {
+        IndexedMediaItem {
+            item: media_item(message_id, kind),
+            sources: sources.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn index_counts_are_exact_per_tab_with_document_merge() {
+        // Native photo, document-image, native video, document-video,
+        // archive, native audio: each tab count must include the
+        // document-sent media and nothing else.
+        let items = vec![
+            indexed(1, "photo", &["photo"]),
+            indexed(2, "photo", &["document"]),
+            indexed(3, "video", &["video", "document"]),
+            indexed(4, "video", &["document"]),
+            indexed(5, "document", &["document"]),
+            indexed(6, "audio", &["audio", "document"]),
+        ];
+        let counts = counts_from_index(&items);
+        assert_eq!(counts.photo, 2);
+        assert_eq!(counts.video, 2);
+        assert_eq!(counts.audio, 1);
+        assert_eq!(counts.document, 5, "Files = every document-source item");
+        assert_eq!(counts.all, 6);
+        assert_eq!(counts.photo_video, 4);
+    }
+
+    #[test]
+    fn pager_bounds_clamp_and_slice() {
+        assert_eq!(page_bounds(0, 5, 100), (1, 1, 0, 0));
+        assert_eq!(page_bounds(135, 1, 100), (1, 2, 0, 100));
+        assert_eq!(page_bounds(135, 2, 100), (2, 2, 100, 135));
+        assert_eq!(
+            page_bounds(135, 99, 100),
+            (2, 2, 100, 135),
+            "past-last clamps to last"
+        );
+        assert_eq!(page_bounds(4700, 47, 100), (47, 47, 4600, 4700));
+        assert_eq!(page_bounds(50, 0, 100), (1, 1, 0, 50));
+    }
+
+    #[test]
+    fn sort_toggles_both_directions_for_every_key() {
+        let mut items = vec![
+            TelegramMediaItem {
+                file_name: "b.mp4".into(),
+                file_size: 30,
+                date: 300,
+                ..media_item(3, "video")
+            },
+            TelegramMediaItem {
+                file_name: "a.mp4".into(),
+                file_size: 10,
+                date: 100,
+                ..media_item(1, "video")
+            },
+            TelegramMediaItem {
+                file_name: "c.mp4".into(),
+                file_size: 20,
+                date: 200,
+                ..media_item(2, "video")
+            },
+        ];
+        let ids = |v: &[TelegramMediaItem]| v.iter().map(|i| i.message_id).collect::<Vec<_>>();
+        sort_indexed_media(&mut items, "date", "desc");
+        assert_eq!(ids(&items), vec![3, 2, 1]);
+        sort_indexed_media(&mut items, "date", "asc");
+        assert_eq!(ids(&items), vec![1, 2, 3]);
+        sort_indexed_media(&mut items, "name", "asc");
+        assert_eq!(ids(&items), vec![1, 3, 2]);
+        sort_indexed_media(&mut items, "name", "desc");
+        assert_eq!(ids(&items), vec![2, 3, 1]);
+        sort_indexed_media(&mut items, "size", "desc");
+        assert_eq!(ids(&items), vec![3, 2, 1]);
+        sort_indexed_media(&mut items, "size", "asc");
+        assert_eq!(ids(&items), vec![1, 2, 3]);
     }
 }

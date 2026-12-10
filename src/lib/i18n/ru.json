@@ -3307,7 +3307,9 @@
     "bulk_pause_failed": "{{count}} could not be paused",
     "bulk_resume_failed": "{{count}} could not be resumed",
     "bulk_delete_failed": "{{count}} could not be deleted",
-    "bulk_undo_failed": "{{count}} could not be restored"
+    "bulk_undo_failed": "{{count}} could not be restored",
+    "bulk_summary": "Готово: {{done}} · уже завершено (пропущено): {{skipped}} · ошибок: {{failed}}",
+    "paused_count": "на паузе: {{count}}"
   },
   "toast": {
     "download_preparing": "Подготовка к скачиванию…",
@@ -3702,7 +3704,23 @@
       "manage": "Управление",
       "manage_channel": "Управление каналом",
       "manage_chat": "Управление: {{title}}"
-    }
+    },
+    "pager_first": "Первая",
+    "pager_previous": "Назад",
+    "pager_next": "Вперёд",
+    "pager_last": "Последняя",
+    "pager_page_of": "Страница {{page}} из {{total}}",
+    "pager_go": "Перейти",
+    "pager_go_to_page": "Перейти на страницу",
+    "counting_media": "Считаем этот чат… проверено {{scanned}} из {{total}} сообщений, найдено {{found}}",
+    "counting_media_no_total": "Считаем этот чат… проверено сообщений: {{scanned}}, найдено {{found}}",
+    "collecting_media": "Собираем… найдено {{found}} из {{total}}",
+    "collecting_media_no_total": "Собираем… пока найдено {{found}}",
+    "sort_date": "Дата",
+    "sort_toggle_hint": "Нажмите ещё раз, чтобы изменить порядок",
+    "drive_empty_title": "Папок Drive пока нет",
+    "drive_empty_body": "Папки Drive — это каналы, созданные здесь через «Новая папка» (имена заканчиваются на [lg]). Остальные каналы остаются во вкладке «Все».",
+    "concurrency_main_note": "Как в «Загрузках»: одновременные загрузки"
   },
   "settings": {
     "title": "Настройки",

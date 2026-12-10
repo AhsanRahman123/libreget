@@ -232,9 +232,9 @@
       else {
         finished.push(d);
         if (d.status === "error") errored.push(d);
-        // Cancelled belongs to the finished/Completed section (with its
-        // "Cancelled" badge), never to Failed (ITEM 13iii).
-        else if (d.status === "complete" || d.status === "cancelled") completed.push(d);
+        // Round 8: cancelled is finished (shows in All with its badge)
+        // but NEVER counted/listed as Completed, and never as Failed.
+        else if (d.status === "complete") completed.push(d);
       }
     }
 
@@ -256,9 +256,12 @@
   type StatusFilter = "all" | "active" | "queued" | "completed" | "failed";
   let statusFilter = $state<StatusFilter>("all");
 
+  // Round 8 truthful counts: paused is NOT active (Pause-all used to
+  // read Active 130 / Queued 0), cancelled is NOT completed.
   let filterCounts = $derived({
     all: genericList.length,
-    active: grouped.active.length + grouped.paused.length,
+    active: grouped.active.length,
+    paused: grouped.paused.length,
     queued: grouped.queued.length,
     completed: grouped.completed.length,
     failed: grouped.errored.length,
@@ -366,22 +369,36 @@
     );
   }
 
+  // Round 8: bulk actions on finished items are a silent skip, and
+  // failures collapse into ONE summary toast — never per-item spam.
   async function bulkPause() {
-    const errors: string[] = [];
+    let done = 0, skipped = 0, failed = 0;
     for (const id of [...bulkIds]) {
-      const err = await pauseDownload(id, true);
-      if (err) errors.push(err);
+      const item = getDownloads().get(id);
+      if (!item || (item.status !== "downloading" && item.status !== "queued" && item.status !== "seeding")) {
+        skipped++;
+        continue;
+      }
+      if (await pauseDownload(id, true)) done++; else failed++;
     }
-    toastBulkErrors(errors, "downloads.bulk_pause_failed");
+    if (failed > 0 || skipped > 0) {
+      showToast(failed > 0 ? "error" : "info", $t("downloads.bulk_summary", { done, skipped, failed }));
+    }
   }
 
   async function bulkResume() {
-    const errors: string[] = [];
+    let done = 0, skipped = 0, failed = 0;
     for (const id of [...bulkIds]) {
-      const err = await resumeDownload(id, true);
-      if (err) errors.push(err);
+      const item = getDownloads().get(id);
+      if (!item || item.status !== "paused") {
+        skipped++;
+        continue;
+      }
+      if (await resumeDownload(id, true)) done++; else failed++;
     }
-    toastBulkErrors(errors, "downloads.bulk_resume_failed");
+    if (failed > 0 || skipped > 0) {
+      showToast(failed > 0 ? "error" : "info", $t("downloads.bulk_summary", { done, skipped, failed }));
+    }
   }
 
   function telegramKeyFor(id: number): string | null {
@@ -414,16 +431,19 @@
     const targets = visibleGenericItems.filter((i) => bulkIds.includes(i.id));
     if (targets.length === 0) return;
     if (!confirm($t("downloads.bulk_delete_confirm", { count: targets.length }) as string)) return;
-    const errors: string[] = [];
+    let done = 0, failed = 0;
     for (const item of targets) {
       try {
         await invoke("delete_queue_download_with_file", { downloadId: item.id });
         removeDownload(item.id);
-      } catch (e: any) {
-        errors.push(typeof e === "string" ? e : e.message ?? ($t("common.error") as string));
+        done++;
+      } catch {
+        failed++;
       }
     }
-    toastBulkErrors(errors, "downloads.bulk_delete_failed");
+    if (failed > 0) {
+      showToast("error", $t("downloads.bulk_summary", { done, skipped: 0, failed }));
+    }
     selectedIds = new Set();
   }
 
@@ -499,11 +519,7 @@
     if (offerUndo) showUndoBar([id], { namiIds: isNami ? [id] : [] });
   }
 
-  /**
-   * Pause one download. Returns an error message instead of toasting
-   * when `quiet` (bulk actions summarise into one toast).
-   */
-  async function pauseDownload(id: number, quiet = false): Promise<string | null> {
+  async function pauseDownload(id: number, quiet = false): Promise<boolean> {
     const tgKey = telegramKeyFor(id);
     if (tgKey) {
       setTelegramTransferPaused(tgKey, true);
@@ -511,49 +527,55 @@
       try {
         const ok = await telegramPauseTransfer(tgKey);
         if (!ok) throw new Error($t("common.error") as string);
+        return true;
       } catch (e: any) {
         setTelegramTransferPaused(tgKey, false);
-        const msg = typeof e === "string" ? e : e.message ?? ($t("common.error") as string);
-        if (!quiet) showToast("error", msg);
-        return msg;
+        if (!quiet) {
+          const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+          showToast("error", msg);
+        }
+        return false;
       }
-      return null;
     }
-    // Optimistic ack (ITEM 13ii): show Paused in the same tick. The backend
-    // now accepts pause in every phase, starting/connecting included.
     markGenericPaused(id);
     try {
       await invoke("pause_download", { downloadId: id });
-      return null;
+      return true;
     } catch (e: any) {
-      const msg = typeof e === "string" ? e : e.message ?? ($t("common.error") as string);
-      if (!quiet) showToast("error", msg);
-      return msg;
+      if (!quiet) {
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
+      return false;
     }
   }
 
-  async function resumeDownload(id: number, quiet = false): Promise<string | null> {
+  async function resumeDownload(id: number, quiet = false): Promise<boolean> {
     const tgKey = telegramKeyFor(id);
     if (tgKey) {
       setTelegramTransferPaused(tgKey, false);
       try {
         const ok = await telegramResumeTransfer(tgKey);
         if (!ok) throw new Error($t("common.error") as string);
+        return true;
       } catch (e: any) {
         setTelegramTransferPaused(tgKey, true);
-        const msg = typeof e === "string" ? e : e.message ?? ($t("common.error") as string);
-        if (!quiet) showToast("error", msg);
-        return msg;
+        if (!quiet) {
+          const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+          showToast("error", msg);
+        }
+        return false;
       }
-      return null;
     }
     try {
       await invoke("resume_download", { downloadId: id });
-      return null;
+      return true;
     } catch (e: any) {
-      const msg = typeof e === "string" ? e : e.message ?? ($t("common.error") as string);
-      if (!quiet) showToast("error", msg);
-      return msg;
+      if (!quiet) {
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
+      return false;
     }
   }
 
@@ -1209,6 +1231,9 @@
             >
               <span>{$t(pill.labelKey)}</span>
               <span class="filter-count">{pill.count}</span>
+              {#if pill.value === 'active' && filterCounts.paused > 0}
+                <span class="filter-count">· {$t('downloads.paused_count', { count: filterCounts.paused })}</span>
+              {/if}
             </button>
           {/each}
         </div>
@@ -3126,6 +3151,11 @@
     align-items: flex-start;
     gap: var(--space-3);
     min-width: 0;
+    /* Round 8: the row always owns the card's full width so a long
+       title truncates instead of sliding under the actions/status
+       during live updates. */
+    flex: 1 1 100%;
+    width: 100%;
   }
 
   .item-body {

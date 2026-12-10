@@ -3307,7 +3307,9 @@
     "bulk_pause_failed": "{{count}} could not be paused",
     "bulk_resume_failed": "{{count}} could not be resumed",
     "bulk_delete_failed": "{{count}} could not be deleted",
-    "bulk_undo_failed": "{{count}} could not be restored"
+    "bulk_undo_failed": "{{count}} could not be restored",
+    "bulk_summary": "{{done}} completati · {{skipped}} già finiti (saltati) · {{failed}} falliti",
+    "paused_count": "{{count}} in pausa"
   },
   "toast": {
     "download_preparing": "Preparazione download...",
@@ -3702,7 +3704,23 @@
       "manage": "Gestisci",
       "manage_channel": "Gestisci canale",
       "manage_chat": "Gestisci {{title}}"
-    }
+    },
+    "pager_first": "Prima",
+    "pager_previous": "Precedente",
+    "pager_next": "Successiva",
+    "pager_last": "Ultima",
+    "pager_page_of": "Pagina {{page}} di {{total}}",
+    "pager_go": "Vai",
+    "pager_go_to_page": "Vai alla pagina",
+    "counting_media": "Conteggio chat… controllati {{scanned}} di {{total}} messaggi, {{found}} trovati",
+    "counting_media_no_total": "Conteggio chat… controllati {{scanned}} messaggi, {{found}} trovati",
+    "collecting_media": "Raccolta… {{found}} di {{total}} trovati",
+    "collecting_media_no_total": "Raccolta… {{found}} trovati finora",
+    "sort_date": "Data",
+    "sort_toggle_hint": "Clicca di nuovo per invertire l’ordine",
+    "drive_empty_title": "Nessuna cartella Drive",
+    "drive_empty_body": "Le cartelle Drive sono canali creati qui con “Nuova cartella” (il nome finisce con [lg]). Gli altri canali restano in Tutti.",
+    "concurrency_main_note": "Come in Download: download simultanei"
   },
   "settings": {
     "title": "Impostazioni",

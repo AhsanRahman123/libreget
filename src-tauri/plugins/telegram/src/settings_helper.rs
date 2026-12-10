@@ -20,14 +20,13 @@ pub fn load_settings() -> AppSettings {
     AppSettings::default()
 }
 
-/// Default Telegram download concurrency when the persisted setting is
-/// missing or 0 (unset).
+/// Default download concurrency when the main setting is missing or 0.
 pub const DEFAULT_TELEGRAM_DOWNLOAD_CONCURRENCY: u32 = 3;
 
 /// Hard ceiling for Telegram download concurrency, whatever the setting says.
 pub const MAX_TELEGRAM_DOWNLOAD_CONCURRENCY: u32 = 16;
 
-/// Normalize a raw persisted `telegram.concurrent_downloads` value into the
+/// Normalize the main `advanced.max_concurrent_downloads` value into the
 /// permit count for the download limiter: 0 means "unset" and falls back to
 /// the default; the result is always in `1..=MAX`.
 pub fn effective_telegram_concurrency(raw: u32) -> usize {
@@ -39,12 +38,13 @@ pub fn effective_telegram_concurrency(raw: u32) -> usize {
     value.clamp(1, MAX_TELEGRAM_DOWNLOAD_CONCURRENCY) as usize
 }
 
-/// The user-set concurrency limit for Telegram downloads, read from the
-/// persisted app settings (`telegram.concurrent_downloads`, default 3).
-/// Drives the semaphore limiter in the transfer engine: pending transfers
-/// wait as queued instead of all starting at once.
+/// Round 8: ONE concurrency control. Telegram downloads obey the app's
+/// main simultaneous-downloads setting (`advanced.max_concurrent_downloads`,
+/// the same number Downloads and Settings show). The old hidden
+/// `telegram.concurrent_downloads=3` default is ignored — the main
+/// setting wins, so raising Downloads to 10 raises Telegram too.
 pub fn telegram_download_concurrency() -> usize {
-    effective_telegram_concurrency(load_settings().telegram.concurrent_downloads)
+    effective_telegram_concurrency(load_settings().advanced.max_concurrent_downloads)
 }
 
 #[cfg(test)]

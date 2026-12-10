@@ -3307,7 +3307,9 @@
     "bulk_pause_failed": "{{count}} could not be paused",
     "bulk_resume_failed": "{{count}} could not be resumed",
     "bulk_delete_failed": "{{count}} could not be deleted",
-    "bulk_undo_failed": "{{count}} could not be restored"
+    "bulk_undo_failed": "{{count}} could not be restored",
+    "bulk_summary": "{{done}} انجام شد · {{skipped}} قبلاً تمام شده (رد شد) · {{failed}} ناموفق",
+    "paused_count": "{{count}} متوقف"
   },
   "toast": {
     "download_preparing": "در حال آماده‌سازی دانلود…",
@@ -3702,7 +3704,23 @@
       "manage": "مدیریت",
       "manage_channel": "مدیریت کانال",
       "manage_chat": "مدیریت {{title}}"
-    }
+    },
+    "pager_first": "اول",
+    "pager_previous": "قبلی",
+    "pager_next": "بعدی",
+    "pager_last": "آخر",
+    "pager_page_of": "صفحه {{page}} از {{total}}",
+    "pager_go": "برو",
+    "pager_go_to_page": "رفتن به صفحه",
+    "counting_media": "در حال شمارش این گفتگو… {{scanned}} از {{total}} پیام بررسی شد، {{found}} مورد یافت شد",
+    "counting_media_no_total": "در حال شمارش این گفتگو… {{scanned}} پیام بررسی شد، {{found}} مورد یافت شد",
+    "collecting_media": "در حال جمع‌آوری… {{found}} از {{total}} یافت شد",
+    "collecting_media_no_total": "در حال جمع‌آوری… تاکنون {{found}} مورد یافت شد",
+    "sort_date": "تاریخ",
+    "sort_toggle_hint": "برای برعکس کردن ترتیب دوباره کلیک کنید",
+    "drive_empty_title": "هنوز پوشه Drive وجود ندارد",
+    "drive_empty_body": "پوشه‌های Drive کانال‌هایی هستند که اینجا با «پوشه جدید» ساخته می‌شوند (نامشان به [lg] ختم می‌شود). کانال‌های دیگر در «همه» می‌مانند.",
+    "concurrency_main_note": "مانند دانلودها: دانلودهای همزمان"
   },
   "settings": {
     "title": "Settings",

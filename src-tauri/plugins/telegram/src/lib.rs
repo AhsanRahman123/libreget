@@ -135,6 +135,43 @@ impl LibregetPlugin for TelegramPlugin {
                     .await?;
                     serde_json::to_value(res).map_err(|e| e.to_string())
                 }
+                "telegram_list_media_page" => {
+                    let get_i64 = |keys: &[&str]| -> Result<i64, String> {
+                        keys.iter()
+                            .find_map(|k| args.get(*k))
+                            .cloned()
+                            .ok_or_else(|| format!("missing '{}'", keys[0]))
+                            .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+                    };
+                    let get_string = |keys: &[&str]| -> Option<String> {
+                        keys.iter()
+                            .find_map(|k| args.get(*k))
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    };
+                    let get_u32 = |keys: &[&str], default: u32| -> u32 {
+                        keys.iter()
+                            .find_map(|k| args.get(*k))
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .unwrap_or(default)
+                    };
+                    let res = commands::telegram::telegram_list_media_page(
+                        host.clone(),
+                        &state,
+                        get_i64(&["chat_id", "chatId"])?,
+                        get_string(&["chat_type", "chatType"]).ok_or("missing 'chat_type'")?,
+                        get_string(&["media_type", "mediaType"]),
+                        get_string(&["query"]).unwrap_or_default(),
+                        get_u32(&["page"], 1),
+                        get_u32(&["page_size", "pageSize", "limit"], 100),
+                        get_string(&["sort_key", "sortKey"]).unwrap_or_else(|| "date".into()),
+                        get_string(&["sort_dir", "sortDir"]).unwrap_or_else(|| "desc".into()),
+                        args.get("refresh")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                    )
+                    .await?;
+                    serde_json::to_value(res).map_err(|e| e.to_string())
+                }
                 "telegram_download_media" => {
                     let chat_id: i64 = serde_json::from_value(
                         args.get("chat_id")
@@ -1612,6 +1649,7 @@ impl LibregetPlugin for TelegramPlugin {
             "telegram_list_chats".into(),
             "telegram_list_chats_page".into(),
             "telegram_list_media".into(),
+            "telegram_list_media_page".into(),
             "telegram_download_media".into(),
             "telegram_download_batch".into(),
             "telegram_cancel_batch".into(),
@@ -1687,7 +1725,7 @@ mod tests {
     async fn all_declared_commands_are_routed_without_unknown_command() {
         let plugin = TelegramPlugin::new();
         let declared = plugin.commands();
-        assert_eq!(declared.len(), 74);
+        assert_eq!(declared.len(), 75); // + telegram_list_media_page (round 8)
 
         let formerly_missing = [
             "telegram_search_global_hits",

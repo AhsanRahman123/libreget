@@ -596,6 +596,11 @@ impl DownloadQueue {
         let placeholder: Arc<dyn PlatformDownloader> =
             Arc::new(crate::platforms::noop::NoopDownloader::new());
         for entry in entries.iter().rev() {
+            // Cleared from the Downloads list: History keeps the record,
+            // the queue must not resurrect the card.
+            if entry.cleared_from_queue {
+                continue;
+            }
             if self.tombstones.contains(&entry.id) {
                 continue;
             }
@@ -933,6 +938,7 @@ impl DownloadQueue {
                             .and_then(|m| m.thumbnail_url.clone())
                     }),
                     kind: item.kind,
+                    cleared_from_queue: false,
                 };
                 crate::core::queue_history::record(entry);
             }
@@ -1368,8 +1374,9 @@ impl DownloadQueue {
     }
 
     /// Remove exactly the finished items matching `scope`, tombstone them
-    /// (so history hydration cannot resurrect them), drop their history
-    /// rows, and return how many were removed.
+    /// (so history hydration cannot resurrect them), mark their history
+    /// rows cleared (History itself is NOT wiped — round 8), and return
+    /// how many were removed.
     pub fn clear_finished(&mut self, scope: ClearScope) -> usize {
         let to_remove: Vec<u64> = self
             .items
@@ -1381,9 +1388,9 @@ impl DownloadQueue {
             self.tombstones.insert(*id);
             clear_audio_format_override(*id);
             crate::core::recovery::remove(*id);
-            crate::core::queue_history::remove(*id);
             libreget_core::core::ytdlp::clear_command(*id);
         }
+        crate::core::queue_history::mark_cleared_from_queue(&to_remove);
         self.items.retain(|i| !scope.matches(&i.status));
         to_remove.len()
     }
