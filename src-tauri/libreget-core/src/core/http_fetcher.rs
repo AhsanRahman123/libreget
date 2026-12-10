@@ -345,23 +345,18 @@ impl HttpFetcher {
                             anchor_time = std::time::Instant::now();
                         }
                         let speed = (speed_ema > 0.0).then_some(speed_ema);
-                        let (pct, eta) = match total.filter(|t| *t > 0) {
-                            Some(t) => {
-                                let p = ((downloaded as f64 / t as f64) * 100.0).min(99.9);
-                                let e = speed.and_then(|s| {
-                                    (s > 0.0 && t > downloaded)
-                                        .then(|| ((t - downloaded) as f64 / s) as u64)
-                                });
-                                (p, e)
-                            }
-                            None => (
-                                ((downloaded as f64 / (downloaded as f64 + 500_000.0)) * 100.0)
-                                    .min(95.0),
-                                None,
-                            ),
+                        // Unknown total => no percent (round 8); the
+                        // old asymptote invented one.
+                        let pct = crate::models::progress::honest_percent(downloaded, total)
+                            .map(|p| p.min(99.9));
+                        let eta = match total.filter(|t| *t > downloaded) {
+                            Some(t) => speed.and_then(|s| {
+                                (s > 0.0).then(|| ((t - downloaded) as f64 / s) as u64)
+                            }),
+                            None => None,
                         };
                         let _ = progress_tx
-                            .send(ProgressUpdate::rich(
+                            .send(ProgressUpdate::rich_opt(
                                 pct,
                                 Some(downloaded),
                                 total.filter(|t| *t > 0),
@@ -1378,7 +1373,7 @@ mod tests {
         let progress_collector = tokio::spawn(async move {
             let mut last = 0.0;
             while let Some(p) = rx.recv().await {
-                last = p.percent;
+                last = p.percent.unwrap_or(last);
             }
             last
         });
@@ -1504,7 +1499,7 @@ mod tests {
         let progress_collector = tokio::spawn(async move {
             let mut last = 0.0;
             while let Some(p) = rx.recv().await {
-                last = p.percent;
+                last = p.percent.unwrap_or(last);
             }
             last
         });

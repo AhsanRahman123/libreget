@@ -30,6 +30,8 @@ pub struct PullResult {
     /// that simply re-invokes the pull (the archives make it continue).
     #[serde(default)]
     pub resume_recommended: bool,
+    #[serde(default)]
+    pub failed_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -139,6 +141,7 @@ pub async fn pull_single_creator(
         stages: dl_result.stages.clone(),
         partial: dl_result.partial,
         resume_recommended,
+        failed_ids: dl_result.failed_ids.clone(),
     })
 }
 
@@ -253,6 +256,7 @@ pub async fn pull_all_creators(
                     stages: Vec::new(),
                     partial: false,
                     resume_recommended: false,
+                    failed_ids: Vec::new(),
                 });
             }
         }
@@ -289,6 +293,7 @@ mod tests {
             stages: Vec::new(),
             partial,
             resume_recommended: partial,
+            failed_ids: Vec::new(),
         }
     }
 
@@ -313,6 +318,10 @@ mod tests {
             partial_reason: Some("rate-limit".to_string()),
             output_folder: "/dl/Nami/TikTok/creator/videos".to_string(),
             resume_recommended: true,
+            posts_total: Some(190),
+            files_total: Some(190),
+            failed_count: 2,
+            failed_ids: vec!["111".to_string(), "222".to_string()],
         }];
         let json = serde_json::to_value(&res).unwrap();
         assert_eq!(json["partial"], true);

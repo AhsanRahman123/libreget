@@ -1762,6 +1762,36 @@ pub async fn retry_download(
         emit_queue_state_from_state(&app, s);
         queue::try_start_next(app, state.download_queue.clone()).await;
         Ok("Download re-queued".to_string())
+    } else if let Some(params) =
+        crate::commands::nami::dispatcher::pull_retry_params(&download_id.to_string())
+    {
+        // Round 8: a failed Nami profile-pull card retries through
+        // the same command. The pull re-runs under the same id
+        // (progress events keep flowing to the card) and the
+        // download archives make it incremental — already-landed
+        // files are skipped, only the missing ones are fetched.
+        let app_clone = app.clone();
+        let id_string = download_id.to_string();
+        tokio::spawn(async move {
+            let result = crate::commands::nami::dispatcher::execute_download_workflow(
+                app_clone.clone(),
+                params.url,
+                params.output_dir,
+                params.cookies_file,
+                params.content_type,
+                id_string.clone(),
+                params.app_data_dir,
+                params.skip_replies,
+                None,
+            )
+            .await;
+            if let Ok(result) = result {
+                crate::commands::nami::dispatcher::emit_pull_finished(
+                    &app_clone, &id_string, &result,
+                );
+            }
+        });
+        Ok("Download re-queued".to_string())
     } else {
         Err("Download cannot be retried".to_string())
     }

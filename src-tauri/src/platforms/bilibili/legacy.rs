@@ -243,9 +243,15 @@ async fn download_playlist(
 
         tokio::spawn(async move {
             while let Some(p) = entry_rx.recv().await {
-                let overall = (idx + p.percent / 100.0) / total_f * 100.0;
+                let overall = p.percent.map(|pct| (idx + pct / 100.0) / total_f * 100.0);
                 let _ = progress_clone
-                    .send(ProgressUpdate::rich(overall, None, None, p.speed_bps, None))
+                    .send(ProgressUpdate::rich_opt(
+                        overall,
+                        p.downloaded_bytes,
+                        p.total_bytes,
+                        p.speed_bps,
+                        p.eta_seconds,
+                    ))
                     .await;
             }
         });

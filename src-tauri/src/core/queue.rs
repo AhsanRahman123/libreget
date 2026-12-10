@@ -182,7 +182,7 @@ pub struct QueueItemInfo {
     pub platform: String,
     pub title: String,
     pub status: QueueStatus,
-    pub percent: f64,
+    pub percent: Option<f64>,
     pub speed_bytes_per_sec: f64,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
@@ -272,7 +272,7 @@ pub struct QueueItem {
     pub extra_headers: Option<std::collections::HashMap<String, String>>,
     pub page_url: Option<String>,
     pub user_agent: Option<String>,
-    pub percent: f64,
+    pub percent: Option<f64>,
     pub speed_bytes_per_sec: f64,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
@@ -334,10 +334,12 @@ fn batch_position(item: &QueueItem) -> (Option<u32>, Option<u32>, Option<String>
     if count <= 1 {
         return (None, None, None);
     }
-    let index = if matches!(item.status, QueueStatus::Complete { .. }) || item.percent >= 100.0 {
+    let index = if matches!(item.status, QueueStatus::Complete { .. })
+        || item.percent.map(|p| p >= 100.0).unwrap_or(false)
+    {
         count
     } else {
-        ((item.percent.clamp(0.0, 99.999) / 100.0) * count as f64).floor() as u32 + 1
+        ((item.percent.unwrap_or(0.0).clamp(0.0, 99.999) / 100.0) * count as f64).floor() as u32 + 1
     };
     let index = index.clamp(1, count);
     let title = info.available_qualities.get((index - 1) as usize).map(|q| {
@@ -534,7 +536,7 @@ impl DownloadQueue {
             extra_headers,
             page_url,
             user_agent,
-            percent: 0.0,
+            percent: None,
             speed_bytes_per_sec: 0.0,
             downloaded_bytes: 0,
             total_bytes,
@@ -634,7 +636,7 @@ impl DownloadQueue {
                 extra_headers: None,
                 page_url: None,
                 user_agent: None,
-                percent,
+                percent: Some(percent),
                 speed_bytes_per_sec: 0.0,
                 downloaded_bytes: entry.file_size_bytes.unwrap_or(0),
                 total_bytes: entry.total_bytes,
@@ -833,7 +835,7 @@ impl DownloadQueue {
             let error_for_history = error.clone();
             if success {
                 item.status = QueueStatus::Complete { success: true };
-                item.percent = 100.0;
+                item.percent = Some(100.0);
             } else {
                 let msg = error.unwrap_or_default();
                 let retryable = is_retryable_error_message(&msg);
@@ -949,7 +951,7 @@ impl DownloadQueue {
                 return;
             }
             item.status = QueueStatus::Seeding;
-            item.percent = 100.0;
+            item.percent = Some(100.0);
             item.file_path = file_path;
             item.file_size_bytes = file_size_bytes;
             item.speed_bytes_per_sec = 0.0;
@@ -961,7 +963,7 @@ impl DownloadQueue {
     pub fn update_progress(
         &mut self,
         id: u64,
-        percent: f64,
+        percent: Option<f64>,
         speed: f64,
         downloaded: u64,
         total: Option<u64>,
@@ -1279,7 +1281,7 @@ impl DownloadQueue {
             ) {
                 item.status = QueueStatus::Queued;
                 item.cancel_token = CancellationToken::new();
-                item.percent = 0.0;
+                item.percent = None;
                 item.speed_bytes_per_sec = 0.0;
                 item.downloaded_bytes = 0;
                 item.file_path = None;
@@ -1315,7 +1317,7 @@ impl DownloadQueue {
         }
         item.status = QueueStatus::Queued;
         item.cancel_token = CancellationToken::new();
-        item.percent = 0.0;
+        item.percent = None;
         item.speed_bytes_per_sec = 0.0;
         item.downloaded_bytes = 0;
         item.file_path = None;
@@ -1482,7 +1484,7 @@ pub struct QueueItemProgress {
     pub id: u64,
     pub title: String,
     pub platform: String,
-    pub percent: f64,
+    pub percent: Option<f64>,
     pub speed_bytes_per_sec: f64,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
@@ -1513,9 +1515,9 @@ pub fn emit_queue_state_from_state(app: &tauri::AppHandle, state: Vec<QueueItemI
         .iter()
         .filter(|i| i.status == QueueStatus::Active)
         .collect();
-    let avg_percent = if !active_items.is_empty() {
-        let sum: f64 = active_items.iter().map(|i| i.percent).sum();
-        sum / active_items.len() as f64 / 100.0
+    let known_percents: Vec<f64> = active_items.iter().filter_map(|i| i.percent).collect();
+    let avg_percent = if !known_percents.is_empty() {
+        known_percents.iter().sum::<f64>() / known_percents.len() as f64 / 100.0
     } else {
         0.0
     };
@@ -1917,7 +1919,7 @@ async fn spawn_download_inner(
             id: item_id,
             title: "".to_string(),
             platform: "".to_string(),
-            percent: 0.0,
+            percent: None,
             speed_bytes_per_sec: 0.0,
             downloaded_bytes: 0,
             total_bytes: None,
@@ -2053,7 +2055,7 @@ async fn spawn_download_inner(
                     id: item_id,
                     title: url.clone(),
                     platform: platform_name.clone(),
-                    percent: 0.0,
+                    percent: None,
                     speed_bytes_per_sec: 0.0,
                     downloaded_bytes: 0,
                     total_bytes: None,
@@ -2244,7 +2246,7 @@ async fn spawn_download_inner(
             id: item_id,
             title: info.title.clone(),
             platform: platform_name.clone(),
-            percent: 0.5,
+            percent: Some(0.5),
             speed_bytes_per_sec: 0.0,
             downloaded_bytes: 0,
             total_bytes: info.file_size_bytes,
@@ -2328,18 +2330,40 @@ async fn spawn_download_inner(
     let progress_forwarder = tokio::spawn(async move {
         const STALL_AFTER: std::time::Duration = std::time::Duration::from_secs(6);
 
+        let started = std::time::Instant::now();
         let mut last_bytes: u64 = 0;
-        let mut last_time = std::time::Instant::now();
         let mut throttle = ProgressThrottle::new(250);
         let mut current_speed: f64 = 0.0;
-        let mut last_percent: f64 = 0.0;
+        // Round 8: percent is Option end-to-end. None = no counted
+        // total; the card shows counts + indeterminate bar.
+        let mut last_percent: Option<f64> = None;
         let mut last_advance = std::time::Instant::now();
         let mut stalled = false;
         let mut current_stream: Option<StreamInfo> = None;
         let mut current_fragment: Option<(u32, u32)> = None;
-        // Round 4 (item 5): second chance for the "Download started"
-        // notification, at the moment data genuinely starts moving.
+        let mut current_phase: Option<String> = None;
+        // Speed from real byte advance over real time (EMA), never
+        // the raw yt-dlp burst figure.
+        let mut speed_tracker = libreget_core::models::progress::SpeedTracker::new();
         let mut started_notify_progress_attempted = false;
+
+        // Phases where no byte advance is expected: never "Stalled".
+        fn is_transition_phase(phase: Option<&str>) -> bool {
+            matches!(
+                phase,
+                Some(
+                    "merging"
+                        | "finalizing"
+                        | "postprocessing"
+                        | "connecting"
+                        | "starting"
+                        | "fetching_info"
+                        | "embedding_thumbnail"
+                        | "embedding_metadata"
+                        | "converting"
+                )
+            )
+        }
 
         loop {
             let update = tokio::select! {
@@ -2348,7 +2372,10 @@ async fn spawn_download_inner(
                     None => break,
                 },
                 _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
-                    if !stalled && last_advance.elapsed() >= STALL_AFTER {
+                    if is_transition_phase(current_phase.as_deref()) {
+                        // Merge/finalize/connect: silence is expected.
+                        last_advance = std::time::Instant::now();
+                    } else if !stalled && last_advance.elapsed() >= STALL_AFTER {
                         stalled = true;
                         current_speed = 0.0;
                         {
@@ -2380,7 +2407,7 @@ async fn spawn_download_inner(
 
             let percent = update.percent;
             if !throttle.should_emit()
-                && percent < 100.0
+                && percent.map(|p| p < 100.0).unwrap_or(true)
                 && !update.has_real_metrics()
                 && !update.is_structural()
             {
@@ -2393,118 +2420,140 @@ async fn spawn_download_inner(
                     .unwrap_or(true);
                 if changed {
                     current_stream = Some(s.clone());
+                    // Stream switch is a phase transition, not a stall.
+                    last_advance = std::time::Instant::now();
+                    stalled = false;
                 }
             }
             if let (Some(i), Some(c)) = (update.fragment_index, update.fragment_count) {
                 current_fragment = Some((i, c));
             }
+            if update.phase.is_some() {
+                current_phase = update.phase.clone();
+                last_advance = std::time::Instant::now();
+                stalled = false;
+            }
 
             let now = std::time::Instant::now();
-            // Round 7: a percent of exactly 100 used to bypass every
-            // anti-spike ceiling below and then monotonic-lock there —
-            // even mid-fragment-stream. While fragments are outstanding
-            // (and no real postprocess phase is speaking), 100 goes
-            // through the same ceilings as any other percent.
             let fragments_outstanding = current_fragment
                 .map(|(index, count)| count > 1 && index < count)
                 .unwrap_or(false);
             let resolved_total = update.total_bytes.or(total_bytes);
-            let mut clamped = percent.clamp(0.0, 100.0);
-            if percent >= 0.0
-                && (percent < 100.0 || (fragments_outstanding && update.phase.is_none()))
-            {
-                if clamped < last_percent {
-                    clamped = last_percent;
-                }
 
-                let metric_percent = update.downloaded_bytes.and_then(|downloaded| {
-                    resolved_total
-                        .filter(|total| *total > 0)
-                        .map(|total| (downloaded as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
-                });
-
-                if let Some(metric) = metric_percent {
-                    let metric_ceiling = (metric + 15.0).max(last_percent);
-                    if clamped > metric_ceiling {
-                        clamped = metric_ceiling;
-                    }
-                } else {
-                    let max_step = if update.has_real_metrics() { 12.0 } else { 6.0 };
-                    let ceiling = (last_percent + max_step).min(99.0);
-                    if clamped > ceiling {
-                        clamped = ceiling;
+            // Negative sentinels are phase signals, not percents.
+            let sentinel_phase = match percent {
+                Some(p) if p < -1.5 => Some("connecting"),
+                Some(p) if p < -0.5 => Some("starting"),
+                _ => None,
+            };
+            let mut clamped: Option<f64> = match percent {
+                Some(p) if p >= 0.0 => Some(p.clamp(0.0, 100.0)),
+                _ => None,
+            };
+            if let Some(p) = clamped {
+                let prev = last_percent.unwrap_or(0.0);
+                let mut value = p;
+                if p < 100.0 || (fragments_outstanding && update.phase.is_none()) {
+                    let metric_percent = update.downloaded_bytes.and_then(|downloaded| {
+                        resolved_total.filter(|total| *total > 0).map(|total| {
+                            (downloaded as f64 / total as f64 * 100.0).clamp(0.0, 100.0)
+                        })
+                    });
+                    if let Some(metric) = metric_percent {
+                        // Byte-derived: anti-spike ceiling, but an
+                        // honest dip is allowed when the total grows
+                        // (audio stream joins bv+ba) — no monotonic
+                        // lock pinning a fiction.
+                        let metric_ceiling = (metric + 15.0).max(prev);
+                        if value > metric_ceiling {
+                            value = metric_ceiling;
+                        }
+                    } else {
+                        let max_step = if update.has_real_metrics() { 12.0 } else { 6.0 };
+                        let ceiling = (prev + max_step).min(99.0);
+                        if value > ceiling {
+                            value = ceiling;
+                        }
+                        if value < prev && update.phase.is_none() {
+                            value = prev;
+                        }
                     }
                 }
+                clamped = Some(value);
             }
 
-            let mut downloaded_bytes = update.downloaded_bytes.unwrap_or_else(|| {
-                resolved_total
-                    .map(|total| (clamped / 100.0 * total as f64) as u64)
-                    .unwrap_or(last_bytes)
-            });
-            if downloaded_bytes < last_bytes && percent < 100.0 {
+            let mut downloaded_bytes =
+                update
+                    .downloaded_bytes
+                    .unwrap_or_else(|| match (clamped, resolved_total) {
+                        (Some(p), Some(total)) => (p / 100.0 * total as f64) as u64,
+                        _ => last_bytes,
+                    });
+            if downloaded_bytes < last_bytes && percent.map(|p| p < 100.0).unwrap_or(true) {
                 downloaded_bytes = last_bytes;
             }
 
-            if let Some(real) = update.speed_bps {
-                current_speed = real;
-            } else if downloaded_bytes > last_bytes {
-                let dt = now.duration_since(last_time).as_secs_f64();
-                if dt > 0.1 {
-                    let instant_speed = (downloaded_bytes - last_bytes) as f64 / dt;
-                    current_speed = if current_speed > 0.0 {
-                        current_speed * 0.7 + instant_speed * 0.3
-                    } else {
-                        instant_speed
-                    };
+            // Speed: byte delta over time, EMA-smoothed. Raw engine
+            // speed_bps is a per-fragment burst figure and is never
+            // forwarded as-is when byte counts exist.
+            if update.downloaded_bytes.is_some() {
+                if let Some(s) =
+                    speed_tracker.sample(downloaded_bytes, started.elapsed().as_secs_f64())
+                {
+                    current_speed = s;
                 }
+            } else if let Some(raw) = update.speed_bps {
+                // No byte counts at all (rare producers): smooth the
+                // raw figure the same way instead of forwarding it.
+                current_speed = if current_speed > 0.0 {
+                    current_speed * 0.7 + raw * 0.3
+                } else {
+                    raw
+                };
             }
 
-            if downloaded_bytes > last_bytes || clamped > last_percent || update.speed_bps.is_some()
-            {
+            let percent_advanced = match (clamped, last_percent) {
+                (Some(p), Some(prev)) => p > prev,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if downloaded_bytes > last_bytes || percent_advanced {
                 last_advance = now;
                 stalled = false;
             }
             last_bytes = downloaded_bytes;
-            last_time = now;
-            last_percent = clamped;
+            if clamped.is_some() {
+                last_percent = clamped;
+            }
 
-            let phase_value = if percent < 0.0 { percent } else { clamped };
             let stream_phase = match current_stream.as_ref() {
                 Some(s) if s.has_video() => "downloading_video",
                 Some(s) if s.has_audio() => "downloading_audio",
                 _ => "downloading",
             };
-            // Round 7: "finalizing" must never be derived from percent
-            // alone — a saturated percent once ticked INFO/VIDEO/AUDIO/
-            // MERGE and read "Finalizing file" at fragment 23/38. It is
-            // earned only by a real postprocess phase (custom, above) or
-            // by a percent at the top with no fragments outstanding.
-            let phase = if let Some(ref custom_phase) = update.phase {
+            let phase: &str = if let Some(ref custom_phase) = update.phase {
                 custom_phase.as_str()
+            } else if let Some(sentinel) = sentinel_phase {
+                sentinel
             } else {
-                match phase_value {
-                    p if p < -1.5 => "connecting",
-                    p if p < -0.5 => "starting",
-                    p if p > 99.5 && !fragments_outstanding => "finalizing",
-                    p if p > 0.0 => stream_phase,
+                match clamped {
+                    Some(p) if p > 99.5 && !fragments_outstanding => "finalizing",
+                    Some(p) if p > 0.0 => stream_phase,
+                    _ if downloaded_bytes > 0 => stream_phase,
                     _ => "starting",
                 }
             };
+            current_phase = Some(phase.to_string());
 
-            let eta_seconds = update
-                .eta_seconds
-                .or_else(|| libreget_core::core::ytdlp::get_eta(item_id))
-                .or_else(|| {
-                    if current_speed > 0.0 {
-                        resolved_total.and_then(|total| {
-                            (total > downloaded_bytes)
-                                .then(|| ((total - downloaded_bytes) as f64 / current_speed) as u64)
-                        })
-                    } else {
-                        None
-                    }
-                });
+            let eta_seconds = if current_speed > 0.0 {
+                resolved_total.and_then(|total| {
+                    (total > downloaded_bytes)
+                        .then(|| ((total - downloaded_bytes) as f64 / current_speed) as u64)
+                })
+            } else {
+                None
+            }
+            .or(update.eta_seconds);
 
             {
                 let mut q = queue_progress.lock().await;
@@ -2546,7 +2595,9 @@ async fn spawn_download_inner(
                 },
             );
 
-            if !started_notify_progress_attempted && clamped > 0.0 {
+            if !started_notify_progress_attempted
+                && (clamped.map(|p| p > 0.0).unwrap_or(false) || downloaded_bytes > 0)
+            {
                 started_notify_progress_attempted = true;
                 maybe_notify_external_started(&app_progress, &queue_progress, item_id, &item_title)
                     .await;
@@ -2858,7 +2909,7 @@ async fn spawn_download_inner(
                     if let Some(item) = q.items.iter_mut().find(|i| i.id == item_id) {
                         item.status = QueueStatus::Queued;
                         item.cancel_token = CancellationToken::new();
-                        item.percent = 0.0;
+                        item.percent = None;
                         item.speed_bytes_per_sec = 0.0;
                         item.downloaded_bytes = 0;
                     }
@@ -3124,7 +3175,7 @@ pub async fn try_start_next(app: tauri::AppHandle, queue: Arc<tokio::sync::Mutex
                 id: nid,
                 title: String::new(),
                 platform: String::new(),
-                percent: 0.0,
+                percent: None,
                 speed_bytes_per_sec: 0.0,
                 downloaded_bytes: 0,
                 total_bytes: None,
@@ -3355,7 +3406,7 @@ mod fork_round2_tests {
             extra_headers: None,
             page_url: None,
             user_agent: None,
-            percent: 0.0,
+            percent: None,
             speed_bytes_per_sec: 0.0,
             downloaded_bytes: 0,
             total_bytes: None,
@@ -3549,7 +3600,7 @@ mod fork_round3_tests {
             extra_headers: None,
             page_url: None,
             user_agent: None,
-            percent: 0.0,
+            percent: None,
             speed_bytes_per_sec: 0.0,
             downloaded_bytes: 0,
             total_bytes: None,
@@ -3857,7 +3908,7 @@ mod fork_round5_tests {
             extra_headers: None,
             page_url: None,
             user_agent: None,
-            percent: 0.0,
+            percent: None,
             speed_bytes_per_sec: 0.0,
             downloaded_bytes: 0,
             total_bytes: None,

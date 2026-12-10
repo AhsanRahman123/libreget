@@ -378,7 +378,9 @@ impl YouTubeDownloader {
             let forwarder = tokio::spawn(async move {
                 let mut max_pct = 0.0_f64;
                 while let Some(pu) = video_rx.recv().await {
-                    max_pct = max_pct.max(pu.percent);
+                    if let Some(pct) = pu.percent {
+                        max_pct = max_pct.max(pct);
+                    }
                     let overall = (video_idx as f64 / video_total as f64) * 100.0
                         + (max_pct / video_total as f64);
                     let _ = progress_tx

@@ -46,6 +46,13 @@ pub struct GalleryDlArgsOptions<'a> {
     pub proxy: Option<&'a str>,
     pub skip_replies: Option<bool>,
     pub abort_after_duplicates: Option<u32>,
+    /// Item IDs the isolation loop has given up on this run; passed
+    /// as a --filter exclusion so one poison item cannot kill the
+    /// whole stage again on respawn (round 8).
+    pub skip_ids: &'a [String],
+    /// Enumerate-first pass: --simulate + --print id lines, no
+    /// downloads, to learn the true posts/files total.
+    pub enumerate_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -83,15 +90,59 @@ pub fn build_gallery_dl_args(options: &GalleryDlArgsOptions) -> Vec<String> {
         "headers.sec-ch-ua-mobile=?0".to_string(),
         "-o".to_string(),
         "headers.sec-ch-ua-platform=\"Windows\"".to_string(),
-        "--download-archive".to_string(),
-        options.dest_dir.join(GDL_ARCHIVE).to_string_lossy().to_string(),
+        // (archive added below, except in enumerate mode)
         "--retries".to_string(),
         "3".to_string(),
         "--sleep-429".to_string(),
         "10".to_string(),
-        "--exec".to_string(),
-        "echo FILE_OK:{_path}".to_string(),
+        // Round 8: NO --exec shell marker. `echo FILE_OK:{_path}` ran
+        // through cmd.exe, which wrote the description-bearing path
+        // in the OEM codepage into our pipe; the reader died on the
+        // invalid UTF-8, the pipe closed, and gallery-dl's next
+        // print raised Errno 22, killing the stage (TikTok videos
+        // died at 7/~190). Landed files are counted from
+        // gallery-dl's own success lines + directory diff instead.
+        // ID-first filename with a short title cap + Windows-safe
+        // characters, so no description can make an invalid or
+        // over-long component. Archive keys are id-based, so
+        // incremental skipping is unaffected.
+        "--windows-filenames".to_string(),
     ];
+    if options.platform.eq_ignore_ascii_case("tiktok") {
+        // TikTok's title is the post description (Bengali/emoji/
+        // metacharacters); ID-first + 80-byte cap keeps the whole
+        // path well inside Windows limits. Other extractors keep
+        // their own filename fields (title may not exist there).
+        args.push("-f".to_string());
+        args.push("{id} {title[b:80]}.{extension}".to_string());
+    }
+    if !options.enumerate_only {
+        // Enumeration must count the TRUE total, including
+        // already-archived files, so no archive there.
+        args.push("--download-archive".to_string());
+        args.push(
+            options
+                .dest_dir
+                .join(GDL_ARCHIVE)
+                .to_string_lossy()
+                .to_string(),
+        );
+    }
+    if options.enumerate_only {
+        args.push("--simulate".to_string());
+        args.push("--print".to_string());
+        args.push("id:{id}".to_string());
+    }
+    if !options.skip_ids.is_empty() {
+        let ids = options
+            .skip_ids
+            .iter()
+            .map(|id| format!("'{id}'"))
+            .collect::<Vec<_>>()
+            .join(",");
+        args.push("--filter".to_string());
+        args.push(format!("str(id) not in ({ids})"));
+    }
 
     // --abort N makes gallery-dl stop after N consecutive already-archived
     // items. It must ONLY be emitted when a caller explicitly asks for it
@@ -321,6 +372,55 @@ pub fn build_yt_dlp_args(options: &YtDlpArgsOptions) -> Vec<String> {
     args
 }
 
+/// Mirror of what the TikTok template + --windows-filenames produce,
+/// for the filename fixture: ID first, title capped at 80 BYTES on a
+/// char boundary, Windows-invalid characters replaced, trailing
+/// dots/spaces stripped, reserved device names defused. gallery-dl
+/// does the real naming; this pins the budget the template promises
+/// (prefix + name + ".part" stays <= ~240 chars).
+pub fn tiktok_filename(id: &str, title: &str, extension: &str) -> String {
+    let mut capped = String::new();
+    for c in title.chars() {
+        if capped.len() + c.len_utf8() > 80 {
+            break;
+        }
+        capped.push(c);
+    }
+    let cleaned: String = capped
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                || (c as u32) < 0x20
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).trim();
+    let stem = if cleaned.is_empty() {
+        id.to_string()
+    } else {
+        format!("{id} {cleaned}")
+    };
+    let stem = stem.trim_end_matches(['.', ' ']).to_string();
+    const RESERVED: &[&str] = &[
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    let stem = if RESERVED.contains(&stem.to_ascii_lowercase().as_str()) {
+        format!("_{stem}")
+    } else {
+        stem
+    };
+    if extension.is_empty() {
+        stem
+    } else {
+        format!("{stem}.{extension}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +441,8 @@ mod tests {
             proxy: None,
             skip_replies: None,
             abort_after_duplicates: None,
+            skip_ids: &[],
+            enumerate_only: false,
         };
 
         let args = build_gallery_dl_args(&opts);
@@ -370,6 +472,8 @@ mod tests {
             proxy: None,
             skip_replies: Some(true),
             abort_after_duplicates: None,
+            skip_ids: &[],
+            enumerate_only: false,
         };
 
         let args = build_gallery_dl_args(&opts);
@@ -422,6 +526,8 @@ mod tests {
             proxy: None,
             skip_replies: None,
             abort_after_duplicates: None,
+            skip_ids: &[],
+            enumerate_only: false,
         };
 
         let args = build_gallery_dl_args(&opts);
@@ -458,6 +564,8 @@ mod tests {
             proxy: None,
             skip_replies: None,
             abort_after_duplicates: None,
+            skip_ids: &[],
+            enumerate_only: false,
         };
         let args = build_gallery_dl_args(&opts);
         assert!(
@@ -481,6 +589,8 @@ mod tests {
             proxy: None,
             skip_replies: None,
             abort_after_duplicates: Some(5),
+            skip_ids: &[],
+            enumerate_only: false,
         };
 
         let args = build_gallery_dl_args(&opts);
@@ -552,6 +662,8 @@ mod tests {
             proxy: None,
             skip_replies: None,
             abort_after_duplicates: None,
+            skip_ids: &[],
+            enumerate_only: false,
         };
 
         let args = build_gallery_dl_args(&opts);
@@ -605,5 +717,98 @@ mod tests {
             args[browser_cookie_pos.unwrap() + 1],
             "firefox:/profiles/default"
         );
+    }
+
+    #[test]
+    fn test_gallery_dl_args_no_shell_exec_and_safe_tiktok_template() {
+        let dest = PathBuf::from("D:/Libreget Downloads/Nami Downloads/Nami/TikTok/creator/videos");
+        let skip = vec!["111".to_string(), "222".to_string()];
+        let opts = GalleryDlArgsOptions {
+            dest_dir: &dest,
+            content_type: "videos",
+            platform: "tiktok",
+            clean_url: "https://www.tiktok.com/@creator",
+            username: "creator",
+            cookie_path: None,
+            browser_cookie_arg: None,
+            custom_ua: None,
+            proxy: None,
+            skip_replies: None,
+            abort_after_duplicates: None,
+            skip_ids: &skip,
+            enumerate_only: false,
+        };
+        let args = build_gallery_dl_args(&opts);
+        assert!(
+            !args.contains(&"--exec".to_string()),
+            "no shell marker: {args:?}"
+        );
+        assert!(!args.iter().any(|a| a.contains("FILE_OK")));
+        assert!(args.contains(&"--windows-filenames".to_string()));
+        assert!(args.contains(&"{id} {title[b:80]}.{extension}".to_string()));
+        assert!(args.iter().any(|a| a == "str(id) not in ('111','222')"));
+    }
+
+    #[test]
+    fn test_gallery_dl_enumerate_args() {
+        let dest = PathBuf::from("C:/dl/videos");
+        let opts = GalleryDlArgsOptions {
+            dest_dir: &dest,
+            content_type: "videos",
+            platform: "tiktok",
+            clean_url: "https://www.tiktok.com/@creator",
+            username: "creator",
+            cookie_path: None,
+            browser_cookie_arg: None,
+            custom_ua: None,
+            proxy: None,
+            skip_replies: None,
+            abort_after_duplicates: None,
+            skip_ids: &[],
+            enumerate_only: true,
+        };
+        let args = build_gallery_dl_args(&opts);
+        assert!(args.contains(&"--simulate".to_string()));
+        assert!(args.contains(&"id:{id}".to_string()));
+    }
+
+    #[test]
+    fn test_tiktok_filename_fixture() {
+        let prefix =
+            "D:\\Libreget Downloads\\Nami Downloads\\Nami\\TikTok\\mumtahinaaaaa\\videos\\";
+        let cases = [
+            "ভালোবাসা 💖💖 অনেক অনেক ভালোবাসা তোমার জন্য প্রতিদিন নতুন ভিডিও দেখতে ফলো করো প্লিজ বন্ধুরা সবাই",
+            "a & b %PATH% ^ | \"quoted\" <tag> : * ? / \\ done...",
+            "CON",
+            "trailing dots and spaces...   ",
+            "emoji 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "line\nbreak\ttab",
+            "",
+        ];
+        for title in cases {
+            let name = tiktok_filename("7681355655264931080", title, "mp4");
+            assert!(name.starts_with("7681355655264931080"), "{name}");
+            assert!(name.ends_with(".mp4"), "{name}");
+            assert!(
+                !name.chars().any(|c| matches!(
+                    c,
+                    '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+                ) || (c as u32) < 0x20),
+                "invalid char in {name:?}"
+            );
+            let stem = name.trim_end_matches(".mp4");
+            assert!(!stem.ends_with('.') && !stem.ends_with(' '), "{name:?}");
+            assert!(
+                name.len() <= 19 + 1 + 80 + 4,
+                "component budget: {} {name}",
+                name.len()
+            );
+            assert!(
+                prefix.len() + name.len() + ".part".len() <= 240,
+                "path budget: {}",
+                prefix.len() + name.len()
+            );
+        }
+        assert_eq!(tiktok_filename("123", "", "mp4"), "123.mp4");
     }
 }

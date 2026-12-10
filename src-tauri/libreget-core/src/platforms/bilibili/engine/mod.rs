@@ -99,9 +99,9 @@ pub async fn run_single(
     let total_size_hint = agg_total_video + agg_total_audio;
     tokio::spawn(async move {
         while let Some(p) = video_rx.recv().await {
-            let scaled = scale_progress(p.percent, 0, total_streams);
+            let scaled = p.percent.map(|pct| scale_progress(pct, 0, total_streams));
             let _ = progress_video
-                .send(ProgressUpdate::rich(
+                .send(ProgressUpdate::rich_opt(
                     scaled,
                     p.downloaded_bytes,
                     Some(total_size_hint.max(1)),
@@ -140,9 +140,9 @@ pub async fn run_single(
         let progress_audio = progress.clone();
         tokio::spawn(async move {
             while let Some(p) = audio_rx.recv().await {
-                let scaled = scale_progress(p.percent, 1, total_streams);
+                let scaled = p.percent.map(|pct| scale_progress(pct, 1, total_streams));
                 let _ = progress_audio
-                    .send(ProgressUpdate::rich(
+                    .send(ProgressUpdate::rich_opt(
                         scaled,
                         p.downloaded_bytes,
                         Some(total_size_hint.max(1)),
