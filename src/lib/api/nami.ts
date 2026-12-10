@@ -75,6 +75,14 @@ export interface DownloadResult {
   stages?: StageResult[];
   /** True when the download finished but at least one stage is partial. */
   partial?: boolean;
+  /** Round 8 final accounting (defensive: any may be absent). */
+  posts_total?: number | null;
+  posts_checked?: number | null;
+  files_total?: number | null;
+  files_landed?: number | null;
+  files_skipped?: number | null;
+  files_failed?: number | null;
+  failed_ids?: readonly (string | number)[] | null;
 }
 
 export interface DownloadProgress {
@@ -86,6 +94,19 @@ export interface DownloadProgress {
   posts_checked?: number | null;
   skipped_count?: number;
   failed_count?: number;
+  /**
+   * Round 8 honest-progress contract (all defensive/optional):
+   * totals only when truly known, percent null when no true total
+   * exists — the card then shows counts, never an invented number.
+   */
+  posts_total?: number | null;
+  files_total?: number | null;
+  files_landed?: number | null;
+  files_skipped?: number | null;
+  files_failed?: number | null;
+  failed_ids?: readonly (string | number)[] | null;
+  current_file?: string | null;
+  percent?: number | null;
 }
 
 export interface AppSettings {
@@ -159,6 +180,15 @@ export async function runGalleryDlDownload(
 
 export async function cancelDownload(downloadId: string): Promise<string> {
   return await invoke<string>('nami_cancel_download', { downloadId });
+}
+
+/**
+ * Round 8 (finding 53): retry a failed/cancelled download from its
+ * card. The backend makes this resumable for Nami pulls too — a
+ * failed profile pull must never dead-end at "cannot be retried".
+ */
+export async function retryDownloadCommand(downloadId: number): Promise<void> {
+  await invoke('retry_download', { downloadId });
 }
 
 export async function listenToDownloadProgress(

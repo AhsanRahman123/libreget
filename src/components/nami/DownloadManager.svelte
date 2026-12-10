@@ -16,6 +16,10 @@
     getStage,
     getStageIndex,
     getStageTotal,
+    getPostsTotal,
+    getFilesTotal,
+    getCurrentFile,
+    retryNamiPull,
     getLastMessage,
     getStatus,
     getStatusType,
@@ -44,6 +48,12 @@
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import { t } from '$lib/i18n';
+  import { namiStageKey } from '$lib/download-progress';
+  import UndoCancelBar from '$components/downloads/UndoCancelBar.svelte';
+  import { showUndoBar, takeUndoBar } from '$lib/stores/undo-cancel-store.svelte';
+  import { performUndoCancel, bulkErrorSummary } from '$lib/undo-cancel';
+  import { invoke } from '@tauri-apps/api/core';
+  import { markGenericRestored, removeDownload } from '$lib/stores/download-store.svelte';
 
   interface Props {
     onSwitchToProfiles?: () => void;
@@ -90,6 +100,13 @@
   let stage = $derived(getStage());
   let stageIndex = $derived(getStageIndex());
   let stageTotal = $derived(getStageTotal());
+  let postsTotal = $derived(getPostsTotal());
+  let filesTotal = $derived(getFilesTotal());
+  let currentFile = $derived(getCurrentFile());
+  let stageWords = $derived.by(() => {
+    const key = namiStageKey(stage);
+    return key ? ($t(key) as string) : (stage ?? '');
+  });
   let lastMessage = $derived(getLastMessage());
   let status = $derived(getStatus());
   let statusType = $derived(getStatusType());
@@ -344,7 +361,30 @@
   }
 
   async function handleStop() {
-    await stopStoreDownload();
+    const stopped = await stopStoreDownload();
+    // Round 8 (finding 68): stopping a pull offers Undo, like every
+    // other cancel surface.
+    if (stopped.length > 0) showUndoBar(stopped, { namiIds: stopped });
+  }
+
+  async function handleUndoCancel() {
+    const bar = takeUndoBar();
+    if (!bar) return;
+    const result = await performUndoCancel(bar, {
+      undoBackend: (ids) => invoke<number[]>('undo_cancel_downloads', { ids }),
+      restoreTelegram: async () => {
+        throw new Error($t('common.error') as string);
+      },
+      retryNami: async (id) => {
+        const how = await retryNamiPull(id);
+        if (how === 'restarted') removeDownload(id);
+      },
+      markRestored: (id) => markGenericRestored(id),
+    });
+    const summary = bulkErrorSummary(result.errors);
+    if (summary) {
+      showToast('error', `${$t('downloads.bulk_undo_failed', { count: summary.count })} — ${summary.first}`);
+    }
   }
 
   function clearStatus() {
@@ -563,22 +603,30 @@
 
         {#if downloading}
           <div class="nami-live-status" role="status" aria-live="polite">
-            {#if stage && stageTotal && stageTotal > 1 && stageIndex !== null}
-              <span>{$t('nami.live_stage_of', { index: stageIndex, total: stageTotal, stage })}</span>
-            {:else if stage}
-              <span>{$t('nami.live_stage', { stage })}</span>
-            {:else}
-              <span>Checking posts...</span>
-            {/if}
-            {#if postsChecked > 0}
+            <span>
+              {stageWords}
+              {#if stageTotal && stageTotal > 1 && stageIndex !== null}
+                · {$t('nami.live_stage_index', { index: stageIndex, total: stageTotal })}
+              {/if}
+            </span>
+            {#if postsTotal !== null}
+              <span>{$t('nami.live_checked_of', { checked: postsChecked, total: postsTotal })}</span>
+              <span>{$t('nami.live_posts_left', { count: Math.max(0, postsTotal - postsChecked) })}</span>
+            {:else if postsChecked > 0}
               <span>{$t('nami.live_checked', { count: postsChecked })}</span>
             {/if}
-            <span>{$t('nami.live_files_so_far', { count: filesDownloaded })}</span>
+            <span>{$t('nami.live_landed', { count: filesDownloaded })}</span>
             {#if skippedCount > 0}
               <span>{$t('nami.live_skipped', { count: skippedCount })}</span>
             {/if}
             {#if failedCount > 0}
               <span>{$t('nami.live_failed', { count: failedCount })}</span>
+            {/if}
+            {#if filesTotal !== null}
+              <span>{$t('nami.live_files_left', { count: Math.max(0, filesTotal - filesDownloaded - skippedCount - failedCount) })}</span>
+            {/if}
+            {#if currentFile}
+              <span title={currentFile}>{$t('nami.live_current_file', { file: currentFile })}</span>
             {/if}
             {#if lastMessage}
               <span>{lastMessage}</span>
@@ -588,6 +636,8 @@
       </div>
     </section>
   {/if}
+
+  <UndoCancelBar onUndo={handleUndoCancel} />
 
   <!-- Clean Saved Profiles Section (When URL bar is empty) -->
   {#if !url.trim()}

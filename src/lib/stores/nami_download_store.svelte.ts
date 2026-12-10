@@ -1,11 +1,14 @@
 import {
-  runGalleryDlDownload,
   cancelDownload,
   listenToDownloadProgress,
-  generateDownloadId,
+  retryDownloadCommand,
   type DownloadProgress,
   type DownloadResult,
 } from "$lib/api/nami";
+import {
+  deriveNamiProgress,
+  type NamiPullInfo,
+} from "$lib/download-progress";
 import { parseProfileUrl } from "$lib/utils/nami_parser";
 import { dispatchMultiTierDownload } from "$lib/nami/dispatcher";
 import {
@@ -35,15 +38,30 @@ interface ActiveNamiTask {
   downloadId: string;
   title: string;
   platform: string;
-  filesDownloaded: number;
-  postsChecked: number;
-  skippedCount: number;
-  failedCount: number;
-  stage: string | null;
-  stageIndex: number | null;
-  stageTotal: number | null;
+  /** Round 8: full honest accounting for the card. */
+  info: NamiPullInfo | null;
   lastMessage: string;
   unlisten?: () => void;
+}
+
+/**
+ * Round 8 (finding 53): everything needed to resume a pull from its
+ * card, kept per queue id after the run ends. Card retry first asks
+ * the backend's resumable retry command; if that cannot take the
+ * pull, the pull restarts here — the archive makes it incremental,
+ * so already-saved files are skipped, never re-downloaded.
+ */
+interface NamiRetryParams {
+  url: string;
+  outputDir: string;
+  cookiesFile: string;
+  contentType: string;
+  creatorMeta?: CreatorMetaSnapshot | null;
+}
+const retryParamsByQueueId = new Map<number, NamiRetryParams>();
+
+export function hasNamiRetryParams(queueId: number): boolean {
+  return retryParamsByQueueId.has(queueId);
 }
 
 let draft = $state<NamiDraft>({
@@ -61,6 +79,9 @@ let latestFailedCount = $state(0);
 let latestStage = $state<string | null>(null);
 let latestStageIndex = $state<number | null>(null);
 let latestStageTotal = $state<number | null>(null);
+let latestPostsTotal = $state<number | null>(null);
+let latestFilesTotal = $state<number | null>(null);
+let latestCurrentFile = $state<string | null>(null);
 let latestMessage = $state("");
 let status = $state("");
 let statusType = $state<StatusType>("info");
@@ -118,6 +139,18 @@ export function getLastMessage(): string {
   return latestMessage;
 }
 
+export function getPostsTotal(): number | null {
+  return latestPostsTotal;
+}
+
+export function getFilesTotal(): number | null {
+  return latestFilesTotal;
+}
+
+export function getCurrentFile(): string | null {
+  return latestCurrentFile;
+}
+
 export function getStatus(): string {
   return status;
 }
@@ -166,6 +199,14 @@ export async function startDownload(
     ? `${creatorMeta.name} (${creatorMeta.handle}) - ${creatorMeta.platformName || currentPlatform} Profile Archive`
     : `${cleanUrl} - Profile Archive`;
 
+  retryParamsByQueueId.set(qId, {
+    url: cleanUrl,
+    outputDir: cleanOutputDir,
+    cookiesFile: cleanCookiesFile,
+    contentType,
+    creatorMeta,
+  });
+
   registerGenericDownload(
     qId,
     currentTitle,
@@ -174,7 +215,7 @@ export async function startDownload(
     creatorMeta?.handle || null,
     "image",
     false,
-    { status: "downloading", externalKey: id },
+    { status: "downloading", externalKey: id, namiPull: true },
   );
 
   const task: ActiveNamiTask = {
@@ -182,13 +223,7 @@ export async function startDownload(
     downloadId: id,
     title: currentTitle,
     platform: currentPlatform,
-    filesDownloaded: 0,
-    postsChecked: 0,
-    skippedCount: 0,
-    failedCount: 0,
-    stage: null,
-    stageIndex: null,
-    stageTotal: null,
+    info: null,
     lastMessage: "",
   };
 
@@ -202,57 +237,39 @@ export async function startDownload(
         task.lastMessage = progressData.message.trim();
         latestMessage = task.lastMessage;
       }
-      if (typeof progressData.files_downloaded === "number" && progressData.files_downloaded >= 0) {
-        task.filesDownloaded = progressData.files_downloaded;
-        latestFilesDownloaded = task.filesDownloaded;
-      }
-      if (progressData.stage) {
-        task.stage = progressData.stage;
-        latestStage = task.stage;
-      }
-      if (typeof progressData.stage_index === "number") {
-        task.stageIndex = progressData.stage_index;
-        latestStageIndex = task.stageIndex;
-      }
-      if (typeof progressData.stage_total === "number") {
-        task.stageTotal = progressData.stage_total;
-        latestStageTotal = task.stageTotal;
-      }
-      if (typeof progressData.posts_checked === "number" && progressData.posts_checked > 0) {
-        task.postsChecked = progressData.posts_checked;
-        latestPostsChecked = task.postsChecked;
-      }
-      if (typeof progressData.skipped_count === "number") {
-        task.skippedCount = progressData.skipped_count;
-        latestSkippedCount = task.skippedCount;
-      }
-      if (typeof progressData.failed_count === "number") {
-        task.failedCount = progressData.failed_count;
-        latestFailedCount = task.failedCount;
-      }
+      // Round 8 honest progress: percent only with a true total
+      // (backend percent or known file total); otherwise null and
+      // the card shows counts. The old files/posts-checked formula
+      // mixed units, pinned at 99 and walked backwards — gone.
+      const derived = deriveNamiProgress(task.info, progressData);
+      task.info = derived.info;
+      latestFilesDownloaded = derived.info.filesLanded;
+      latestPostsChecked = derived.info.postsChecked;
+      latestSkippedCount = derived.info.filesSkipped;
+      latestFailedCount = derived.info.filesFailed;
+      latestStage = derived.info.stage;
+      latestStageIndex = derived.info.stageIndex;
+      latestStageTotal = derived.info.stageTotal;
+      latestPostsTotal = derived.info.postsTotal;
+      latestFilesTotal = derived.info.filesTotal;
+      latestCurrentFile = derived.info.currentFile;
 
-      // Real share of the enumerated posts already accounted for.
-      // Before enumeration reports a total, there is no honest
-      // percent yet, so the card shows counts and stays at zero.
-      const percent =
-        task.postsChecked > 0
-          ? Math.min(99, ((task.filesDownloaded + task.skippedCount) / task.postsChecked) * 100)
-          : 0;
-      const stagePrefix = task.stageTotal && task.stageTotal > 1 && task.stageIndex !== null
-        ? `[${task.stageIndex}/${task.stageTotal}] `
-        : "";
+      const stagePrefix =
+        derived.info.stageTotal && derived.info.stageTotal > 1 && derived.info.stageIndex !== null
+          ? `[${derived.info.stageIndex}/${derived.info.stageTotal}] `
+          : "";
 
       upsertGenericProgress(
         qId,
         task.title,
         task.platform,
-        percent,
+        derived.percent,
         0,
         0,
         null,
-        stagePrefix + (progressData.message || "Archiving profile..."),
+        stagePrefix + (derived.info.stage || "checking"),
         null,
-        { fileCount: task.filesDownloaded },
+        { fileCount: derived.info.filesLanded, nami: derived.info, namiPull: true },
       );
     });
     task.unlisten = taskUnlisten;
@@ -270,20 +287,35 @@ export async function startDownload(
       },
     });
 
+    // Final accounting for the finished card: posts total vs
+    // landed/skipped/failed (with ids), verifiable against the
+    // profile's own post count.
+    const finalInfo = deriveNamiProgress(task.info, {
+      posts_total: result.posts_total,
+      posts_checked: result.posts_checked,
+      files_total: result.files_total,
+      files_landed: result.files_landed ?? result.files_count,
+      files_skipped: result.files_skipped,
+      files_failed: result.files_failed,
+      failed_ids: result.failed_ids,
+      stage: "finishing",
+    }, { finished: true }).info;
+    task.info = finalInfo;
+
     if (result.cancelled) {
-      markGenericComplete(qId, false, "Download cancelled", cleanOutputDir, result.files_count);
+      markGenericComplete(qId, false, "Download cancelled", cleanOutputDir, result.files_count, null, finalInfo);
     } else if (result.success) {
-      markGenericComplete(qId, true, undefined, cleanOutputDir, result.files_count);
+      markGenericComplete(qId, true, undefined, cleanOutputDir, result.files_count, null, finalInfo);
     } else {
       const lines = (result.message || "Download failed").split("\n");
       const errHeader = lines[0] || "Download failed";
-      markGenericComplete(qId, false, errHeader, cleanOutputDir, result.files_count);
+      markGenericComplete(qId, false, errHeader, cleanOutputDir, result.files_count, null, finalInfo);
     }
 
     return result;
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
-    markGenericComplete(qId, false, msg, cleanOutputDir, 0);
+    markGenericComplete(qId, false, msg, cleanOutputDir, task.info?.filesLanded ?? 0, null, task.info);
     return null;
   } finally {
     if (taskUnlisten) {
@@ -296,23 +328,31 @@ export async function startDownload(
   }
 }
 
-export async function stopDownload(targetId?: string) {
+/**
+ * Stop one pull (by download id) or every active pull. Returns the
+ * queue ids stopped, so the caller can offer Undo (round 8: every
+ * cancel surface shows the Undo bar).
+ */
+export async function stopDownload(targetId?: string): Promise<number[]> {
   if (targetId) {
     const task = activeTasks.get(targetId);
     if (task) {
-      markGenericComplete(task.queueId, false, "Download cancelled");
+      markGenericComplete(task.queueId, false, "Download cancelled", undefined, task.info?.filesLanded, null, task.info);
       try {
         await cancelDownload(targetId);
       } catch (error) {
         console.error(`Failed to cancel download ${targetId}:`, error);
       }
+      return [task.queueId];
     }
-    return;
+    return [];
   }
 
   cancelling = true;
+  const stopped: number[] = [];
   for (const [id, task] of activeTasks) {
-    markGenericComplete(task.queueId, false, "Download cancelled");
+    markGenericComplete(task.queueId, false, "Download cancelled", undefined, task.info?.filesLanded, null, task.info);
+    stopped.push(task.queueId);
     try {
       await cancelDownload(id);
     } catch (error) {
@@ -320,4 +360,38 @@ export async function stopDownload(targetId?: string) {
     }
   }
   cancelling = false;
+  return stopped;
+}
+
+/**
+ * Round 8 (finding 53): resume a failed/cancelled Nami pull from its
+ * card — no "Download cannot be retried" dead end. First the
+ * backend's resumable retry command; if it cannot take this pull
+ * (e.g. a purely frontend-registered citizen), restart the pull here
+ * with its original parameters. The per-stage archive makes the
+ * restart incremental: already-saved files are skipped.
+ * Throws only when neither path can run.
+ */
+export async function retryNamiPull(
+  queueId: number,
+): Promise<"backend" | "restarted"> {
+  try {
+    await retryDownloadCommand(queueId);
+    return "backend";
+  } catch (backendError) {
+    const params = retryParamsByQueueId.get(queueId);
+    if (!params) throw backendError;
+    const result = await startDownload(
+      params.url,
+      params.outputDir,
+      params.cookiesFile,
+      params.contentType,
+      params.creatorMeta,
+    );
+    if (result === null) {
+      throw backendError;
+    }
+    // The restart registered a fresh card; caller removes the old one.
+    return "restarted";
+  }
 }

@@ -8,6 +8,7 @@
     type DownloadItem,
   } from "$lib/stores/download-store.svelte";
   import { formatBytes, formatSpeed, formatEta } from "$lib/download-format";
+  import { aggregatePercent, progressBarState } from "$lib/download-progress";
 
   const downloadsMap = $derived(getDownloads());
 
@@ -25,22 +26,13 @@
     activeItems.length > 0 && page.url.pathname !== "/downloads",
   );
 
-  const hasIndeterminate = $derived(
-    activeItems.some(
-      (item) =>
-        item.status === "downloading" &&
-        (item.percent <= 0 || item.queueKind === "image"),
-    ),
-  );
-
-  const avgPercent = $derived.by(() => {
-    if (activeItems.length === 0) return 0;
-    let sum = 0;
-    for (const item of activeItems) {
-      sum += Math.max(0, Math.min(100, item.percent || 0));
-    }
-    return sum / activeItems.length;
-  });
+  // Round 8 honest progress: the dock percent exists only when
+  // EVERY active item has a true total. One unknown total makes an
+  // average invented — the dock goes indeterminate and shows the
+  // true bytes/counts instead.
+  const avgPercent = $derived(aggregatePercent(activeItems.map((i) => i.percent)));
+  const barState = $derived(progressBarState(avgPercent, "downloading"));
+  const hasIndeterminate = $derived(barState.kind === "indeterminate");
 
   const totalSpeed = $derived.by(() => {
     let bps = 0;
@@ -116,8 +108,8 @@
     <div class="dock-progress-track" aria-hidden="true">
       <div
         class="dock-progress-fill"
-        class:indeterminate={hasIndeterminate && avgPercent <= 0}
-        style="width: {hasIndeterminate && avgPercent <= 0 ? '30%' : avgPercent.toFixed(1) + '%'}"
+        class:indeterminate={hasIndeterminate}
+        style="width: {barState.kind === 'determinate' ? barState.percent.toFixed(1) + '%' : '30%'}"
       ></div>
     </div>
 
@@ -134,10 +126,10 @@
 
     <div class="dock-right">
       <span class="dock-metrics">
-        {#if hasIndeterminate && avgPercent <= 0}
+        {#if barState.kind === "indeterminate"}
           <strong>&hellip;</strong>
         {:else}
-          <strong>{Math.round(avgPercent)}%</strong>
+          <strong>{barState.label}</strong>
         {/if}
         <span class="dock-sep">&middot;</span>
         <span>{bytesSummary}</span>

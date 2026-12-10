@@ -30,8 +30,15 @@
     sortHistoryRecords,
     type HistorySortKey,
   } from '$lib/nami/guidance';
+  import SortControl from '$components/downloads/SortControl.svelte';
+  import {
+    defaultSortDirection,
+    nextSortState,
+    type SortDirection,
+  } from '$lib/download-sort';
 
   const SORT_STORAGE_KEY = 'nami_history_sort';
+  const SORT_DIRECTION_KEY = 'nami_history_sort_direction';
 
   function loadSortPref(): HistorySortKey {
     try {
@@ -39,6 +46,14 @@
       if (isHistorySortKey(raw)) return raw;
     } catch {}
     return 'newest';
+  }
+
+  function loadSortDirectionPref(key: HistorySortKey): SortDirection {
+    try {
+      const raw = localStorage.getItem(SORT_DIRECTION_KEY);
+      if (raw === 'asc' || raw === 'desc') return raw;
+    } catch {}
+    return defaultSortDirection(key);
   }
 
   interface Props {
@@ -58,16 +73,22 @@
   const BATCH_SIZE = 30;
   let visibleCount = $state(BATCH_SIZE);
   let sortKey = $state<HistorySortKey>(loadSortPref());
-  let filteredRecords = $derived(sortHistoryRecords(getFilteredRecords(), sortKey));
+  let sortDirection = $state<SortDirection>(loadSortDirectionPref(sortKey));
+  let filteredRecords = $derived(
+    sortHistoryRecords(getFilteredRecords(), sortKey, sortDirection),
+  );
   let visibleRecords = $derived(filteredRecords.slice(0, visibleCount));
   let sentinelEl = $state<HTMLElement | null>(null);
   let failedImages = $state<Record<string, boolean>>({});
 
-  function setSortKey(key: string) {
-    if (!isHistorySortKey(key)) return;
-    sortKey = key;
+  // Two-way doors: clicking the active sort flips its direction.
+  function setSortKey(key: HistorySortKey) {
+    const next = nextSortState({ mode: sortKey, direction: sortDirection }, key);
+    sortKey = next.mode;
+    sortDirection = next.direction;
     try {
-      localStorage.setItem(SORT_STORAGE_KEY, key);
+      localStorage.setItem(SORT_STORAGE_KEY, sortKey);
+      localStorage.setItem(SORT_DIRECTION_KEY, sortDirection);
     } catch {}
   }
 
@@ -81,6 +102,7 @@
     getPlatformFilter();
     getSearchQuery();
     sortKey;
+    sortDirection;
     visibleCount = BATCH_SIZE;
   });
 
@@ -160,20 +182,19 @@
       {/each}
     </div>
 
-    <label class="hm-sort">
-      <span>{$t('nami.history_sort_label')}</span>
-      <select
-        class="hm-sort-select"
-        value={sortKey}
-        onchange={(e) => setSortKey((e.target as HTMLSelectElement).value)}
-      >
-        <option value="newest">{$t('nami.sort_newest')}</option>
-        <option value="oldest">{$t('nami.sort_oldest')}</option>
-        <option value="name">{$t('nami.sort_name')}</option>
-        <option value="size">{$t('nami.sort_size')}</option>
-        <option value="platform">{$t('nami.sort_platform')}</option>
-      </select>
-    </label>
+    <SortControl
+      label={$t('nami.history_sort_label') as string}
+      options={[
+        { value: 'newest', label: $t('nami.sort_newest') as string },
+        { value: 'oldest', label: $t('nami.sort_oldest') as string },
+        { value: 'name', label: $t('nami.sort_name') as string },
+        { value: 'size', label: $t('nami.sort_size') as string },
+        { value: 'platform', label: $t('nami.sort_platform') as string },
+      ]}
+      value={sortKey}
+      direction={sortDirection}
+      onSelect={setSortKey}
+    />
 
     <button
       type="button"
@@ -354,18 +375,6 @@
     justify-content: space-between;
     gap: var(--space-3);
     flex-wrap: wrap;
-  }
-
-  .hm-sort {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-sm);
-    color: var(--text-muted);
-  }
-
-  .hm-sort-select {
-    min-width: 140px;
   }
 
   .hm-search-row {

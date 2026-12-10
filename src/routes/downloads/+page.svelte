@@ -27,11 +27,25 @@
   import {
     clearScopeForFilter,
     countForClearScope,
-    loadDownloadSort,
-    saveDownloadSort,
+    loadDownloadSortState,
+    nextSortState,
+    saveDownloadSortState,
     sortDownloads,
     type DownloadSortMode,
+    type SortDirection,
   } from "$lib/download-sort";
+  import SortControl from "$components/downloads/SortControl.svelte";
+  import UndoCancelBar from "$components/downloads/UndoCancelBar.svelte";
+  import {
+    progressBarState,
+    namiFinalSummary,
+    namiStageKey,
+  } from "$lib/download-progress";
+  import { bulkErrorSummary, performUndoCancel } from "$lib/undo-cancel";
+  import {
+    showUndoBar,
+    takeUndoBar,
+  } from "$lib/stores/undo-cancel-store.svelte";
   import BatchSummary from "$components/downloads/BatchSummary.svelte";
   import PlatformIcon from "$components/icons/PlatformIcon.svelte";
   import QueueKindBadge from "$components/common/QueueKindBadge.svelte";
@@ -57,12 +71,15 @@
     toggleSelected,
   } from "$lib/download-selection";
   import { showsOriginLine } from "$lib/download-status-label";
-  import { cancelAllConfirmKey, undoSnapshot } from "$lib/cancel-all";
+  import { cancelAllConfirmKey } from "$lib/cancel-all";
   import { getLogActivity } from "$lib/stores/log-activity.svelte";
   import { locale as i18nLocale } from "$lib/i18n";
   import { get } from "svelte/store";
   import timeAgo from "$lib/time-ago";
-  import { stopDownload as stopNamiDownload } from "$lib/stores/nami_download_store.svelte";
+  import {
+    retryNamiPull,
+    stopDownload as stopNamiDownload,
+  } from "$lib/stores/nami_download_store.svelte";
   import {
     cancelAllTelegramTransfersLocal,
     cancelTelegramTransferLocal,
@@ -189,13 +206,16 @@
     [...downloads.values()].filter((d): d is GenericDownloadItem => d.kind === "generic")
   );
 
-  // One sort control for every section/tab (ITEM 6), persisted like the
-  // Telegram media sort (localStorage key).
-  let downloadSort = $state<DownloadSortMode>(loadDownloadSort());
+  // One sort control for every section/tab (ITEM 6), persisted.
+  // Round 8 two-way doors (finding 66): clicking the active sort
+  // flips ascending/descending; the arrow shows the direction.
+  let sortState = $state(loadDownloadSortState());
+  let downloadSort = $derived(sortState.mode);
+  let sortDirection = $derived<SortDirection>(sortState.direction);
 
   function setDownloadSort(mode: DownloadSortMode) {
-    downloadSort = mode;
-    saveDownloadSort(mode);
+    sortState = nextSortState(sortState, mode);
+    saveDownloadSortState(sortState);
   }
 
   let grouped = $derived.by(() => {
@@ -219,17 +239,17 @@
     }
 
     return {
-      active: sortDownloads(active, downloadSort),
-      paused: sortDownloads(paused, downloadSort),
+      active: sortDownloads(active, downloadSort, sortDirection),
+      paused: sortDownloads(paused, downloadSort, sortDirection),
       // P-ui (round 3): the Queued section is the engine's real waiting
       // line — it renders in queue (start) order, exactly as the store
       // received it from queue-state sync. The sort control must NOT
       // reorder it: drag-reorder computes the new order from this list,
       // and the engine starts items in this order.
       queued,
-      finished: sortDownloads(finished, downloadSort),
-      errored: sortDownloads(errored, downloadSort),
-      completed: sortDownloads(completed, downloadSort),
+      finished: sortDownloads(finished, downloadSort, sortDirection),
+      errored: sortDownloads(errored, downloadSort, sortDirection),
+      completed: sortDownloads(completed, downloadSort, sortDirection),
     };
   });
 
@@ -335,12 +355,33 @@
       : selectAllVisible(selectedIds, visibleIds);
   }
 
+  // Bulk actions report ONE summary toast, never one error per item
+  // (finding 67.6: bulk Resume on cancelled items spammed toasts).
+  function toastBulkErrors(errors: string[], actionKey: string) {
+    const summary = bulkErrorSummary(errors);
+    if (!summary) return;
+    showToast(
+      "error",
+      `${$t(actionKey, { count: summary.count })} — ${summary.first}`,
+    );
+  }
+
   async function bulkPause() {
-    for (const id of [...bulkIds]) await pauseDownload(id);
+    const errors: string[] = [];
+    for (const id of [...bulkIds]) {
+      const err = await pauseDownload(id, true);
+      if (err) errors.push(err);
+    }
+    toastBulkErrors(errors, "downloads.bulk_pause_failed");
   }
 
   async function bulkResume() {
-    for (const id of [...bulkIds]) await resumeDownload(id);
+    const errors: string[] = [];
+    for (const id of [...bulkIds]) {
+      const err = await resumeDownload(id, true);
+      if (err) errors.push(err);
+    }
+    toastBulkErrors(errors, "downloads.bulk_resume_failed");
   }
 
   function telegramKeyFor(id: number): string | null {
@@ -350,6 +391,13 @@
       : null;
   }
 
+  function namiIdsFor(ids: readonly number[]): number[] {
+    return ids.filter((id) => {
+      const item = getDownloads().get(id);
+      return item?.kind === "generic" && !!item.namiPull;
+    });
+  }
+
   async function bulkCancel() {
     const ids = [...bulkIds];
     const telegramKeys: Record<number, string> = {};
@@ -357,23 +405,25 @@
       const key = telegramKeyFor(id);
       if (key) telegramKeys[id] = key;
     }
+    const namiIds = namiIdsFor(ids);
     for (const id of ids) await cancelGenericDownload(id, false);
-    showUndoBar(ids, telegramKeys);
+    showUndoBar(ids, { telegramKeys, namiIds });
   }
 
   async function bulkDeleteWithFiles() {
     const targets = visibleGenericItems.filter((i) => bulkIds.includes(i.id));
     if (targets.length === 0) return;
     if (!confirm($t("downloads.bulk_delete_confirm", { count: targets.length }) as string)) return;
+    const errors: string[] = [];
     for (const item of targets) {
       try {
         await invoke("delete_queue_download_with_file", { downloadId: item.id });
         removeDownload(item.id);
       } catch (e: any) {
-        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-        showToast("error", msg);
+        errors.push(typeof e === "string" ? e : e.message ?? ($t("common.error") as string));
       }
     }
+    toastBulkErrors(errors, "downloads.bulk_delete_failed");
     selectedIds = new Set();
   }
 
@@ -421,9 +471,11 @@
       } catch {
         // Local state already truthful; plugin may be absent.
       }
-      if (offerUndo) showUndoBar([id], { [id]: tgKey });
+      if (offerUndo) showUndoBar([id], { telegramKeys: { [id]: tgKey } });
       return;
     }
+    const item = getDownloads().get(id);
+    const isNami = item?.kind === "generic" && !!item.namiPull;
     // Optimistic ack (ITEM 13ii): the item shows Cancelled in the same tick;
     // the store treats Cancelled as terminal, so the killed process's late
     // error can never flip it to Error afterwards.
@@ -434,15 +486,24 @@
       // Marked locally
     }
     try {
-      await stopNamiDownload(String(id));
+      // The Nami task key is the citizen's external key (profile pulls
+      // register under their download id, not the queue id).
+      const namiKey =
+        item?.kind === "generic" && item.externalKey ? item.externalKey : String(id);
+      await stopNamiDownload(namiKey);
     } catch {
       // Ignore if not a nami task
     }
-    // Round 6 (item 4): every individual cancel offers its Undo.
-    if (offerUndo) showUndoBar([id]);
+    // Round 6 (item 4) + round 8 (finding 68): every individual
+    // cancel offers its Undo, Nami pulls included.
+    if (offerUndo) showUndoBar([id], { namiIds: isNami ? [id] : [] });
   }
 
-  async function pauseDownload(id: number) {
+  /**
+   * Pause one download. Returns an error message instead of toasting
+   * when `quiet` (bulk actions summarise into one toast).
+   */
+  async function pauseDownload(id: number, quiet = false): Promise<string | null> {
     const tgKey = telegramKeyFor(id);
     if (tgKey) {
       setTelegramTransferPaused(tgKey, true);
@@ -452,23 +513,26 @@
         if (!ok) throw new Error($t("common.error") as string);
       } catch (e: any) {
         setTelegramTransferPaused(tgKey, false);
-        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-        showToast("error", msg);
+        const msg = typeof e === "string" ? e : e.message ?? ($t("common.error") as string);
+        if (!quiet) showToast("error", msg);
+        return msg;
       }
-      return;
+      return null;
     }
     // Optimistic ack (ITEM 13ii): show Paused in the same tick. The backend
     // now accepts pause in every phase, starting/connecting included.
     markGenericPaused(id);
     try {
       await invoke("pause_download", { downloadId: id });
+      return null;
     } catch (e: any) {
-      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-      showToast("error", msg);
+      const msg = typeof e === "string" ? e : e.message ?? ($t("common.error") as string);
+      if (!quiet) showToast("error", msg);
+      return msg;
     }
   }
 
-  async function resumeDownload(id: number) {
+  async function resumeDownload(id: number, quiet = false): Promise<string | null> {
     const tgKey = telegramKeyFor(id);
     if (tgKey) {
       setTelegramTransferPaused(tgKey, false);
@@ -477,16 +541,19 @@
         if (!ok) throw new Error($t("common.error") as string);
       } catch (e: any) {
         setTelegramTransferPaused(tgKey, true);
-        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-        showToast("error", msg);
+        const msg = typeof e === "string" ? e : e.message ?? ($t("common.error") as string);
+        if (!quiet) showToast("error", msg);
+        return msg;
       }
-      return;
+      return null;
     }
     try {
       await invoke("resume_download", { downloadId: id });
+      return null;
     } catch (e: any) {
-      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-      showToast("error", msg);
+      const msg = typeof e === "string" ? e : e.message ?? ($t("common.error") as string);
+      if (!quiet) showToast("error", msg);
+      return msg;
     }
   }
 
@@ -498,6 +565,21 @@
       try {
         const ok = await telegramResumeTransfer(tgKey);
         if (!ok) throw new Error($t("common.error") as string);
+      } catch (e: any) {
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
+      return;
+    }
+    const item = getDownloads().get(id);
+    if (item?.kind === "generic" && item.namiPull) {
+      // Round 8 (finding 53): a failed Nami pull resumes from its
+      // card — backend resumable retry first, incremental restart
+      // as the fallback. Never "Download cannot be retried".
+      try {
+        const how = await retryNamiPull(id);
+        if (how === "restarted") removeDownload(id);
+        else markGenericRestored(id);
       } catch (e: any) {
         const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
         showToast("error", msg);
@@ -773,72 +855,62 @@
     } catch {
       // Telegram plugin absent: backend cancel already done.
     }
-    if (ids.length > 0) showUndoBar(ids, telegramKeys);
+    // Nami profile pulls are citizens too: Cancel all stops them,
+    // and they join the same Undo snapshot.
+    let namiIds: number[] = [];
+    try {
+      namiIds = await stopNamiDownload();
+      for (const id of namiIds) {
+        if (!ids.includes(id)) ids.push(id);
+        markGenericCancelled(id);
+      }
+    } catch {
+      // No active Nami pull.
+    }
+    // Round 8 (finding 68): the Undo bar appears after EVERY Cancel
+    // all, including when the cancelled set holds Telegram or Nami
+    // items. State is shared (undo-cancel-store) so the bar also
+    // shows for cancels made on other pages.
+    if (ids.length > 0) showUndoBar(ids, { telegramKeys, namiIds });
   }
 
-  // ── Round 6 (item 4): Undo cancel ────────────────────────────────
-  // One undo bar serves Cancel all, bulk cancel and single cancels:
-  // it holds the snapshot of ids the action stopped, and Undo hands
-  // exactly those ids to the backend, which restores the ones still
-  // Cancelled. The bar dismisses itself after a while; the cancelled
-  // cards keep their own retry button after that.
-  let undoBar = $state<{
-    ids: number[];
-    count: number;
-    telegramKeys: Record<number, string>;
-  } | null>(null);
-
-  // Round 7: the bar stays until Undo is pressed or it is closed —
-  // the 20-second whisper was easy to miss entirely (Pranto found it
-  // late on FIXED6). A cancel the user might want back does not expire.
-  function showUndoBar(
-    ids: readonly number[],
-    telegramKeys: Record<number, string> = {},
-  ) {
-    const snap = undoSnapshot(ids);
-    if (!snap) return;
-    undoBar = { ...snap, telegramKeys };
-  }
-
-  function dismissUndoBar() {
-    undoBar = null;
-  }
-
+  // ── Round 6 (item 4) + round 8 (finding 68): Undo cancel ────────
+  // One shared undo bar serves Cancel all, bulk cancel, single
+  // cancels and Nami stops. Undo restores exactly the snapshot's
+  // ids, each through its owner: backend queue, Telegram plugin, or
+  // resumable Nami retry. Failures summarise into one toast.
   async function undoCancel() {
-    const bar = undoBar;
+    const bar = takeUndoBar();
     if (!bar) return;
-    dismissUndoBar();
-    const backendIds: number[] = [];
-    const telegramIds: { id: number; key: string }[] = [];
+    // Fill in Telegram keys the snapshot may not carry (cancel made
+    // before the citizen registered its key).
+    const telegramKeys = { ...bar.telegramKeys };
     for (const id of bar.ids) {
-      const key = bar.telegramKeys[id] ?? telegramKeyFor(id);
-      if (key) telegramIds.push({ id, key });
-      else backendIds.push(id);
-    }
-    if (backendIds.length > 0) {
-      try {
-        const restored = await invoke<number[]>("undo_cancel_downloads", {
-          ids: backendIds,
-        });
-        // Un-latch exactly the cards the backend restored, so they show
-        // their true status (Queued/Active/Completed) instead of
-        // ghosting as "Cancelled" while they run.
-        for (const id of restored ?? []) markGenericRestored(id);
-      } catch (e: any) {
-        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-        showToast("error", msg);
+      if (!(id in telegramKeys)) {
+        const key = telegramKeyFor(id);
+        if (key) telegramKeys[id] = key;
       }
     }
-    for (const { id, key } of telegramIds) {
-      restoreTelegramTransferLocal(key);
-      markGenericRestored(id);
-      try {
-        await telegramResumeTransfer(key);
-      } catch (e: any) {
-        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-        showToast("error", msg);
-      }
-    }
+    const result = await performUndoCancel(
+      { ...bar, telegramKeys },
+      {
+        undoBackend: (ids) =>
+          invoke<number[]>("undo_cancel_downloads", { ids }),
+        restoreTelegram: async (_id, key) => {
+          restoreTelegramTransferLocal(key);
+          const ok = await telegramResumeTransfer(key);
+          if (!ok) throw new Error($t("common.error") as string);
+        },
+        retryNami: async (id) => {
+          const how = await retryNamiPull(id);
+          if (how === "restarted") removeDownload(id);
+        },
+        // Un-latch exactly the restored cards so they show their
+        // true status instead of ghosting as "Cancelled".
+        markRestored: (id) => markGenericRestored(id),
+      },
+    );
+    toastBulkErrors(result.errors, "downloads.bulk_undo_failed");
   }
 
   async function revealFile(path: string) {
@@ -935,6 +1007,7 @@
         lastUpdateAt: e.completed_at * 1000,
       })),
       downloadSort,
+      sortDirection,
     ),
   );
 
@@ -1160,6 +1233,7 @@
     {/if}
     {#if bulkIds.length > 0}
       <div class="bulk-bar" role="toolbar" aria-label={$t('downloads.selected_count', { count: bulkIds.length })}>
+        <span class="selection-count">{$t('downloads.selected_count', { count: bulkIds.length })}</span>
         <button type="button" class="bulk-btn danger" onclick={bulkDeleteWithFiles}>{$t('downloads.bulk_delete')}</button>
         <button type="button" class="bulk-btn" onclick={bulkPause}>{$t('downloads.pause')}</button>
         <button type="button" class="bulk-btn" onclick={bulkResume}>{$t('downloads.resume')}</button>
@@ -1167,14 +1241,9 @@
       </div>
     {/if}
 
-    <!-- Round 6 (item 4): the Undo bar for the most recent cancel. -->
-    {#if undoBar}
-      <div class="undo-bar" role="status">
-        <span class="undo-bar-text">{$t('downloads.cancelled_count', { count: undoBar.count })}</span>
-        <button type="button" class="bulk-btn" onclick={undoCancel}>{$t('downloads.undo')}</button>
-        <button type="button" class="undo-bar-close" aria-label={$t('downloads.cancel_all_keep')} onclick={dismissUndoBar}>×</button>
-      </div>
-    {/if}
+    <!-- Round 6 (item 4) + round 8 (finding 68): the shared Undo
+         bar for the most recent cancel, wherever it was made. -->
+    <UndoCancelBar onUndo={undoCancel} />
 
     <div class="download-list">
       {#if showSection.active}
@@ -1231,20 +1300,19 @@
            whether or not Cancel all is currently offered. -->
       <aside class="controls-rail">
         <div class="controls-stack">
-          <label class="speed-limit-field">
-            <span class="speed-limit-label">{$t('downloads.sort_label')}</span>
-            <select
-              class="speed-limit-selector"
-              value={downloadSort}
-              onchange={(e) => setDownloadSort(e.currentTarget.value as DownloadSortMode)}
-            >
-              <option value="newest">{$t('downloads.sort.newest')}</option>
-              <option value="oldest">{$t('downloads.sort.oldest')}</option>
-              <option value="name">{$t('downloads.sort.name')}</option>
-              <option value="size">{$t('downloads.sort.size')}</option>
-              <option value="platform">{$t('downloads.sort.platform')}</option>
-            </select>
-          </label>
+          <SortControl
+            label={$t('downloads.sort_label') as string}
+            options={[
+              { value: 'newest', label: $t('downloads.sort.newest') as string },
+              { value: 'oldest', label: $t('downloads.sort.oldest') as string },
+              { value: 'name', label: $t('downloads.sort.name') as string },
+              { value: 'size', label: $t('downloads.sort.size') as string },
+              { value: 'platform', label: $t('downloads.sort.platform') as string },
+            ]}
+            value={downloadSort}
+            direction={sortDirection}
+            onSelect={setDownloadSort}
+          />
           {#if dlStats.totalDownloads > 0}
             <span class="downloads-stats">{$t('downloads.stats_line', { count: String(dlStats.totalDownloads), size: formatBytes(dlStats.totalBytes) })}</span>
           {/if}
@@ -1293,20 +1361,19 @@
           <div class="history-hero-text">
             <h2 class="history-hero-title">{$t('downloads.view_history')}</h2>
           </div>
-          <label class="speed-limit-field">
-            <span class="speed-limit-label">{$t('downloads.sort_label')}</span>
-            <select
-              class="speed-limit-selector"
-              value={downloadSort}
-              onchange={(e) => setDownloadSort(e.currentTarget.value as DownloadSortMode)}
-            >
-              <option value="newest">{$t('downloads.sort.newest')}</option>
-              <option value="oldest">{$t('downloads.sort.oldest')}</option>
-              <option value="name">{$t('downloads.sort.name')}</option>
-              <option value="size">{$t('downloads.sort.size')}</option>
-              <option value="platform">{$t('downloads.sort.platform')}</option>
-            </select>
-          </label>
+          <SortControl
+            label={$t('downloads.sort_label') as string}
+            options={[
+              { value: 'newest', label: $t('downloads.sort.newest') as string },
+              { value: 'oldest', label: $t('downloads.sort.oldest') as string },
+              { value: 'name', label: $t('downloads.sort.name') as string },
+              { value: 'size', label: $t('downloads.sort.size') as string },
+              { value: 'platform', label: $t('downloads.sort.platform') as string },
+            ]}
+            value={downloadSort}
+            direction={sortDirection}
+            onSelect={setDownloadSort}
+          />
         </div>
         {#if historyLoading}
           <p class="history-empty">{$t('downloads.history_loading')}</p>
@@ -1587,6 +1654,19 @@
                 {/if}
               </button>
             {:else if item.status === "cancelled"}
+              <!-- Two-way door: a cancelled card can be retried from
+                   the card itself, Nami pulls included (finding 53). -->
+              <button
+                class="action-icon-btn"
+                onclick={() => retryDownload(item.id)}
+                aria-label={$t('downloads.retry')}
+                title={$t('downloads.retry')}
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="23 4 23 10 17 10" />
+                  <path d="M20.49 15a9 9 0 11-2.12-9.36L23 10" />
+                </svg>
+              </button>
               <button
                 class="action-icon-btn"
                 class:confirm-remove={pendingRemove === item.id}
@@ -1832,7 +1912,87 @@
           <BatchSummary id={item.id} fileCount={item.fileCount} batchCount={item.batchCount} />
         {/if}
 
-        {#if item.status === "downloading"}
+        <!-- Round 8 (finding 55): every card says what it is doing —
+             stage in plain words, MB so far / total (or MB so far
+             when no total is known), speed, ETA, fragments. Nami
+             pulls show posts checked X of Y, landed/skipped/failed,
+             left, and the current file. Percent exists only with a
+             true total; otherwise counts + indeterminate bar. -->
+        {#if item.namiPull}
+          {@const nami = item.nami}
+          {@const stageKey = namiStageKey(nami?.stage ?? item.phase)}
+          <div class="nami-live" role="status">
+            <span class="nami-stage">
+              {stageKey ? $t(stageKey) : (nami?.stage ?? item.phase)}
+              {#if nami?.stageTotal && nami.stageTotal > 1 && nami.stageIndex !== null}
+                <span class="stats-sep">&middot;</span>
+                {$t('nami.live_stage_index', { index: nami.stageIndex, total: nami.stageTotal })}
+              {/if}
+            </span>
+            <div class="item-stats nami-counts">
+              {#if nami?.postsTotal !== null && nami?.postsTotal !== undefined}
+                <span>{$t('nami.live_checked_of', { checked: nami.postsChecked, total: nami.postsTotal })}</span>
+                <span class="stats-sep">&middot;</span>
+                <span>{$t('nami.live_posts_left', { count: Math.max(0, nami.postsTotal - nami.postsChecked) })}</span>
+                <span class="stats-sep">&middot;</span>
+              {:else if (nami?.postsChecked ?? 0) > 0}
+                <span>{$t('nami.live_checked', { count: nami?.postsChecked ?? 0 })}</span>
+                <span class="stats-sep">&middot;</span>
+              {/if}
+              <span>{$t('nami.live_landed', { count: nami?.filesLanded ?? item.fileCount ?? 0 })}</span>
+              {#if (nami?.filesSkipped ?? 0) > 0}
+                <span class="stats-sep">&middot;</span>
+                <span>{$t('nami.live_skipped', { count: nami?.filesSkipped ?? 0 })}</span>
+              {/if}
+              {#if (nami?.filesFailed ?? 0) > 0}
+                <span class="stats-sep">&middot;</span>
+                <span>{$t('nami.live_failed', { count: nami?.filesFailed ?? 0 })}</span>
+              {/if}
+              {#if nami?.filesTotal !== null && nami?.filesTotal !== undefined}
+                <span class="stats-sep">&middot;</span>
+                <span>{$t('nami.live_files_left', { count: Math.max(0, nami.filesTotal - (nami.filesLanded + nami.filesSkipped + nami.filesFailed)) })}</span>
+              {/if}
+              {#if item.speed > 0}
+                <span class="stats-sep">&middot;</span>
+                <span class="stat-speed">{formatSpeed(item.speed)}</span>
+              {/if}
+              {#if formatEta(item.etaSeconds)}
+                <span class="stats-sep">&middot;</span>
+                <span class="eta-pill">ETA {formatEta(item.etaSeconds)}</span>
+              {/if}
+            </div>
+            {#if nami?.currentFile && item.status === "downloading"}
+              <div class="nami-current" title={nami.currentFile}>
+                {$t('nami.live_current_file', { file: nami.currentFile })}
+              </div>
+            {/if}
+            {#if item.status === "complete" || item.status === "error" || item.status === "cancelled"}
+              {@const summary = namiFinalSummary(nami)}
+              {#if summary}
+                <div class="nami-final">
+                  <span>
+                    {#if summary.postsTotal !== null}
+                      {$t('nami.final_posts', { total: summary.postsTotal })}
+                    {:else}
+                      {$t('nami.live_checked', { count: summary.postsChecked })}
+                    {/if}
+                  </span>
+                  <span class="stats-sep">&middot;</span>
+                  <span>{$t('nami.live_landed', { count: summary.filesLanded })}</span>
+                  <span class="stats-sep">&middot;</span>
+                  <span>{$t('nami.live_skipped', { count: summary.filesSkipped })}</span>
+                  <span class="stats-sep">&middot;</span>
+                  <span>{$t('nami.live_failed', { count: summary.filesFailed })}</span>
+                  {#if summary.failedIds.length > 0}
+                    <div class="nami-failed-ids" title={summary.failedIds.join(', ')}>
+                      {$t('nami.final_failed_ids', { ids: summary.failedIds.join(', ') })}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            {/if}
+          </div>
+        {:else if item.status === "downloading"}
           <DownloadPhases
             phase={item.phase}
             plannedFormats={item.plannedFormats}
@@ -1849,43 +2009,38 @@
               <span>{$t('downloads.batch.progress', { current: item.batchIndex ?? 1, total: item.batchCount })}</span>
               {#if item.batchCurrentTitle}
                 <span class="stats-sep">&middot;</span>
-                <span title={item.batchCurrentTitle}>{item.batchCurrentTitle}</span>
-              {/if}
-              {#if item.speed > 0}
-                <span class="stats-sep">&middot;</span>
-                <span class="stat-speed">{formatSpeed(item.speed)}</span>
-                {#if formatEta(item.etaSeconds)}
-                  <span class="stats-sep">&middot;</span>
-                  <span class="eta-pill">ETA {formatEta(item.etaSeconds)}</span>
-                {/if}
+                <span class="stats-truncate" title={item.batchCurrentTitle}>{item.batchCurrentTitle}</span>
               {/if}
             </div>
           {/if}
-          {#if isTransferPhase(item.phase)}
-            <div class="item-stats">
-              {#if (item.fileCount ?? 0) > 0}
-                <span>{item.fileCount} {item.fileCount === 1 ? 'file' : 'files'}</span>
-                <span class="stats-sep">&middot;</span>
-              {:else if item.downloadedBytes > 0}
-                <span>{formatBytes(item.downloadedBytes)}{#if item.totalBytes}{" / "}{formatBytes(item.totalBytes)}{/if}</span>
-                <span class="stats-sep">&middot;</span>
-              {/if}
-              {#if item.speed > 0}
-                <span class="stat-speed">{formatSpeed(item.speed)}</span>
-                {#if formatEta(item.etaSeconds)}
-                  <span class="stats-sep">&middot;</span>
-                  <span class="eta-pill">ETA {formatEta(item.etaSeconds)}</span>
-                {/if}
-              {/if}
-              {#if elapsedLabel(item)}
-                <span class="stats-sep">&middot;</span>
-                <span>{elapsedLabel(item)}</span>
-              {/if}
-              {#if item.speed > 0}
-                <DownloadSpeedGraph points={getSpeedHistory(item.id)} />
-              {/if}
-            </div>
-          {/if}
+          <div class="item-stats">
+            {#if item.totalBytes && item.totalBytes > 0}
+              <span>{$t('downloads.bytes_of_total', { done: formatBytes(item.downloadedBytes), total: formatBytes(Math.max(item.totalBytes, item.downloadedBytes)) })}</span>
+            {:else if item.downloadedBytes > 0}
+              <span>{$t('downloads.bytes_so_far', { done: formatBytes(item.downloadedBytes) })}</span>
+            {:else if (item.fileCount ?? 0) > 0}
+              <span>{$t('nami.live_files_so_far', { count: item.fileCount ?? 0 })}</span>
+            {/if}
+            {#if item.fragmentCount && item.fragmentCount > 1}
+              <span class="stats-sep">&middot;</span>
+              <span>{$t('downloads.detail.fragments', { index: String(item.fragmentIndex ?? 0), count: String(item.fragmentCount) })}</span>
+            {/if}
+            {#if item.speed > 0}
+              <span class="stats-sep">&middot;</span>
+              <span class="stat-speed">{formatSpeed(item.speed)}</span>
+            {/if}
+            {#if formatEta(item.etaSeconds)}
+              <span class="stats-sep">&middot;</span>
+              <span class="eta-pill">ETA {formatEta(item.etaSeconds)}</span>
+            {/if}
+            {#if elapsedLabel(item)}
+              <span class="stats-sep">&middot;</span>
+              <span>{elapsedLabel(item)}</span>
+            {/if}
+            {#if item.speed > 0}
+              <DownloadSpeedGraph points={getSpeedHistory(item.id)} />
+            {/if}
+          </div>
         {:else if item.status === "seeding"}
           <div class="item-stats">
             {#if item.totalBytes}
@@ -1897,10 +2052,18 @@
               <DownloadSpeedGraph points={getSpeedHistory(item.id)} />
             {/if}
           </div>
-        {:else if item.status === "paused"}
+        {:else if item.status === "paused" || item.status === "cancelled" || item.status === "error"}
           {#if item.downloadedBytes > 0}
             <div class="item-stats">
-              <span>{formatBytes(item.downloadedBytes)}{#if item.totalBytes}{" / "}{formatBytes(item.totalBytes)}{/if}</span>
+              {#if item.totalBytes && item.totalBytes > 0}
+                <span>{$t('downloads.bytes_of_total', { done: formatBytes(item.downloadedBytes), total: formatBytes(Math.max(item.totalBytes, item.downloadedBytes)) })}</span>
+              {:else}
+                <span>{$t('downloads.bytes_so_far', { done: formatBytes(item.downloadedBytes) })}</span>
+              {/if}
+              {#if item.fragmentCount && item.fragmentCount > 1}
+                <span class="stats-sep">&middot;</span>
+                <span>{$t('downloads.detail.fragments', { index: String(item.fragmentIndex ?? 0), count: String(item.fragmentCount) })}</span>
+              {/if}
             </div>
           {/if}
         {/if}
@@ -1910,19 +2073,21 @@
         {/if}
 
         {#if item.status !== "queued" && item.status !== "complete"}
+          {@const bar = progressBarState(item.percent, item.status)}
           <div class="progress-row">
             <div class="progress-track">
               <div
                 class="progress-fill"
                 data-status={item.status}
-                class:indeterminate={item.status === "downloading" && item.percent <= 0 && (!isTransferPhase(item.phase) || item.queueKind === "image")}
-                style:width="{Math.max(0, item.percent).toFixed(1)}%"
+                class:indeterminate={bar.kind === "indeterminate" && item.status === "downloading"}
+                class:indeterminate-static={bar.kind === "indeterminate" && item.status !== "downloading"}
+                style:width="{bar.kind === 'determinate' ? bar.percent.toFixed(1) : 30}%"
               ></div>
             </div>
-            {#if item.status === "downloading" && item.percent <= 0 && (!isTransferPhase(item.phase) || item.queueKind === "image")}
-              <span class="item-percent indeterminate-glyph" title="Progress indeterminate">&hellip;</span>
+            {#if bar.kind === "indeterminate"}
+              <span class="item-percent indeterminate-glyph" title={$t('downloads.percent_unknown')}>&hellip;</span>
             {:else}
-              <span class="item-percent">{Math.max(0, item.percent).toFixed(0)}%</span>
+              <span class="item-percent">{bar.label}</span>
             {/if}
           </div>
         {/if}
@@ -1937,6 +2102,7 @@
 {/snippet}
 
 {#snippet courseItem(item: CourseDownloadItem)}
+  {@const courseBar = progressBarState(item.percent, item.status)}
   <div class="download-item" data-status={item.status}>
     <div class="item-header">
       <span class="item-name">{item.name}</span>
@@ -1997,11 +2163,12 @@
       <div
         class="progress-fill"
         data-status={item.status}
-        style:width="{Math.max(0, item.percent).toFixed(1)}%"
+        class:indeterminate={courseBar.kind === "indeterminate" && item.status === "downloading"}
+        style:width="{courseBar.kind === 'determinate' ? courseBar.percent.toFixed(1) : 30}%"
       ></div>
     </div>
 
-    <span class="item-percent">{Math.max(0, item.percent).toFixed(1)}%</span>
+    <span class="item-percent">{courseBar.kind === "determinate" ? courseBar.label : "…"}</span>
 
     {#if item.status !== "queued"}
       <DownloadLog id={item.id} />
@@ -2238,34 +2405,6 @@
     .cancel-all-btn:hover {
       background: var(--fill-3);
     }
-  }
-
-  /* Round 6 (item 4): the Undo bar — slim, in-flow above the list. */
-  .undo-bar {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    padding: var(--space-3) var(--space-3);
-    border-radius: var(--radius-md);
-    background: var(--fill-1);
-    box-shadow: inset 0 0 0 2px var(--accent, var(--content-border));
-  }
-
-  .undo-bar-text {
-    font-size: var(--text-sm);
-    color: var(--text-dim);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .undo-bar-close {
-    margin-left: auto;
-    border: none;
-    background: transparent;
-    color: var(--text-muted);
-    font-size: var(--text-md);
-    line-height: 1;
-    cursor: pointer;
-    padding: 0 var(--space-1);
   }
 
   /* Round 6 (item 3): the Cancel-all confirm dialog. */
@@ -2573,7 +2712,8 @@
     align-items: center;
     gap: var(--space-2);
     min-width: 0;
-    flex: 1;
+    flex: 1 1 auto;
+    overflow: hidden;
   }
 
   .queue-thumb {
@@ -2590,6 +2730,7 @@
     font-size: var(--text-base);
     font-weight: 500;
     color: var(--text);
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3079,5 +3220,78 @@
     .item-row :global(.poster) { width: 84px; }
     .item-body :global(.phase-rail) { display: none; }
     .meta-author { max-width: 120px; }
+  }
+
+  /* Round 8: card detail lines live in normal flow under the title —
+     long titles, file names and counts truncate or wrap inside
+     their own line and can never paint over the title or meta
+     (finding 67.8, title overlap during live updates). */
+  .item-body {
+    overflow: hidden;
+  }
+
+  .item-meta,
+  .item-stats {
+    min-width: 0;
+  }
+
+  .item-stats > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .stats-truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 320px;
+  }
+
+  .nami-live {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .nami-stage {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .nami-current,
+  .nami-failed-ids {
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .nami-final {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+  }
+
+  .nami-failed-ids {
+    flex-basis: 100%;
+  }
+
+  /* Null percent on a stopped card: indeterminate shape, no motion —
+     nothing is running, so nothing pretends to move. */
+  .progress-fill.indeterminate-static {
+    width: 30% !important;
+    opacity: 0.45;
   }
 </style>

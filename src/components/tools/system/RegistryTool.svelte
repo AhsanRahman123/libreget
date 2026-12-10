@@ -48,7 +48,7 @@
     <div class="group">
       <div class="group-row">
         <div class="group-row-content">
-          <div class="group-row-title">{scanned ? `${items.length} ${$t("tools.winreg.found")}` : $t("tools.winreg.title")}</div>
+          <div class="group-row-title">{scanned ? `${items.length} ${$t("tools.winreg.found")}` : $t("tools.winreg.title")}{#if scanned} <span class="dim">· {$t("downloads.selected_count", { count: selected.size })}</span>{/if}</div>
           <div class="group-row-sub">{$t("tools.winreg.hint")}</div>
           {#if busy === "scan"}<div class="group-row-sub">{progress?.message ?? "…"}</div><div class="progress"><div class="progress-fill" style:width="{pct(progress) ?? 0}%"></div></div>{/if}
         </div>

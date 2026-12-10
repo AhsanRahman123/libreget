@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   clearScopeForFilter,
   countForClearScope,
+  defaultSortDirection,
+  flipSortDirection,
+  nextSortState,
   recencyTimestamp,
   sortDownloads,
+  type DownloadSortState,
   type SortableDownload,
 } from "./download-sort";
 
@@ -49,6 +53,42 @@ describe("sortDownloads", () => {
     const copy = [...items];
     sortDownloads(items, "name");
     expect(items).toEqual(copy);
+  });
+});
+
+describe("sort direction toggle (round 8 two-way doors, finding 66)", () => {
+  const items = [
+    item({ id: 1, name: "bravo", platform: "youtube", totalBytes: 300, lastUpdateAt: 100 }),
+    item({ id: 2, name: "alpha", platform: "vimeo", totalBytes: 900, lastUpdateAt: 300 }),
+    item({ id: 3, name: "charlie", platform: "youtube", totalBytes: 100, startedAt: 200 }),
+  ];
+  const ids = (list: SortableDownload[]) => list.map((i) => i.id);
+
+  it("every key sorts both ways: size big-first and small-first", () => {
+    expect(ids(sortDownloads(items, "size", "desc"))).toEqual([2, 1, 3]);
+    expect(ids(sortDownloads(items, "size", "asc"))).toEqual([3, 1, 2]);
+    expect(ids(sortDownloads(items, "name", "asc"))).toEqual([2, 1, 3]);
+    expect(ids(sortDownloads(items, "name", "desc"))).toEqual([3, 1, 2]);
+    expect(ids(sortDownloads(items, "newest", "desc"))).toEqual([2, 3, 1]);
+    expect(ids(sortDownloads(items, "newest", "asc"))).toEqual([1, 3, 2]);
+    expect(ids(sortDownloads(items, "oldest", "asc"))).toEqual([1, 3, 2]);
+    expect(ids(sortDownloads(items, "oldest", "desc"))).toEqual([2, 3, 1]);
+    expect(ids(sortDownloads(items, "platform", "asc"))).toEqual([2, 3, 1]);
+    expect(ids(sortDownloads(items, "platform", "desc"))).toEqual([1, 3, 2]);
+  });
+
+  it("clicking the active sort flips direction; a new key starts natural", () => {
+    let state: DownloadSortState = { mode: "size", direction: defaultSortDirection("size") };
+    expect(state.direction).toBe("desc");
+    state = nextSortState(state, "size");
+    expect(state).toEqual({ mode: "size", direction: "asc" });
+    state = nextSortState(state, "size");
+    expect(state).toEqual({ mode: "size", direction: "desc" });
+    // Switching keys resets to that key's natural direction.
+    expect(nextSortState(state, "name")).toEqual({ mode: "name", direction: "asc" });
+    expect(nextSortState(state, "newest")).toEqual({ mode: "newest", direction: "desc" });
+    expect(flipSortDirection("asc")).toBe("desc");
+    expect(flipSortDirection("desc")).toBe("asc");
   });
 });
 

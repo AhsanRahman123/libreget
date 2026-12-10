@@ -18,6 +18,7 @@ import { setMediaPreview } from "./media-preview-store.svelte";
 import { addLog } from "./debug-store.svelte";
 import { recordDownloadComplete } from "./download-stats.svelte";
 import { rpcSyncIdleStats } from "$lib/rpc";
+import { mergeNamiPullInfo } from "../download-progress";
 
 // Best-effort OS notification so completions reach the user when the window is
 // in the background (parity with the in-app toast and the channel feature).
@@ -64,7 +65,8 @@ type QueueItemInfo = {
   platform: string;
   title: string;
   status: { type: string; data?: unknown };
-  percent: number;
+  /** Round 8 backend contract: null when no true total is known. */
+  percent: number | null;
   speed_bytes_per_sec: number;
   downloaded_bytes: number;
   total_bytes: number | null;
@@ -76,6 +78,35 @@ type QueueItemInfo = {
   skip_reason?: string | null;
   warning?: string | null;
   origin_label?: string | null;
+  kind?: import("./download-store.svelte").QueueKind;
+  external?: boolean;
+  quality?: string | null;
+  download_mode?: string | null;
+  author?: string | null;
+  duration_seconds?: number | null;
+  phase?: string | null;
+  stream?: import("./download-store.svelte").StreamInfo | null;
+  streams_done?: import("./download-store.svelte").StreamInfo[];
+  planned_formats?: string[] | null;
+  fragment_index?: number | null;
+  fragment_count?: number | null;
+  started_at_ms?: number | null;
+  command?: import("./download-store.svelte").CommandRecord | null;
+  batch_index?: number | null;
+  batch_count?: number | null;
+  batch_current_title?: string | null;
+  /** Round 8: Nami pull accounting (defensive, all optional). */
+  nami_pull?: boolean | null;
+  nami?: import("../download-progress").NamiProgressPayload | null;
+  stage?: string | null;
+  posts_total?: number | null;
+  posts_checked?: number | null;
+  files_total?: number | null;
+  files_landed?: number | null;
+  files_skipped?: number | null;
+  files_failed?: number | null;
+  failed_ids?: readonly (string | number)[] | null;
+  current_file?: string | null;
 };
 
 export type BatchFileStatusPayload = {
@@ -97,7 +128,8 @@ type QueueItemProgressPayload = {
   id: number;
   title: string;
   platform: string;
-  percent: number;
+  /** Round 8 backend contract: null when no true total is known. */
+  percent: number | null;
   speed_bytes_per_sec: number;
   downloaded_bytes: number;
   total_bytes: number | null;
@@ -107,6 +139,19 @@ type QueueItemProgressPayload = {
   fragment_index?: number | null;
   fragment_count?: number | null;
   planned_formats?: string[] | null;
+  /** Round 8: Nami pull accounting (defensive, all optional). */
+  nami_pull?: boolean | null;
+  nami?: import("../download-progress").NamiProgressPayload | null;
+  stage?: string | null;
+  posts_total?: number | null;
+  posts_checked?: number | null;
+  files_total?: number | null;
+  files_landed?: number | null;
+  files_skipped?: number | null;
+  files_failed?: number | null;
+  failed_ids?: readonly (string | number)[] | null;
+  current_file?: string | null;
+  file_count?: number | null;
 };
 
 type ConvertProgressPayload = {
@@ -323,6 +368,27 @@ export async function initDownloadListener(): Promise<() => void> {
         addLog("info", "download", `Download started: ${d.title}`, `Platform: ${d.platform}`);
       }
       queueToastEligibleIds.add(d.id);
+      const namiPayload = d.nami ?? {
+        stage: d.stage,
+        posts_total: d.posts_total,
+        posts_checked: d.posts_checked,
+        files_total: d.files_total,
+        files_landed: d.files_landed,
+        files_skipped: d.files_skipped,
+        files_failed: d.files_failed,
+        failed_ids: d.failed_ids,
+        current_file: d.current_file,
+        percent: d.percent,
+      };
+      const hasNami =
+        !!d.nami_pull ||
+        !!d.nami ||
+        [d.stage, d.posts_total, d.posts_checked, d.files_total, d.files_landed]
+          .some((v) => v !== null && v !== undefined);
+      const prevNami = (() => {
+        const item = getDownloads().get(d.id);
+        return item?.kind === "generic" ? item.nami : null;
+      })();
       upsertGenericProgress(
         d.id,
         d.title,
@@ -338,6 +404,9 @@ export async function initDownloadListener(): Promise<() => void> {
           fragmentIndex: d.fragment_index ?? null,
           fragmentCount: d.fragment_count ?? null,
           plannedFormats: d.planned_formats ?? null,
+          fileCount: d.file_count ?? undefined,
+          namiPull: hasNami ? true : undefined,
+          nami: hasNami ? mergeNamiPullInfo(prevNami, namiPayload) : undefined,
         },
       );
     },

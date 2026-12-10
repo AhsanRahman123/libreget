@@ -436,8 +436,8 @@
     return s;
   }
 
-  function getDownloadPercent(item: any): number {
-    return downloads.get(Number(getItemId(item)))?.percent ?? 0;
+  function getDownloadPercent(item: any): number | null {
+    return downloads.get(Number(getItemId(item)))?.percent ?? null;
   }
 
   let sectionsCourseId = $state<number | string | null>(null);

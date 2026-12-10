@@ -88,4 +88,37 @@ describe("clickSelection (round 7 card-body selection)", () => {
     expect([...r.selected]).toEqual([3]);
     expect(r.anchorId).toBe(3);
   });
+
+  // Round 8 two-way doors (findings 47/49): click-again unselects,
+  // on the plain gesture and on the shortcuts alike.
+  it("plain click again on the one selected card unselects it", () => {
+    const first = clickSelection(new Set(), visible, null, 3, plain);
+    expect([...first.selected]).toEqual([3]);
+    const second = clickSelection(first.selected, visible, first.anchorId, 3, plain);
+    expect(second.selected.size).toBe(0);
+    // And the same door selects it again.
+    const third = clickSelection(second.selected, visible, second.anchorId, 3, plain);
+    expect([...third.selected]).toEqual([3]);
+  });
+
+  it("plain click on one card of a multi-selection narrows, then clears", () => {
+    const narrowed = clickSelection(new Set([1, 2, 3]), visible, 1, 2, plain);
+    expect([...narrowed.selected]).toEqual([2]);
+    const cleared = clickSelection(narrowed.selected, visible, narrowed.anchorId, 2, plain);
+    expect(cleared.selected.size).toBe(0);
+  });
+
+  it("ctrl+click again unselects without clearing the rest", () => {
+    const added = clickSelection(new Set([1]), visible, 1, 3, ctrl);
+    expect([...added.selected].sort()).toEqual([1, 3]);
+    const removed = clickSelection(added.selected, visible, added.anchorId, 3, ctrl);
+    expect([...removed.selected]).toEqual([1]);
+  });
+
+  it("ctrl+shift+click again unselects the whole range", () => {
+    const added = clickSelection(new Set([1]), visible, 3, 5, ctrlShift);
+    expect([...added.selected].sort()).toEqual([1, 3, 4, 5]);
+    const removed = clickSelection(added.selected, visible, 3, 5, ctrlShift);
+    expect([...removed.selected]).toEqual([1]);
+  });
 });

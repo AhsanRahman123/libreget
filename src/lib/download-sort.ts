@@ -5,7 +5,18 @@
 
 export type DownloadSortMode = "newest" | "oldest" | "name" | "size" | "platform";
 
+/**
+ * Sort direction (round 8 two-way doors, finding 66): every sort key
+ * works both ways — Size big-first AND small-first, Name A→Z and
+ * Z→A. Clicking the active sort flips its direction; choosing a new
+ * key starts at that key's natural direction.
+ */
+export type SortDirection = "asc" | "desc";
+
+export type DownloadSortState = { mode: DownloadSortMode; direction: SortDirection };
+
 export const DOWNLOAD_SORT_KEY = "libreget-download-sort";
+export const DOWNLOAD_SORT_DIRECTION_KEY = "libreget-download-sort-direction";
 export const DOWNLOAD_SORT_MODES: DownloadSortMode[] = [
   "newest",
   "oldest",
@@ -13,6 +24,36 @@ export const DOWNLOAD_SORT_MODES: DownloadSortMode[] = [
   "size",
   "platform",
 ];
+
+/** The direction a key starts in when first chosen. */
+export function defaultSortDirection(mode: DownloadSortMode): SortDirection {
+  switch (mode) {
+    case "newest":
+    case "size":
+      return "desc";
+    default:
+      return "asc";
+  }
+}
+
+export function flipSortDirection(direction: SortDirection): SortDirection {
+  return direction === "asc" ? "desc" : "asc";
+}
+
+/**
+ * The state after clicking a sort option: clicking the ACTIVE key
+ * flips its direction (the two-way door); clicking a different key
+ * switches to it at its natural direction.
+ */
+export function nextSortState(
+  current: DownloadSortState,
+  clicked: DownloadSortMode,
+): DownloadSortState {
+  if (clicked === current.mode) {
+    return { mode: clicked, direction: flipSortDirection(current.direction) };
+  }
+  return { mode: clicked, direction: defaultSortDirection(clicked) };
+}
 
 export function loadDownloadSort(): DownloadSortMode {
   if (typeof localStorage === "undefined") return "newest";
@@ -31,6 +72,30 @@ export function saveDownloadSort(sort: DownloadSortMode): void {
   if (typeof localStorage === "undefined") return;
   try {
     localStorage.setItem(DOWNLOAD_SORT_KEY, sort);
+  } catch {
+    /* localStorage unavailable — in-memory choice still applies */
+  }
+}
+
+export function loadDownloadSortState(): DownloadSortState {
+  const mode = loadDownloadSort();
+  if (typeof localStorage === "undefined") {
+    return { mode, direction: defaultSortDirection(mode) };
+  }
+  try {
+    const raw = localStorage.getItem(DOWNLOAD_SORT_DIRECTION_KEY);
+    if (raw === "asc" || raw === "desc") return { mode, direction: raw };
+  } catch {
+    /* localStorage unavailable — fall through to default */
+  }
+  return { mode, direction: defaultSortDirection(mode) };
+}
+
+export function saveDownloadSortState(state: DownloadSortState): void {
+  saveDownloadSort(state.mode);
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(DOWNLOAD_SORT_DIRECTION_KEY, state.direction);
   } catch {
     /* localStorage unavailable — in-memory choice still applies */
   }
@@ -75,7 +140,13 @@ export function downloadSize(item: SortableDownload): number {
   return positiveFinite(item.totalBytes) ?? positiveFinite(item.downloadedBytes) ?? 0;
 }
 
-export function compareDownloads(
+/**
+ * Base comparison in each key's NATURAL direction (newest = newest
+ * first, size = biggest first, name/platform = A→Z, oldest = oldest
+ * first). `compareDownloads` flips it when the chosen direction is
+ * the reverse of natural, so every key truly works both ways.
+ */
+function compareDownloadsNatural(
   a: SortableDownload,
   b: SortableDownload,
   mode: DownloadSortMode,
@@ -98,11 +169,22 @@ export function compareDownloads(
   }
 }
 
+export function compareDownloads(
+  a: SortableDownload,
+  b: SortableDownload,
+  mode: DownloadSortMode,
+  direction: SortDirection = defaultSortDirection(mode),
+): number {
+  const base = compareDownloadsNatural(a, b, mode);
+  return direction === defaultSortDirection(mode) ? base : -base;
+}
+
 export function sortDownloads<T extends SortableDownload>(
   items: readonly T[],
   mode: DownloadSortMode,
+  direction: SortDirection = defaultSortDirection(mode),
 ): T[] {
-  return [...items].sort((a, b) => compareDownloads(a, b, mode));
+  return [...items].sort((a, b) => compareDownloads(a, b, mode, direction));
 }
 
 /* ── Section-wise clear (ITEM 13) ─────────────────────────────────────── */
