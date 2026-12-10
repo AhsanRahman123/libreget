@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { pluginInvoke } from "$lib/plugin-invoke";
+import type { TelegramSortSpec } from "$lib/telegram-pager";
+
+export type { TelegramSortDir, TelegramSortKey, TelegramSortSpec } from "$lib/telegram-pager";
 
 export type TelegramChatType = "private" | "group" | "channel";
 
@@ -144,6 +147,23 @@ export function sortTelegramMedia<T extends { file_name: string; file_size: numb
       out.sort((a, b) => b.date - a.date);
       break;
   }
+  return out;
+}
+
+/** Two-way sort (round 8): every key toggles asc/desc. Pure. */
+export function sortTelegramMediaSpec<
+  T extends { file_name: string; file_size: number; date: number; message_id?: number },
+>(items: readonly T[], spec: TelegramSortSpec): T[] {
+  const out = [...items];
+  const sign = spec.dir === "asc" ? 1 : -1;
+  out.sort((a, b) => {
+    let primary = 0;
+    if (spec.key === "name") primary = a.file_name.localeCompare(b.file_name);
+    else if (spec.key === "size") primary = a.file_size - b.file_size;
+    else primary = a.date - b.date;
+    if (primary !== 0) return primary * sign;
+    return b.date - a.date || (b.message_id ?? 0) - (a.message_id ?? 0);
+  });
   return out;
 }
 
@@ -982,6 +1002,61 @@ export function telegramSearchMedia(args: {
   limit?: number;
 }): Promise<TelegramMediaPage> {
   return pluginInvoke<TelegramMediaPage>("telegram", "telegram_search_media", args);
+}
+
+/** Exact per-tab counts from the backend media index (round 8). */
+export type TelegramMediaCounts = {
+  all: number;
+  photo: number;
+  video: number;
+  document: number;
+  audio: number;
+  webpage: number;
+  gif: number;
+  round_video: number;
+  round_voice: number;
+  photo_video: number;
+  chat_photos: number;
+};
+
+export type TelegramMediaPageResult = {
+  items: TelegramMediaItem[];
+  total_count: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  counts: TelegramMediaCounts;
+  scanned_messages: number;
+  from_cache: boolean;
+};
+
+/** Counting progress while the backend builds the chat media index. */
+export type TelegramMediaScanProgress = {
+  chat_id: number;
+  media_type: string | null;
+  scanned: number;
+  total_estimate: number | null;
+  found: number;
+  done: boolean;
+};
+
+/**
+ * One exact page of a media tab (round 8): true total, true counts for
+ * every tab, two-way sort over the whole tab, random-access paging.
+ * Only the requested page is returned/rendered.
+ */
+export function telegramListMediaPage(args: {
+  chatId: number;
+  chatType: TelegramChatType;
+  mediaType?: string | null;
+  query?: string;
+  page: number;
+  pageSize: number;
+  sortKey: string;
+  sortDir: string;
+  refresh?: boolean;
+}): Promise<TelegramMediaPageResult> {
+  return pluginInvoke<TelegramMediaPageResult>("telegram", "telegram_list_media_page", args);
 }
 
 export function telegramExpandAlbum(args: {

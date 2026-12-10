@@ -99,7 +99,14 @@ describe("cancel all confirm gate (round 6)", () => {
   });
 
   it("offers Undo with the cancelled ids after a cancel", () => {
-    expect(downloadsPage).toContain("undo_cancel_downloads");
+    // Round 8: the undo snapshot/invoke moved to the shared
+    // cancel-undo store so Telegram cancels offer the same bar.
+    const cancelUndo = fs.readFileSync(
+      path.resolve(__dirname, "../../lib/stores/cancel-undo.svelte.ts"),
+      "utf8",
+    );
+    expect(cancelUndo).toContain("undo_cancel_downloads");
+    expect(downloadsPage).toContain("performCancelUndo");
     expect(downloadsPage).toContain("showUndoBar");
     expect(downloadsPage).toContain("downloads.undo");
   });

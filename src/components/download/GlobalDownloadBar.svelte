@@ -8,6 +8,7 @@
     type DownloadItem,
   } from "$lib/stores/download-store.svelte";
   import { formatBytes, formatSpeed, formatEta } from "$lib/download-format";
+  import { getTelegramCollecting } from "$lib/stores/telegram-transfers.svelte";
 
   const downloadsMap = $derived(getDownloads());
 
@@ -21,25 +22,50 @@
     return list;
   });
 
+  // Round 8: while a Telegram Download-all is still collecting, the
+  // bar says so with counts and shows NO percent — a percent over a
+  // still-growing denominator swings and lies.
+  const collecting = $derived(getTelegramCollecting());
+
   const visible = $derived(
-    activeItems.length > 0 && page.url.pathname !== "/downloads",
+    (activeItems.length > 0 || collecting !== null) &&
+      page.url.pathname !== "/downloads",
   );
 
-  const hasIndeterminate = $derived(
-    activeItems.some(
-      (item) =>
-        item.status === "downloading" &&
-        (item.percent <= 0 || item.queueKind === "image"),
-    ),
-  );
-
-  const avgPercent = $derived.by(() => {
-    if (activeItems.length === 0) return 0;
-    let sum = 0;
-    for (const item of activeItems) {
-      sum += Math.max(0, Math.min(100, item.percent || 0));
+  // Percent denominator = active + queued + paused (the whole pending
+  // set), not just whatever is active this second. As items finish
+  // they leave both sides together; the percent cannot swing because
+  // a queued item started or an active one completed.
+  const pendingItems = $derived.by(() => {
+    const list: DownloadItem[] = [];
+    for (const item of downloadsMap.values()) {
+      if (
+        item.status === "downloading" ||
+        item.status === "seeding" ||
+        item.status === "queued" ||
+        item.status === "paused"
+      ) {
+        list.push(item);
+      }
     }
-    return sum / activeItems.length;
+    return list;
+  });
+
+  // Byte-true percent, only when EVERY pending item's total is known.
+  // Otherwise null: show counts/bytes, never an invented percent.
+  const avgPercent = $derived.by((): number | null => {
+    if (collecting !== null || pendingItems.length === 0) return null;
+    let downloaded = 0;
+    let total = 0;
+    for (const item of pendingItems) {
+      if (item.kind !== "generic" || !item.totalBytes || item.totalBytes <= 0) {
+        return null;
+      }
+      total += item.totalBytes;
+      downloaded += Math.min(item.downloadedBytes || 0, item.totalBytes);
+    }
+    if (total <= 0) return null;
+    return (downloaded / total) * 100;
   });
 
   const totalSpeed = $derived.by(() => {
@@ -53,8 +79,8 @@
   const bytesSummary = $derived.by(() => {
     let downloaded = 0;
     let total = 0;
-    let allKnown = activeItems.length > 0;
-    for (const item of activeItems) {
+    let allKnown = pendingItems.length > 0;
+    for (const item of pendingItems) {
       if (item.kind === "generic") {
         downloaded += item.downloadedBytes || 0;
         if (item.totalBytes && item.totalBytes > 0) {
@@ -116,8 +142,8 @@
     <div class="dock-progress-track" aria-hidden="true">
       <div
         class="dock-progress-fill"
-        class:indeterminate={hasIndeterminate && avgPercent <= 0}
-        style="width: {hasIndeterminate && avgPercent <= 0 ? '30%' : avgPercent.toFixed(1) + '%'}"
+        class:indeterminate={avgPercent === null}
+        style="width: {avgPercent === null ? '30%' : avgPercent.toFixed(1) + '%'}"
       ></div>
     </div>
 
@@ -128,13 +154,19 @@
         </svg>
       </span>
       <span class="dock-status-label">
-        {activeItems.length} {$t('downloads.phase_downloading').toLowerCase()}
+        {#if collecting !== null}
+          {collecting.total !== null
+            ? $t('telegram.collecting_media', { found: collecting.found, total: collecting.total })
+            : $t('telegram.collecting_media_no_total', { found: collecting.found })}
+        {:else}
+          {activeItems.length} {$t('downloads.phase_downloading').toLowerCase()}
+        {/if}
       </span>
     </div>
 
     <div class="dock-right">
       <span class="dock-metrics">
-        {#if hasIndeterminate && avgPercent <= 0}
+        {#if avgPercent === null}
           <strong>&hellip;</strong>
         {:else}
           <strong>{Math.round(avgPercent)}%</strong>

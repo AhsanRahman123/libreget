@@ -3297,7 +3297,9 @@
       "progress": "File {{current}} of {{total}}",
       "summary": "{{downloaded}} of {{total}} downloaded",
       "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
-    }
+    },
+    "bulk_summary": "{{done}} 已完成 · {{skipped}} 已結束（略過）· {{failed}} 失敗",
+    "paused_count": "{{count}} 已暫停"
   },
   "toast": {
     "download_preparing": "正在準備下載...",
@@ -3692,7 +3694,23 @@
       "manage": "管理",
       "manage_channel": "管理頻道",
       "manage_chat": "管理 {{title}}"
-    }
+    },
+    "pager_first": "第一頁",
+    "pager_previous": "上一頁",
+    "pager_next": "下一頁",
+    "pager_last": "最後一頁",
+    "pager_page_of": "第 {{page}} 頁，共 {{total}} 頁",
+    "pager_go": "跳轉",
+    "pager_go_to_page": "跳轉到頁",
+    "counting_media": "正在統計此聊天…已檢查 {{scanned}} / {{total}} 則訊息，已找到 {{found}}",
+    "counting_media_no_total": "正在統計此聊天…已檢查 {{scanned}} 則訊息，已找到 {{found}}",
+    "collecting_media": "正在收集…已找到 {{found}} / {{total}}",
+    "collecting_media_no_total": "正在收集…已找到 {{found}}",
+    "sort_date": "日期",
+    "sort_toggle_hint": "再次點擊可反轉順序",
+    "drive_empty_title": "尚無 Drive 資料夾",
+    "drive_empty_body": "Drive 資料夾是在此處透過「新增資料夾」建立的頻道（名稱以 [lg] 結尾）。其他頻道仍在「全部」中。",
+    "concurrency_main_note": "與下載相同：同時下載數"
   },
   "settings": {
     "title": "設定",

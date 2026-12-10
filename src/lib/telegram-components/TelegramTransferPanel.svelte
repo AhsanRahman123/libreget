@@ -16,6 +16,7 @@
     onResume,
     onPauseAll,
     onResumeAll,
+    onCancelAll,
   } = $props<{
     open: boolean;
     /** ONE per-file model from the transfers store (pending + history). */
@@ -26,6 +27,7 @@
     onResume?: (item: TelegramTransfer) => void;
     onPauseAll?: () => void;
     onResumeAll?: () => void;
+    onCancelAll?: () => void;
   }>();
 
   // Sections are slices of the same store list the header counts come
@@ -177,13 +179,16 @@
         </button>
       </header>
 
-      {#if counts.pending > 0 && (onPauseAll || onResumeAll)}
+      {#if counts.pending > 0 && (onPauseAll || onResumeAll || onCancelAll)}
         <div class="bulk-actions">
           {#if onPauseAll && counts.active + counts.queued > 0}
             <button type="button" class="ghost-btn" onclick={onPauseAll}>{$t("downloads.pause_all")}</button>
           {/if}
           {#if onResumeAll && counts.paused > 0}
             <button type="button" class="ghost-btn" onclick={onResumeAll}>{$t("downloads.resume_all")}</button>
+          {/if}
+          {#if onCancelAll && counts.active + counts.queued > 0}
+            <button type="button" class="ghost-btn" onclick={onCancelAll}>{$t("downloads.cancel_all")}</button>
           {/if}
         </div>
       {/if}

@@ -3297,7 +3297,9 @@
       "progress": "File {{current}} of {{total}}",
       "summary": "{{downloaded}} of {{total}} downloaded",
       "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
-    }
+    },
+    "bulk_summary": "{{done}} ολοκληρώθηκαν · {{skipped}} ήδη τελειωμένα (παραλείφθηκαν) · {{failed}} απέτυχαν",
+    "paused_count": "{{count}} σε παύση"
   },
   "toast": {
     "download_preparing": "Προετοιμασία λήψης...",
@@ -3692,7 +3694,23 @@
       "manage": "Διαχείριση",
       "manage_channel": "Διαχείριση καναλιού",
       "manage_chat": "Διαχείριση {{title}}"
-    }
+    },
+    "pager_first": "Πρώτη",
+    "pager_previous": "Προηγούμενη",
+    "pager_next": "Επόμενη",
+    "pager_last": "Τελευταία",
+    "pager_page_of": "Σελίδα {{page}} από {{total}}",
+    "pager_go": "Μετάβαση",
+    "pager_go_to_page": "Μετάβαση στη σελίδα",
+    "counting_media": "Καταμέτρηση συνομιλίας… ελέγχθηκαν {{scanned}} από {{total}} μηνύματα, βρέθηκαν {{found}}",
+    "counting_media_no_total": "Καταμέτρηση συνομιλίας… ελέγχθηκαν {{scanned}} μηνύματα, βρέθηκαν {{found}}",
+    "collecting_media": "Συλλογή… βρέθηκαν {{found}} από {{total}}",
+    "collecting_media_no_total": "Συλλογή… βρέθηκαν {{found}} μέχρι τώρα",
+    "sort_date": "Ημερομηνία",
+    "sort_toggle_hint": "Κάντε ξανά κλικ για αντίστροφη σειρά",
+    "drive_empty_title": "Δεν υπάρχουν ακόμη φάκελοι Drive",
+    "drive_empty_body": "Οι φάκελοι Drive είναι κανάλια που δημιουργούνται εδώ με «Νέος φάκελος» (το όνομα τελειώνει σε [lg]). Τα άλλα κανάλια μένουν στην καρτέλα Όλα.",
+    "concurrency_main_note": "Ίδιο με τις Λήψεις: ταυτόχρονες λήψεις"
   },
   "settings": {
     "title": "Ρυθμίσεις",

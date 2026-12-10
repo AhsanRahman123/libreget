@@ -57,7 +57,13 @@
     toggleSelected,
   } from "$lib/download-selection";
   import { showsOriginLine } from "$lib/download-status-label";
-  import { cancelAllConfirmKey, undoSnapshot } from "$lib/cancel-all";
+  import { cancelAllConfirmKey } from "$lib/cancel-all";
+  import {
+    dismissCancelUndo,
+    getCancelUndo,
+    performCancelUndo,
+    showCancelUndo,
+  } from "$lib/stores/cancel-undo.svelte";
   import { getLogActivity } from "$lib/stores/log-activity.svelte";
   import { locale as i18nLocale } from "$lib/i18n";
   import { get } from "svelte/store";
@@ -212,9 +218,9 @@
       else {
         finished.push(d);
         if (d.status === "error") errored.push(d);
-        // Cancelled belongs to the finished/Completed section (with its
-        // "Cancelled" badge), never to Failed (ITEM 13iii).
-        else if (d.status === "complete" || d.status === "cancelled") completed.push(d);
+        // Round 8: cancelled is finished (shows in All with its badge)
+        // but NEVER counted/listed as Completed, and never as Failed.
+        else if (d.status === "complete") completed.push(d);
       }
     }
 
@@ -236,9 +242,12 @@
   type StatusFilter = "all" | "active" | "queued" | "completed" | "failed";
   let statusFilter = $state<StatusFilter>("all");
 
+  // Round 8 truthful counts: paused is NOT active (Pause-all used to
+  // read Active 130 / Queued 0), cancelled is NOT completed.
   let filterCounts = $derived({
     all: genericList.length,
-    active: grouped.active.length + grouped.paused.length,
+    active: grouped.active.length,
+    paused: grouped.paused.length,
     queued: grouped.queued.length,
     completed: grouped.completed.length,
     failed: grouped.errored.length,
@@ -335,12 +344,36 @@
       : selectAllVisible(selectedIds, visibleIds);
   }
 
+  // Round 8: bulk actions on finished items are a silent skip, and
+  // failures collapse into ONE summary toast — never per-item spam.
   async function bulkPause() {
-    for (const id of [...bulkIds]) await pauseDownload(id);
+    let done = 0, skipped = 0, failed = 0;
+    for (const id of [...bulkIds]) {
+      const item = getDownloads().get(id);
+      if (!item || (item.status !== "downloading" && item.status !== "queued" && item.status !== "seeding")) {
+        skipped++;
+        continue;
+      }
+      if (await pauseDownload(id, true)) done++; else failed++;
+    }
+    if (failed > 0 || skipped > 0) {
+      showToast(failed > 0 ? "error" : "info", $t("downloads.bulk_summary", { done, skipped, failed }));
+    }
   }
 
   async function bulkResume() {
-    for (const id of [...bulkIds]) await resumeDownload(id);
+    let done = 0, skipped = 0, failed = 0;
+    for (const id of [...bulkIds]) {
+      const item = getDownloads().get(id);
+      if (!item || item.status !== "paused") {
+        skipped++;
+        continue;
+      }
+      if (await resumeDownload(id, true)) done++; else failed++;
+    }
+    if (failed > 0 || skipped > 0) {
+      showToast(failed > 0 ? "error" : "info", $t("downloads.bulk_summary", { done, skipped, failed }));
+    }
   }
 
   function telegramKeyFor(id: number): string | null {
@@ -365,14 +398,18 @@
     const targets = visibleGenericItems.filter((i) => bulkIds.includes(i.id));
     if (targets.length === 0) return;
     if (!confirm($t("downloads.bulk_delete_confirm", { count: targets.length }) as string)) return;
+    let done = 0, failed = 0;
     for (const item of targets) {
       try {
         await invoke("delete_queue_download_with_file", { downloadId: item.id });
         removeDownload(item.id);
-      } catch (e: any) {
-        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-        showToast("error", msg);
+        done++;
+      } catch {
+        failed++;
       }
+    }
+    if (failed > 0) {
+      showToast("error", $t("downloads.bulk_summary", { done, skipped: 0, failed }));
     }
     selectedIds = new Set();
   }
@@ -442,7 +479,7 @@
     if (offerUndo) showUndoBar([id]);
   }
 
-  async function pauseDownload(id: number) {
+  async function pauseDownload(id: number, quiet = false): Promise<boolean> {
     const tgKey = telegramKeyFor(id);
     if (tgKey) {
       setTelegramTransferPaused(tgKey, true);
@@ -450,43 +487,55 @@
       try {
         const ok = await telegramPauseTransfer(tgKey);
         if (!ok) throw new Error($t("common.error") as string);
+        return true;
       } catch (e: any) {
         setTelegramTransferPaused(tgKey, false);
-        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-        showToast("error", msg);
+        if (!quiet) {
+          const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+          showToast("error", msg);
+        }
+        return false;
       }
-      return;
     }
-    // Optimistic ack (ITEM 13ii): show Paused in the same tick. The backend
-    // now accepts pause in every phase, starting/connecting included.
     markGenericPaused(id);
     try {
       await invoke("pause_download", { downloadId: id });
+      return true;
     } catch (e: any) {
-      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-      showToast("error", msg);
+      if (!quiet) {
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
+      return false;
     }
   }
 
-  async function resumeDownload(id: number) {
+  async function resumeDownload(id: number, quiet = false): Promise<boolean> {
     const tgKey = telegramKeyFor(id);
     if (tgKey) {
       setTelegramTransferPaused(tgKey, false);
       try {
         const ok = await telegramResumeTransfer(tgKey);
         if (!ok) throw new Error($t("common.error") as string);
+        return true;
       } catch (e: any) {
         setTelegramTransferPaused(tgKey, true);
-        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-        showToast("error", msg);
+        if (!quiet) {
+          const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+          showToast("error", msg);
+        }
+        return false;
       }
-      return;
     }
     try {
       await invoke("resume_download", { downloadId: id });
+      return true;
     } catch (e: any) {
-      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-      showToast("error", msg);
+      if (!quiet) {
+        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+        showToast("error", msg);
+      }
+      return false;
     }
   }
 
@@ -776,68 +825,28 @@
     if (ids.length > 0) showUndoBar(ids, telegramKeys);
   }
 
-  // ── Round 6 (item 4): Undo cancel ────────────────────────────────
-  // One undo bar serves Cancel all, bulk cancel and single cancels:
-  // it holds the snapshot of ids the action stopped, and Undo hands
-  // exactly those ids to the backend, which restores the ones still
-  // Cancelled. The bar dismisses itself after a while; the cancelled
-  // cards keep their own retry button after that.
-  let undoBar = $state<{
-    ids: number[];
-    count: number;
-    telegramKeys: Record<number, string>;
-  } | null>(null);
+  // ── Undo cancel (shared store, round 8) ─────────────────────────
+  // The snapshot lives in cancel-undo.svelte so cancelling from the
+  // Telegram page/panel offers the same bar here, and vice versa.
+  let undoBar = $derived(getCancelUndo());
 
-  // Round 7: the bar stays until Undo is pressed or it is closed —
-  // the 20-second whisper was easy to miss entirely (Pranto found it
-  // late on FIXED6). A cancel the user might want back does not expire.
   function showUndoBar(
     ids: readonly number[],
     telegramKeys: Record<number, string> = {},
   ) {
-    const snap = undoSnapshot(ids);
-    if (!snap) return;
-    undoBar = { ...snap, telegramKeys };
+    showCancelUndo(ids, telegramKeys);
   }
 
   function dismissUndoBar() {
-    undoBar = null;
+    dismissCancelUndo();
   }
 
   async function undoCancel() {
-    const bar = undoBar;
-    if (!bar) return;
-    dismissUndoBar();
-    const backendIds: number[] = [];
-    const telegramIds: { id: number; key: string }[] = [];
-    for (const id of bar.ids) {
-      const key = bar.telegramKeys[id] ?? telegramKeyFor(id);
-      if (key) telegramIds.push({ id, key });
-      else backendIds.push(id);
-    }
-    if (backendIds.length > 0) {
-      try {
-        const restored = await invoke<number[]>("undo_cancel_downloads", {
-          ids: backendIds,
-        });
-        // Un-latch exactly the cards the backend restored, so they show
-        // their true status (Queued/Active/Completed) instead of
-        // ghosting as "Cancelled" while they run.
-        for (const id of restored ?? []) markGenericRestored(id);
-      } catch (e: any) {
-        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-        showToast("error", msg);
-      }
-    }
-    for (const { id, key } of telegramIds) {
-      restoreTelegramTransferLocal(key);
-      markGenericRestored(id);
-      try {
-        await telegramResumeTransfer(key);
-      } catch (e: any) {
-        const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-        showToast("error", msg);
-      }
+    try {
+      await performCancelUndo();
+    } catch (e: any) {
+      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+      showToast("error", msg);
     }
   }
 
@@ -1136,6 +1145,9 @@
             >
               <span>{$t(pill.labelKey)}</span>
               <span class="filter-count">{pill.count}</span>
+              {#if pill.value === 'active' && filterCounts.paused > 0}
+                <span class="filter-count">· {$t('downloads.paused_count', { count: filterCounts.paused })}</span>
+              {/if}
             </button>
           {/each}
         </div>
@@ -2590,6 +2602,7 @@
     font-size: var(--text-base);
     font-weight: 500;
     color: var(--text);
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2985,6 +2998,11 @@
     align-items: flex-start;
     gap: var(--space-3);
     min-width: 0;
+    /* Round 8: the row always owns the card's full width so a long
+       title truncates instead of sliding under the actions/status
+       during live updates. */
+    flex: 1 1 100%;
+    width: 100%;
   }
 
   .item-body {

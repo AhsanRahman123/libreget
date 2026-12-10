@@ -14,7 +14,25 @@
   import TelegramCloneWizard from "$lib/telegram-components/TelegramCloneWizard.svelte";
   import TelegramAccountPanel from "$lib/telegram-components/TelegramAccountPanel.svelte";
   import TelegramSyncIndicator from "$lib/telegram-components/TelegramSyncIndicator.svelte";
-  import { telegramCreateFolder, isLibregetFolder, sortTelegramMedia, loadTelegramMediaSort, saveTelegramMediaSort, telegramMediaMatchesFilter, telegramLogout, telegramPauseTransfer, telegramResumeTransfer, telegramPauseAllTransfers, telegramResumeAllTransfers, type TelegramMediaSort, type TelegramGlobalSearchHit } from "$lib/telegram-bridge";
+  import { telegramCreateFolder, isLibregetFolder, telegramListMediaPage, telegramCancelAllTransfers, telegramLogout, telegramPauseTransfer, telegramResumeTransfer, telegramPauseAllTransfers, telegramResumeAllTransfers, type TelegramMediaCounts, type TelegramMediaScanProgress, type TelegramGlobalSearchHit } from "$lib/telegram-bridge";
+  import {
+    clampPage,
+    legacyNameFromSortSpec,
+    pagerEntries,
+    parsePageInput,
+    sortDirectionArrow,
+    sortSpecFromLegacy,
+    toggleTelegramSort,
+    type TelegramSortKey,
+    type TelegramSortSpec,
+  } from "$lib/telegram-pager";
+  import { getTelegramView, updateTelegramView } from "$lib/stores/telegram-view-state.svelte";
+  import {
+    dismissCancelUndo,
+    getCancelUndo,
+    performCancelUndo,
+    showCancelUndo,
+  } from "$lib/stores/cancel-undo.svelte";
   import {
     initTelegramTransfers,
     getTelegramTransfers,
@@ -29,7 +47,9 @@
     startTelegramTransfer,
     registerTelegramBatch,
     cancelTelegramTransferLocal,
+    cancelAllTelegramTransfersLocal,
     clearTelegramTransferHistory,
+    setTelegramCollecting,
     type TelegramTransfer,
   } from "$lib/stores/telegram-transfers.svelte";
   import { onMount } from "svelte";
@@ -81,12 +101,7 @@
     | "skipped"
     | "cancelled";
 
-  type TelegramMediaPage = {
-    items: TelegramMediaItem[];
-    total_count: number | null;
-    has_more: boolean;
-    next_cursor: string | null;
-  };
+  const MEDIA_PAGE_SIZE = 100;
 
   type View = "checking" | "qr" | "phone" | "code" | "password" | "chats" | "media";
 
@@ -110,17 +125,26 @@
   let chatsError = $state("");
   let chatSearch = $state("");
 
+  // Round 8: channel/tab/page/sort/scroll are remembered OUTSIDE this
+  // component (telegram-view-state store + localStorage), so leaving
+  // and returning to Telegram lands exactly where he left it.
+  const remembered = getTelegramView();
   let selectedChat: TelegramChat | null = $state(null);
   let mediaItems: TelegramMediaItem[] = $state([]);
   let loadingMedia = $state(false);
   let mediaError = $state("");
-  let mediaFilter = $state("all");
-  let loadingMore = $state(false);
-  let hasMore = $state(true);
-  let mediaCursor = $state<string | null>(null);
+  let mediaFilter = $state(remembered.filter || "all");
+  let mediaPage = $state(remembered.page || 1);
+  let mediaTotalPages = $state(1);
+  let mediaCounts = $state<TelegramMediaCounts | null>(null);
+  let scanProgress = $state<TelegramMediaScanProgress | null>(null);
   let mediaTotal = $state<number | null>(null);
   let collectingAll = $state(false);
-  let mediaSearch = $state("");
+  let collectingFound = $state(0);
+  let mediaSearch = $state(remembered.mediaSearch || "");
+  let mediaListEl = $state<HTMLDivElement | null>(null);
+  let pageInput = $state("");
+  let undoBar = $derived(getCancelUndo());
   let searchDebounce: ReturnType<typeof setTimeout> | null = null;
   let isSearching = $state(false);
   let searchInputRef: HTMLInputElement | null = $state(null);
@@ -175,14 +199,21 @@
     selectedIds = new Set(sortedMediaItems.map((it) => it.message_id));
   }
 
-  // ITEM 10: transfer tracking lives in the module-level telegram-transfers
-  // store (subscribed once at app level) — navigation must NOT reset it.
-  let mediaSort = $state<TelegramMediaSort>(loadTelegramMediaSort());
-  function setMediaSort(sort: TelegramMediaSort) {
-    mediaSort = sort;
-    saveTelegramMediaSort(sort);
+  // Round 8 two-way sort: Date/Name/Size each toggle asc/desc. The
+  // backend sorts the WHOLE tab; this page only renders one page.
+  let mediaSort = $state<TelegramSortSpec>(
+    remembered.sort ?? sortSpecFromLegacy(null),
+  );
+  function setMediaSortKey(key: TelegramSortKey) {
+    mediaSort = toggleTelegramSort(mediaSort, key);
+    updateTelegramView({ sort: mediaSort, page: 1 });
+    try {
+      localStorage.setItem("tg-media-sort", legacyNameFromSortSpec(mediaSort));
+    } catch { /* noop */ }
+    mediaPage = 1;
+    void loadMedia();
   }
-  let sortedMediaItems = $derived(sortTelegramMedia(mediaItems, mediaSort));
+  let sortedMediaItems = $derived(mediaItems);
   let downloadingByMessage = $derived.by(() => {
     const m = new Map<string, TelegramTransfer>();
     for (const tr of getTelegramTransfers()) {
@@ -206,7 +237,11 @@
   let perfPanelOpen = $state(false);
 
   type ChatViewMode = "all" | "drive";
-  let chatViewMode = $state<ChatViewMode>("all");
+  let chatViewMode = $state<ChatViewMode>(remembered.chatViewMode || "all");
+  function setChatViewMode(mode: ChatViewMode) {
+    chatViewMode = mode;
+    updateTelegramView({ chatViewMode: mode });
+  }
   let createFolderOpen = $state(false);
   let createFolderName = $state("");
   let createFolderBusy = $state(false);
@@ -281,20 +316,43 @@
     void checkSession();
   }
 
-  // "Downloads at once" (item 4): the plugin reads
-  // telegram.concurrent_downloads from the app settings file
-  // (settings_helper), which updateSettings() persists.
-  let concurrentDownloads = $state(getSettings()?.telegram.concurrent_downloads ?? 3);
+  // Round 8: ONE concurrency control. This is the app's main
+  // simultaneous-downloads setting (advanced.max_concurrent_downloads)
+  // — the same number Downloads and Settings show, and the one the
+  // Telegram plugin now obeys. The old hidden telegram.concurrent_
+  // downloads=3 is ignored; the main setting wins.
+  let concurrentDownloads = $derived(
+    getSettings()?.advanced.max_concurrent_downloads ?? 3,
+  );
 
   async function changeConcurrentDownloads(e: Event) {
     const value = parseInt((e.currentTarget as HTMLInputElement).value, 10);
     if (isNaN(value)) return;
     const clamped = Math.max(1, Math.min(10, value));
-    concurrentDownloads = clamped;
     try {
-      await updateSettings({ telegram: { concurrent_downloads: clamped } });
+      await updateSettings({ advanced: { max_concurrent_downloads: clamped } });
+      await invoke("update_max_concurrent", { max: clamped }).catch(() => {});
     } catch (err: any) {
       showToast("error", typeof err === "string" ? err : err.message ?? $t("common.error"));
+    }
+  }
+
+  // Round 8: Cancel all from the Telegram page/panel offers the same
+  // shared Undo bar as Downloads — never a one-way door.
+  async function cancelAllTransfers() {
+    try {
+      const cancelled = await telegramCancelAllTransfers();
+      const keys = cancelled.map((r) => r.key);
+      const local = cancelAllTelegramTransfersLocal(keys);
+      const ids: number[] = [];
+      const telegramKeys: Record<number, string> = {};
+      for (const tr of local) {
+        ids.push(tr.genericId);
+        telegramKeys[tr.genericId] = tr.key;
+      }
+      showCancelUndo(ids, telegramKeys);
+    } catch (e: any) {
+      showToast("error", typeof e === "string" ? e : e.message ?? $t("common.error"));
     }
   }
   let cloneWizardOpen = $state(false);
@@ -354,7 +412,7 @@
     try {
       const folder = await telegramCreateFolder(name);
       chats = [folder as any, ...chats];
-      chatViewMode = "drive";
+      setChatViewMode("drive");
       createFolderOpen = false;
       createFolderName = "";
     } catch (e: any) {
@@ -461,12 +519,25 @@
 
     onBatchFileStatus(handleBatchFileStatus);
     document.addEventListener("keydown", handleKeydown);
+    const onScrollCapture = () => { if (view === "media") onMediaListScroll(); };
+    document.addEventListener("scroll", onScrollCapture, true);
+    let scanUnlisten: UnlistenFn | null = null;
+    void listen<TelegramMediaScanProgress>("telegram-media-scan-progress", (event) => {
+      if (selectedChat && event.payload.chat_id === selectedChat.id) {
+        scanProgress = event.payload.done ? null : event.payload;
+      }
+    }).then((un) => { scanUnlisten = un; }).catch(() => {});
 
     return () => {
+      // Remember scroll before the page is destroyed (round 8).
+      const scrollEl = mediaScrollEl();
+      if (scrollEl) updateTelegramView({ scrollTop: scrollEl.scrollTop });
+      scanUnlisten?.();
       stopQrPolling();
       onBatchFileStatus(null);
       resetThumbnails();
       document.removeEventListener("keydown", handleKeydown);
+      document.removeEventListener("scroll", onScrollCapture, true);
       if (searchDebounce) clearTimeout(searchDebounce);
       pluginInvoke("telegram", "telegram_clear_thumbnail_cache").catch(() => {});
     };
@@ -512,10 +583,6 @@
 
   async function checkSession() {
     view = "checking";
-    const loadedSettings = getSettings();
-    if (loadedSettings?.telegram?.concurrent_downloads) {
-      concurrentDownloads = loadedSettings.telegram.concurrent_downloads;
-    }
     try {
       const result = await pluginInvoke<string>("telegram", "telegram_check_session");
       sessionPhone = result;
@@ -667,6 +734,17 @@
     chatsError = "";
     try {
       chats = await pluginInvoke<TelegramChat[]>("telegram", "telegram_list_chats");
+      // Round 8: return to the remembered channel/tab/page instead of
+      // resetting to the chat list every time he leaves Telegram.
+      const saved = getTelegramView();
+      if (saved.chat && view === "chats" && !selectedChat) {
+        const chat = chats.find(
+          (c) => c.id === saved.chat!.id && c.chat_type === saved.chat!.chat_type,
+        );
+        if (chat) {
+          await selectChat(chat, { restore: true });
+        }
+      }
     } catch (e: any) {
       chatsError = typeof e === "string" ? e : e.message ?? $t("telegram.chats_error");
     } finally {
@@ -674,10 +752,27 @@
     }
   }
 
-  async function selectChat(chat: TelegramChat) {
+  async function selectChat(chat: TelegramChat, opts?: { restore?: boolean }) {
+    const saved = getTelegramView();
+    const restoring = !!opts?.restore && saved.chat?.id === chat.id;
     selectedChat = chat;
-    mediaFilter = "all";
-    mediaSearch = "";
+    if (!restoring) {
+      mediaFilter = "all";
+      mediaSearch = "";
+      mediaPage = 1;
+      updateTelegramView({
+        chat: { id: chat.id, title: chat.title, chat_type: chat.chat_type },
+        filter: "all",
+        page: 1,
+        scrollTop: 0,
+        mediaSearch: "",
+      });
+    } else {
+      mediaFilter = saved.filter || "all";
+      mediaSearch = saved.mediaSearch || "";
+      mediaPage = saved.page || 1;
+      mediaSort = saved.sort;
+    }
     clearSelection();
     selectionMode = false;
     view = "media";
@@ -685,17 +780,30 @@
     activeBatchId = null;
     batchDone = 0;
     batchTotal = 0;
+    mediaCounts = null;
+    mediaTotal = null;
     resetThumbnails();
-    hasMore = true;
-    loadMedia();
+    await loadMedia();
+    if (restoring) {
+      const top = saved.scrollTop || 0;
+      requestAnimationFrame(() => {
+        const el = mediaScrollEl();
+        if (el) el.scrollTop = top;
+      });
+    }
   }
 
   function backToChats() {
+    // Explicit back = forget the channel (two-way: returning to the
+    // section without pressing back restores it; pressing back leaves).
+    updateTelegramView({ chat: null, page: 1, scrollTop: 0, mediaSearch: "" });
     selectedChat = null;
     clearSelection();
     selectionMode = false;
     mediaItems = [];
     mediaError = "";
+    mediaCounts = null;
+    mediaTotal = null;
     batchStatus = new Map();
     activeBatchId = null;
     batchDone = 0;
@@ -704,45 +812,22 @@
     view = "chats";
   }
 
-  // Round 7: backend owns classification and paging. One call returns
-  // a full page of this tab from the FULL history (documents uploaded
-  // as files merged and filtered server-side) plus an opaque cursor.
-  // The old client merge truncated before filtering: 12 photos /
-  // 13 videos shown of thousands, and Load more never appeared.
-  async function fetchMediaPage(cursor: string | null): Promise<TelegramMediaPage> {
-    const query = mediaSearch.trim();
-    if (query) {
-      return pluginInvoke<TelegramMediaPage>("telegram", "telegram_search_media", {
-        chatId: selectedChat!.id,
-        chatType: selectedChat!.chat_type,
-        query,
-        mediaType: mediaFilter === "all" ? null : mediaFilter,
-        cursor,
-        limit: 100,
-      });
-    }
-    return pluginInvoke<TelegramMediaPage>("telegram", "telegram_list_media", {
+  // Round 8: exact page from the backend media index — true total,
+  // true counts for every tab, two-way sort over the whole tab, and
+  // only this page's items loaded/rendered. While the index counts,
+  // scan-progress events drive an honest counting label with real
+  // numbers (checked X of Y, found Z so far) — never "100 items+".
+  async function fetchMediaPage(page: number) {
+    return telegramListMediaPage({
       chatId: selectedChat!.id,
-      chatType: selectedChat!.chat_type,
+      chatType: selectedChat!.chat_type as any,
       mediaType: mediaFilter === "all" ? null : mediaFilter,
-      cursor,
-      limit: 100,
+      query: mediaSearch.trim(),
+      page,
+      pageSize: MEDIA_PAGE_SIZE,
+      sortKey: mediaSort.key,
+      sortDir: mediaSort.dir,
     });
-  }
-
-  function applyMediaPage(page: TelegramMediaPage, append: boolean) {
-    if (append) {
-      const existingIds = new Set(mediaItems.map((m) => m.message_id));
-      mediaItems = [
-        ...mediaItems,
-        ...page.items.filter((item) => !existingIds.has(item.message_id)),
-      ];
-    } else {
-      mediaItems = page.items;
-    }
-    hasMore = page.has_more;
-    mediaCursor = page.next_cursor;
-    mediaTotal = page.total_count;
   }
 
   async function loadMedia() {
@@ -750,70 +835,85 @@
     loadingMedia = true;
     mediaError = "";
     try {
-      applyMediaPage(await fetchMediaPage(null), false);
+      const result = await fetchMediaPage(mediaPage);
+      mediaItems = result.items as TelegramMediaItem[];
+      mediaTotal = result.total_count;
+      mediaCounts = result.counts;
+      mediaTotalPages = result.total_pages;
+      mediaPage = result.page;
+      updateTelegramView({ page: mediaPage, filter: mediaFilter, mediaSearch });
     } catch (e: any) {
       mediaError = typeof e === "string" ? e : e.message ?? $t("telegram.media_error");
     } finally {
       loadingMedia = false;
+      scanProgress = null;
     }
   }
 
-  async function loadMoreMedia() {
-    if (!selectedChat || loadingMore || !hasMore) return;
-    loadingMore = true;
-    try {
-      applyMediaPage(await fetchMediaPage(mediaCursor), true);
-    } catch (e: any) {
-      const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
-      showToast("error", msg);
-    } finally {
-      loadingMore = false;
-    }
+  async function goToPage(page: number) {
+    const target = clampPage(page, mediaTotalPages);
+    if (target === mediaPage && mediaItems.length > 0) return;
+    mediaPage = target;
+    updateTelegramView({ page: target, scrollTop: 0 });
+    const scrollEl = mediaScrollEl();
+    if (scrollEl) scrollEl.scrollTop = 0;
+    clearSelection();
+    await loadMedia();
   }
 
-  async function searchMedia() {
-    if (!selectedChat) return;
-    if (!mediaSearch.trim()) {
-      loadMedia();
-      return;
+  function goToTypedPage() {
+    const target = parsePageInput(pageInput, mediaTotalPages);
+    if (target === null) return;
+    pageInput = "";
+    void goToPage(target);
+  }
+
+  // The media list itself does not scroll — the layout shell does.
+  // Walk up to the real scrollable ancestor so the remembered
+  // position is the one Pranto actually sees.
+  function mediaScrollEl(): HTMLElement | null {
+    let el: HTMLElement | null = mediaListEl;
+    while (el) {
+      const style = getComputedStyle(el);
+      if ((style.overflowY === "auto" || style.overflowY === "scroll") && el.scrollHeight > el.clientHeight) {
+        return el;
+      }
+      el = el.parentElement;
     }
-    isSearching = true;
-    loadingMedia = true;
-    mediaError = "";
-    try {
-      applyMediaPage(await fetchMediaPage(null), false);
-    } catch (e: any) {
-      mediaError = typeof e === "string" ? e : e.message ?? $t("telegram.media_error");
-    } finally {
-      loadingMedia = false;
-      isSearching = false;
-    }
+    return (document.scrollingElement as HTMLElement | null) ?? null;
+  }
+
+  function onMediaListScroll() {
+    const el = mediaScrollEl();
+    if (el) updateTelegramView({ scrollTop: el.scrollTop });
+  }
+
+  function tabCount(filter: string): number | null {
+    if (!mediaCounts) return null;
+    const n = (mediaCounts as any)[filter];
+    return typeof n === "number" ? n : null;
   }
 
   function handleSearchInput() {
     if (searchDebounce) clearTimeout(searchDebounce);
     searchDebounce = setTimeout(() => {
-      if (mediaSearch.trim()) {
-        searchMedia();
-      } else {
-        hasMore = true;
-        loadMedia();
-      }
+      mediaPage = 1;
+      isSearching = !!mediaSearch.trim();
+      void loadMedia().finally(() => { isSearching = false; });
     }, 400);
   }
 
   function changeFilter(filter: string) {
+    if (filter === mediaFilter) return;
     mediaFilter = filter;
+    mediaPage = 1;
+    clearSelection();
     batchStatus = new Map();
     activeBatchId = null;
     batchDone = 0;
     batchTotal = 0;
-    hasMore = true;
-    if (mediaSearch.trim()) {
-      searchMedia();
-    } else {
-      loadMedia();
-    }
+    updateTelegramView({ filter, page: 1, scrollTop: 0 });
+    void loadMedia();
   }
 
   function formatSize(bytes: number): string {
@@ -878,26 +978,38 @@
   }
 
   async function downloadAll() {
-    if (!selectedChat || isBatchActive || collectingAll || mediaItems.length === 0) return;
-    // "Download all" means the whole channel/tab, not only the pages
-    // loaded so far: page the full history first, showing the count
-    // climb, then start one batch with everything.
+    if (!selectedChat || isBatchActive || collectingAll) return;
+    if (mediaTotal !== null && mediaTotal === 0) return;
+    // "Download all" = the whole tab. Collect every page from the
+    // exact index, showing counts only ("collecting… 100 of 135
+    // found") — no percent over a growing denominator (round 8).
     collectingAll = true;
+    collectingFound = 0;
+    setTelegramCollecting({ found: 0, total: mediaTotal });
+    const all: TelegramMediaItem[] = [];
     try {
-      while (hasMore) {
-        const before = mediaItems.length;
-        applyMediaPage(await fetchMediaPage(mediaCursor), true);
-        if (!hasMore) break;
-        if (mediaItems.length === before && !mediaCursor) break;
+      let page = 1;
+      let totalPages = mediaTotalPages;
+      while (page <= totalPages) {
+        const result = await fetchMediaPage(page);
+        totalPages = result.total_pages;
+        mediaCounts = result.counts;
+        mediaTotal = result.total_count;
+        all.push(...(result.items as TelegramMediaItem[]));
+        collectingFound = all.length;
+        setTelegramCollecting({ found: all.length, total: result.total_count });
+        page++;
       }
     } catch (e: any) {
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
       collectingAll = false;
+      setTelegramCollecting(null);
       return;
     }
     collectingAll = false;
-    await startBatch(mediaItems);
+    setTelegramCollecting(null);
+    await startBatch(all);
   }
 
   async function downloadSelected() {
@@ -954,14 +1066,22 @@
 
   async function cancelBatch() {
     if (!activeBatchId) return;
+    const batchId = activeBatchId;
+    const ids: number[] = [];
+    const telegramKeys: Record<number, string> = {};
     for (const tr of getTelegramTransfers()) {
-      if (tr.batchId === activeBatchId) cancelTelegramTransferLocal(tr.key);
+      if (tr.batchId === batchId) {
+        cancelTelegramTransferLocal(tr.key);
+        ids.push(tr.genericId);
+        telegramKeys[tr.genericId] = tr.key;
+      }
     }
     try {
-      await pluginInvoke("telegram", "telegram_cancel_batch", { batchId: activeBatchId });
-      showToast("info", $t("telegram.batch_cancelled"));
+      await pluginInvoke("telegram", "telegram_cancel_batch", { batchId });
     } catch {}
     activeBatchId = null;
+    // Same shared Undo bar as Downloads (round 8).
+    showCancelUndo(ids, telegramKeys);
   }
 
   function getItemStatus(messageId: number): FileStatus | null {
@@ -1325,13 +1445,23 @@
         </button>
       </div>
     {/if}
+    {#if undoBar}
+      <div class="undo-bar" role="status">
+        <span>{$t("downloads.cancelled_count", { count: undoBar.count })}</span>
+        <button type="button" class="button" onclick={() => void performCancelUndo()}>
+          {$t("downloads.undo")}
+        </button>
+        <button type="button" class="button" aria-label={$t("downloads.cancel_all_keep")} onclick={dismissCancelUndo}>×</button>
+      </div>
+    {/if}
+
     <div class="session-bar">
       <span class="session-info">
         {$t("telegram.logged_as", { phone: sessionPhone || "\u2014" })}
       </span>
       <div class="session-actions">
-        <label class="concurrency-control" title={$t("settings.telegram.concurrent_downloads_desc")}>
-          <span>{$t("settings.telegram.concurrent_downloads")}</span>
+        <label class="concurrency-control" title={$t("telegram.concurrency_main_note")}>
+          <span>{$t("settings.advanced.max_concurrent_downloads")}</span>
           <input
             type="number"
             min="1"
@@ -1339,7 +1469,7 @@
             step="1"
             value={concurrentDownloads}
             onchange={changeConcurrentDownloads}
-            aria-label={$t("settings.telegram.concurrent_downloads")}
+            aria-label={$t("settings.advanced.max_concurrent_downloads")}
           />
         </label>
         <TelegramSyncIndicator />
@@ -1448,7 +1578,7 @@
             class:active={chatViewMode === "all"}
             role="tab"
             aria-selected={chatViewMode === "all"}
-            onclick={() => (chatViewMode = "all")}
+            onclick={() => setChatViewMode("all")}
           >
             {$t("telegram.nav.tab_all")}
           </button>
@@ -1458,7 +1588,7 @@
             class:active={chatViewMode === "drive"}
             role="tab"
             aria-selected={chatViewMode === "drive"}
-            onclick={() => (chatViewMode = "drive")}
+            onclick={() => setChatViewMode("drive")}
           >
             {$t("telegram.nav.tab_drive")}
             <span class="view-tab-count">{chats.filter((c) => isLibregetFolder(c as any)).length}</span>
@@ -1481,6 +1611,12 @@
         bind:value={chatSearch}
       />
 
+      {#if chatViewMode === "drive" && filteredChats.length === 0 && !chatSearch.trim()}
+        <div class="drive-empty">
+          <strong>{$t("telegram.drive_empty_title")}</strong>
+          <p>{$t("telegram.drive_empty_body")}</p>
+        </div>
+      {/if}
       <div class="chats-list">
         {#each filteredChats as chat (chat.id)}
           <div class="chat-row">
@@ -1558,6 +1694,16 @@
       </button>
     </div>
 
+    {#if undoBar}
+      <div class="undo-bar" role="status">
+        <span>{$t("downloads.cancelled_count", { count: undoBar.count })}</span>
+        <button type="button" class="button" onclick={() => void performCancelUndo()}>
+          {$t("downloads.undo")}
+        </button>
+        <button type="button" class="button" aria-label={$t("downloads.cancel_all_keep")} onclick={dismissCancelUndo}>×</button>
+      </div>
+    {/if}
+
     <div class="filters">
       {#each [
         { key: "all", label: $t("telegram.filter_all") },
@@ -1573,6 +1719,9 @@
           disabled={isBatchActive}
         >
           {f.label}
+          {#if tabCount(f.key) !== null}
+            <span class="filter-count">{tabCount(f.key)}</span>
+          {/if}
         </button>
       {/each}
     </div>
@@ -1590,7 +1739,15 @@
     {#if loadingMedia}
       <div class="spinner-section">
         <span class="spinner"></span>
-        <span class="spinner-text">{isSearching ? $t("telegram.searching") : $t("telegram.loading_media")}</span>
+        <span class="spinner-text">
+          {#if scanProgress && scanProgress.total_estimate !== null}
+            {$t("telegram.counting_media", { scanned: scanProgress.scanned, total: scanProgress.total_estimate, found: scanProgress.found })}
+          {:else if scanProgress}
+            {$t("telegram.counting_media_no_total", { scanned: scanProgress.scanned, found: scanProgress.found })}
+          {:else}
+            {isSearching ? $t("telegram.searching") : $t("telegram.loading_media")}
+          {/if}
+        </span>
       </div>
     {:else if mediaError}
       <div class="error-section">
@@ -1602,27 +1759,30 @@
     {:else}
       <div class="media-header">
         <span class="subtext">
-          {$t("telegram.file_count", { count: mediaItems.length })}{mediaTotal !== null
-            ? ` / ${mediaTotal}`
-            : hasMore
-              ? "+"
-              : ""}
+          {$t("telegram.file_count", { count: mediaTotal ?? mediaItems.length })}
+          · {$t("telegram.pager_page_of", { page: mediaPage, total: mediaTotalPages })}
         </span>
         <div class="media-header-actions">
-          <label class="sort-control">
+          <div class="sort-control" role="group" aria-label={$t("study.library.telegram.sort_label")}>
             <span>{$t("study.library.telegram.sort_label")}</span>
-            <select
-              class="input sort-select"
-              value={mediaSort}
-              onchange={(e) => setMediaSort((e.currentTarget as HTMLSelectElement).value as TelegramMediaSort)}
-              aria-label={$t("study.library.telegram.sort_label")}
-            >
-              <option value="newest">{$t("study.library.telegram.sort_newest")}</option>
-              <option value="oldest">{$t("study.library.telegram.sort_oldest")}</option>
-              <option value="name">{$t("study.library.telegram.sort_name")}</option>
-              <option value="size">{$t("study.library.telegram.sort_size")}</option>
-            </select>
-          </label>
+            {#each [
+              { key: "date" as TelegramSortKey, label: $t("telegram.sort_date") },
+              { key: "name" as TelegramSortKey, label: $t("study.library.telegram.sort_name") },
+              { key: "size" as TelegramSortKey, label: $t("study.library.telegram.sort_size") },
+            ] as opt}
+              <button
+                type="button"
+                class="button sort-toggle-btn"
+                class:active={mediaSort.key === opt.key}
+                aria-pressed={mediaSort.key === opt.key}
+                title={$t("telegram.sort_toggle_hint")}
+                onclick={() => setMediaSortKey(opt.key)}
+                disabled={isBatchActive}
+              >
+                {opt.label}{sortDirectionArrow(mediaSort, opt.key) ? ` ${sortDirectionArrow(mediaSort, opt.key)}` : ""}
+              </button>
+            {/each}
+          </div>
           <button
             type="button"
             class="button select-toggle-btn"
@@ -1641,10 +1801,12 @@
             <button
               class="button batch-download-btn"
               onclick={downloadAll}
-              disabled={mediaItems.length === 0 || collectingAll}
+              disabled={(mediaTotal ?? mediaItems.length) === 0 || collectingAll}
             >
               {collectingAll
-                ? `${$t("telegram.loading_media")} (${mediaItems.length})`
+                ? mediaTotal !== null
+                  ? $t("telegram.collecting_media", { found: collectingFound, total: mediaTotal })
+                  : $t("telegram.collecting_media_no_total", { found: collectingFound })
                 : $t("telegram.download_all")}
             </button>
           {/if}
@@ -1692,7 +1854,47 @@
         </div>
       {/if}
 
-      <div class="media-list">
+      {#snippet pager()}
+        {#if mediaTotalPages > 1}
+          <nav class="pager" aria-label={$t("telegram.pager_page_of", { page: mediaPage, total: mediaTotalPages })}>
+            <button type="button" class="button pager-btn" disabled={mediaPage <= 1 || loadingMedia} onclick={() => goToPage(1)}>{$t("telegram.pager_first")}</button>
+            <button type="button" class="button pager-btn" disabled={mediaPage <= 1 || loadingMedia} onclick={() => goToPage(mediaPage - 1)}>{$t("telegram.pager_previous")}</button>
+            {#each pagerEntries(mediaPage, mediaTotalPages) as entry, i (i)}
+              {#if entry === "ellipsis"}
+                <span class="pager-ellipsis" aria-hidden="true">…</span>
+              {:else}
+                <button
+                  type="button"
+                  class="button pager-btn pager-num"
+                  class:active={entry === mediaPage}
+                  aria-current={entry === mediaPage ? "page" : undefined}
+                  disabled={loadingMedia}
+                  onclick={() => goToPage(entry)}
+                >{entry}</button>
+              {/if}
+            {/each}
+            <button type="button" class="button pager-btn" disabled={mediaPage >= mediaTotalPages || loadingMedia} onclick={() => goToPage(mediaPage + 1)}>{$t("telegram.pager_next")}</button>
+            <button type="button" class="button pager-btn" disabled={mediaPage >= mediaTotalPages || loadingMedia} onclick={() => goToPage(mediaTotalPages)}>{$t("telegram.pager_last")}</button>
+            <span class="pager-of">{$t("telegram.pager_page_of", { page: mediaPage, total: mediaTotalPages })}</span>
+            <label class="pager-goto">
+              <span>{$t("telegram.pager_go_to_page")}</span>
+              <input
+                type="number"
+                min="1"
+                max={mediaTotalPages}
+                class="input pager-input"
+                bind:value={pageInput}
+                onkeydown={(e) => { if (e.key === "Enter") goToTypedPage(); }}
+                aria-label={$t("telegram.pager_go_to_page")}
+              />
+              <button type="button" class="button pager-btn" onclick={goToTypedPage}>{$t("telegram.pager_go")}</button>
+            </label>
+          </nav>
+        {/if}
+      {/snippet}
+      {@render pager()}
+
+      <div class="media-list" bind:this={mediaListEl} onscroll={onMediaListScroll}>
         {#each sortedMediaItems as item, idx (item.message_id)}
           {@const itemStatus = getItemStatus(item.message_id)}
           {@const itemPercent = getItemPercent(item.message_id)}
@@ -1806,19 +2008,7 @@
         {/each}
       </div>
 
-      {#if hasMore}
-        <button
-          class="button load-more-btn"
-          onclick={loadMoreMedia}
-          disabled={loadingMore || isBatchActive}
-        >
-          {#if loadingMore}
-            <span class="spinner small"></span>
-          {:else}
-            {$t("telegram.load_more")}
-          {/if}
-        </button>
-      {/if}
+      {@render pager()}
     {/if}
   </div>
 {/if}
@@ -1847,6 +2037,7 @@
   onResume={resumeTransfer}
   onPauseAll={pauseAllTransfers}
   onResumeAll={resumeAllTransfers}
+  onCancelAll={cancelAllTransfers}
 />
 
 <TelegramCloneWizard bind:open={cloneWizardOpen} chats={chats} />
@@ -2474,10 +2665,6 @@
     color: var(--gray);
   }
 
-  .sort-select {
-    padding: calc(var(--padding) / 2);
-    font-size: var(--text-sm);
-  }
 
   .batch-download-btn,
   .batch-cancel-btn {
@@ -2670,14 +2857,6 @@
     flex-shrink: 0;
   }
 
-  .load-more-btn {
-    align-self: center;
-    padding: calc(var(--padding) / 2) calc(var(--padding) * 2);
-    font-size: var(--text-sm);
-    display: flex;
-    align-items: center;
-    gap: calc(var(--padding) / 2);
-  }
 
   @media (max-width: 720px) {
     .page-logged {
@@ -2794,4 +2973,59 @@
       padding: 0 6px;
     }
   }
+
+  /* Round 8: pager, exact tab counts, sort toggles, undo, drive empty */
+  .filter-count {
+    margin-left: 6px;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.75;
+  }
+  .sort-toggle-btn.active {
+    outline: 2px solid var(--blue);
+    outline-offset: -2px;
+    font-weight: 600;
+  }
+  .pager {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 6px 0;
+  }
+  .pager-btn { padding: 4px 10px; font-size: var(--text-sm); }
+  .pager-num.active {
+    outline: 2px solid var(--blue);
+    outline-offset: -2px;
+    font-weight: 700;
+  }
+  .pager-ellipsis { padding: 0 2px; opacity: 0.7; }
+  .pager-of { margin-left: 8px; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+  .pager-goto {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 8px;
+    font-size: var(--text-sm);
+  }
+  .pager-input { width: 72px; padding: 4px 6px; }
+  .undo-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--border-radius);
+    background: var(--button);
+  }
+  .drive-empty {
+    padding: 16px;
+    border-radius: var(--border-radius);
+    background: var(--button);
+  }
+  .drive-empty p { margin: 6px 0 0; opacity: 0.85; }
+  /* Row title can never overlap actions during live updates: the info
+     column shrinks/truncates, actions keep their own space. */
+  .media-item { min-width: 0; }
+  .media-info { overflow: hidden; }
+  .media-name { display: block; }
+  .media-download-btn, .media-status-icon { flex-shrink: 0; }
 </style>

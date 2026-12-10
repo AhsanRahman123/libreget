@@ -3297,7 +3297,9 @@
       "progress": "File {{current}} of {{total}}",
       "summary": "{{downloaded}} of {{total}} downloaded",
       "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
-    }
+    },
+    "bulk_summary": "{{done}} ສຳເລັດ · {{skipped}} ຈົບແລ້ວ (ຂ້າມ) · {{failed}} ລົ້ມເຫຼວ",
+    "paused_count": "ຢຸດ {{count}}"
   },
   "toast": {
     "download_preparing": "ກຳລັງກຽມດາວໂຫຼດ...",
@@ -3692,7 +3694,23 @@
       "manage": "ຈັດການ",
       "manage_channel": "ຈັດການຊ່ອງ",
       "manage_chat": "ຈັດການ {{title}}"
-    }
+    },
+    "pager_first": "ໜ້າທຳອິດ",
+    "pager_previous": "ກ່ອນໜ້າ",
+    "pager_next": "ຕໍ່ໄປ",
+    "pager_last": "ໜ້າສຸດທ້າຍ",
+    "pager_page_of": "ໜ້າ {{page}} ຈາກ {{total}}",
+    "pager_go": "ໄປ",
+    "pager_go_to_page": "ໄປຫາໜ້າ",
+    "counting_media": "ກຳລັງນັບແຊັດນີ້… ກວດ {{scanned}} ຈາກ {{total}} ຂໍ້ຄວາມ, ພົບ {{found}}",
+    "counting_media_no_total": "ກຳລັງນັບແຊັດນີ້… ກວດ {{scanned}} ຂໍ້ຄວາມ, ພົບ {{found}}",
+    "collecting_media": "ກຳລັງເກັບ… ພົບ {{found}} ຈາກ {{total}}",
+    "collecting_media_no_total": "ກຳລັງເກັບ… ພົບ {{found}} ແລ້ວ",
+    "sort_date": "ວັນທີ",
+    "sort_toggle_hint": "ຄລິກອີກຄັ້ງເພື່ອກັບລຳດັບ",
+    "drive_empty_title": "ຍັງບໍ່ມີໂຟນເດີ Drive",
+    "drive_empty_body": "ໂຟນເດີ Drive ແມ່ນຊ່ອງທີ່ສ້າງຢູ່ນີ້ດ້ວຍ “ໂຟນເດີໃໝ່” (ຊື່ລົງທ້າຍດ້ວຍ [lg]). ຊ່ອງອື່ນໆຢູ່ໃນ ທັງໝົດ.",
+    "concurrency_main_note": "ຄືກັບການດາວໂຫຼດ: ດາວໂຫຼດພ້ອມກັນ"
   },
   "settings": {
     "title": "ການຕັ້ງຄ່າ",

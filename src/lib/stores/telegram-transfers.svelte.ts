@@ -117,6 +117,24 @@ const tombstones = new Set<string>();
 const genericIds = new Map<string, number>();
 let genericSeq = 0;
 
+/**
+ * Round 8: "collecting" state for Download-all. While the full tab set
+ * is being gathered, aggregate surfaces show counts only
+ * ("collecting… 100 of 135 found") and NO percent — a percent over a
+ * still-growing denominator swings and lies. `total` is the exact tab
+ * count when known, null while still counting.
+ */
+export type TelegramCollecting = { found: number; total: number | null };
+let collecting = $state<TelegramCollecting | null>(null);
+
+export function getTelegramCollecting(): TelegramCollecting | null {
+  return collecting;
+}
+
+export function setTelegramCollecting(next: TelegramCollecting | null): void {
+  collecting = next;
+}
+
 let sessionBroken = $state(false);
 let sessionError = $state<string | null>(null);
 
@@ -980,6 +998,7 @@ export function __resetTelegramTransfersForTest(): void {
   genericSeq = 0;
   sessionBroken = false;
   sessionError = null;
+  collecting = null;
   for (const un of unlisteners) {
     try {
       un();

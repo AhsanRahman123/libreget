@@ -3297,7 +3297,9 @@
       "progress": "File {{current}} of {{total}}",
       "summary": "{{downloaded}} of {{total}} downloaded",
       "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
-    }
+    },
+    "bulk_summary": "{{done}} hechos · {{skipped}} ya terminados (omitidos) · {{failed}} fallaron",
+    "paused_count": "{{count}} en pausa"
   },
   "toast": {
     "download_preparing": "Preparando descarga...",
@@ -3692,7 +3694,23 @@
       "manage": "Administrar",
       "manage_channel": "Administrar canal",
       "manage_chat": "Administrar {{title}}"
-    }
+    },
+    "pager_first": "Primera",
+    "pager_previous": "Anterior",
+    "pager_next": "Siguiente",
+    "pager_last": "Última",
+    "pager_page_of": "Página {{page}} de {{total}}",
+    "pager_go": "Ir",
+    "pager_go_to_page": "Ir a la página",
+    "counting_media": "Contando este chat… revisados {{scanned}} de {{total}} mensajes, {{found}} encontrados",
+    "counting_media_no_total": "Contando este chat… revisados {{scanned}} mensajes, {{found}} encontrados",
+    "collecting_media": "Recopilando… {{found}} de {{total}} encontrados",
+    "collecting_media_no_total": "Recopilando… {{found}} encontrados hasta ahora",
+    "sort_date": "Fecha",
+    "sort_toggle_hint": "Haz clic de nuevo para invertir el orden",
+    "drive_empty_title": "Aún no hay carpetas Drive",
+    "drive_empty_body": "Las carpetas Drive son canales creados aquí con «Nueva carpeta» (el nombre termina en [lg]). Los demás canales siguen en Todo.",
+    "concurrency_main_note": "Igual que en Descargas: descargas simultáneas"
   },
   "settings": {
     "title": "Configuración",

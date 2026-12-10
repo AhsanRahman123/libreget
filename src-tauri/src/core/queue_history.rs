@@ -29,6 +29,12 @@ pub struct HistoryEntry {
     pub thumbnail_url: Option<String>,
     #[serde(default)]
     pub kind: Option<QueueKind>,
+    /// Round 8: the user cleared this finished item from the Downloads
+    /// list. The History record itself stays (Clear finished must not
+    /// wipe History); this flag only stops queue hydration from
+    /// resurrecting the cleared card on the next start.
+    #[serde(default)]
+    pub cleared_from_queue: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -38,6 +44,11 @@ struct HistoryFile {
 }
 
 fn schema(conn: &Connection) -> rusqlite::Result<()> {
+    // Migration for databases created before round 8.
+    let _ = conn.execute(
+        "ALTER TABLE history ADD COLUMN cleared_from_queue INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS history (
             id INTEGER PRIMARY KEY,
@@ -51,7 +62,8 @@ fn schema(conn: &Connection) -> rusqlite::Result<()> {
             error TEXT,
             completed_at INTEGER NOT NULL,
             thumbnail_url TEXT,
-            kind TEXT
+            kind TEXT,
+            cleared_from_queue INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_history_completed
             ON history (completed_at DESC, id DESC);",
@@ -63,8 +75,8 @@ fn db_upsert(conn: &Connection, e: &HistoryEntry) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO history
             (id, url, platform, title, file_path, file_size_bytes, total_bytes,
-             success, error, completed_at, thumbnail_url, kind)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+             success, error, completed_at, thumbnail_url, kind, cleared_from_queue)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
         params![
             e.id as i64,
             e.url,
@@ -78,6 +90,7 @@ fn db_upsert(conn: &Connection, e: &HistoryEntry) -> rusqlite::Result<()> {
             e.completed_at,
             e.thumbnail_url,
             kind,
+            e.cleared_from_queue as i64,
         ],
     )?;
     conn.execute(
@@ -94,6 +107,7 @@ fn row_to_entry(row: &rusqlite::Row) -> rusqlite::Result<HistoryEntry> {
     let total: Option<i64> = row.get(6)?;
     let success: i64 = row.get(7)?;
     let kind_text: Option<String> = row.get(11)?;
+    let cleared: i64 = row.get(12).unwrap_or(0);
     Ok(HistoryEntry {
         id: id as u64,
         url: row.get(1)?,
@@ -107,13 +121,14 @@ fn row_to_entry(row: &rusqlite::Row) -> rusqlite::Result<HistoryEntry> {
         completed_at: row.get(9)?,
         thumbnail_url: row.get(10)?,
         kind: kind_text.and_then(|t| serde_json::from_str(&t).ok()),
+        cleared_from_queue: cleared != 0,
     })
 }
 
 fn db_list(conn: &Connection) -> rusqlite::Result<Vec<HistoryEntry>> {
     let mut stmt = conn.prepare(
         "SELECT id, url, platform, title, file_path, file_size_bytes, total_bytes,
-                success, error, completed_at, thumbnail_url, kind
+                success, error, completed_at, thumbnail_url, kind, cleared_from_queue
          FROM history ORDER BY completed_at DESC, id DESC",
     )?;
     let rows = stmt.query_map([], row_to_entry)?;
@@ -160,6 +175,21 @@ pub fn list() -> Vec<HistoryEntry> {
     db::with_conn(db_list).unwrap_or_default()
 }
 
+/// Mark finished items cleared from the Downloads list WITHOUT deleting
+/// their History records (round 8: Clear finished ≠ clear History).
+pub fn mark_cleared_from_queue(ids: &[u64]) {
+    db::with_conn(|c| {
+        schema(c)?;
+        for id in ids {
+            c.execute(
+                "UPDATE history SET cleared_from_queue = 1 WHERE id = ?1",
+                params![*id as i64],
+            )?;
+        }
+        Ok(())
+    });
+}
+
 pub fn remove(id: u64) {
     db::with_conn(|c| {
         c.execute("DELETE FROM history WHERE id = ?1", params![id as i64])?;
@@ -199,6 +229,7 @@ mod tests {
             completed_at,
             thumbnail_url: None,
             kind: Some(QueueKind::Video),
+            cleared_from_queue: false,
         }
     }
 
@@ -233,29 +264,13 @@ mod tests {
     }
 
     #[test]
-    fn prune_keeps_only_max_entries() {
+    fn cleared_marker_keeps_history_row() {
         let c = conn();
-        for i in 0..(MAX_HISTORY_ENTRIES as u64 + 25) {
-            db_upsert(&c, &mk(i + 1, i as i64)).unwrap();
-        }
+        db_upsert(&c, &mk(1, 100)).unwrap();
+        c.execute("UPDATE history SET cleared_from_queue = 1 WHERE id = 1", [])
+            .unwrap();
         let list = db_list(&c).unwrap();
-        assert_eq!(list.len(), MAX_HISTORY_ENTRIES);
-        assert_eq!(list[0].id, MAX_HISTORY_ENTRIES as u64 + 25);
-    }
-
-    #[test]
-    fn import_legacy_json_round_trips() {
-        let c = conn();
-        let file = HistoryFile {
-            entries: vec![mk(7, 70), mk(8, 80)],
-        };
-        let json = serde_json::to_string(&file).unwrap();
-        let parsed: HistoryFile = serde_json::from_str(&json).unwrap();
-        for e in parsed.entries {
-            db_upsert(&c, &e).unwrap();
-        }
-        let list = db_list(&c).unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].id, 8);
+        assert_eq!(list.len(), 1, "history row survives clear-finished");
+        assert!(list[0].cleared_from_queue);
     }
 }

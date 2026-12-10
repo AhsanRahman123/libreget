@@ -3297,7 +3297,9 @@
       "progress": "File {{current}} of {{total}}",
       "summary": "{{downloaded}} of {{total}} downloaded",
       "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
-    }
+    },
+    "bulk_summary": "{{done}} concluídos · {{skipped}} já terminados (ignorados) · {{failed}} falharam",
+    "paused_count": "{{count}} em pausa"
   },
   "toast": {
     "download_preparing": "Preparando download...",
@@ -3692,7 +3694,23 @@
       "manage": "Gerenciar",
       "manage_channel": "Gerenciar canal",
       "manage_chat": "Gerenciar {{title}}"
-    }
+    },
+    "pager_first": "Primeira",
+    "pager_previous": "Anterior",
+    "pager_next": "Seguinte",
+    "pager_last": "Última",
+    "pager_page_of": "Página {{page}} de {{total}}",
+    "pager_go": "Ir",
+    "pager_go_to_page": "Ir para a página",
+    "counting_media": "A contar este chat… verificadas {{scanned}} de {{total}} mensagens, {{found}} encontradas",
+    "counting_media_no_total": "A contar este chat… verificadas {{scanned}} mensagens, {{found}} encontradas",
+    "collecting_media": "A recolher… {{found}} de {{total}} encontrados",
+    "collecting_media_no_total": "A recolher… {{found}} encontrados até agora",
+    "sort_date": "Data",
+    "sort_toggle_hint": "Clique novamente para inverter a ordem",
+    "drive_empty_title": "Ainda não há pastas Drive",
+    "drive_empty_body": "Pastas Drive são canais criados aqui com “Nova pasta” (o nome termina em [lg]). Os outros canais ficam em Todos.",
+    "concurrency_main_note": "Igual a Transferências: downloads simultâneos"
   },
   "settings": {
     "title": "Configurações",
