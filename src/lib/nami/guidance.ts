@@ -119,6 +119,7 @@ function recordName(r: NamiMediaRecord): string {
 export function sortHistoryRecords(
   records: NamiMediaRecord[],
   sort: HistorySortKey,
+  direction?: "asc" | "desc",
 ): NamiMediaRecord[] {
   const byNewest = (a: NamiMediaRecord, b: NamiMediaRecord) => b.downloaded_at - a.downloaded_at;
   const sorted = [...records];
@@ -144,5 +145,10 @@ export function sortHistoryRecords(
       sorted.sort(byNewest);
       break;
   }
+  // Round 8 two-way doors: the reverse direction is the exact
+  // reverse order. Natural directions: newest/size = desc,
+  // oldest/name/platform = asc.
+  const natural = sort === "newest" || sort === "size" ? "desc" : "asc";
+  if (direction && direction !== natural) sorted.reverse();
   return sorted;
 }

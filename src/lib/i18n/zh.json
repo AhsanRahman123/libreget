@@ -3297,7 +3297,17 @@
       "progress": "File {{current}} of {{total}}",
       "summary": "{{downloaded}} of {{total}} downloaded",
       "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
-    }
+    },
+    "sort_ascending": "ascending",
+    "sort_descending": "descending",
+    "sort_flip_hint": "Click again to flip the order",
+    "bytes_of_total": "{{done}} of {{total}} downloaded",
+    "bytes_so_far": "{{done}} downloaded so far",
+    "percent_unknown": "Total size not known yet — showing counts",
+    "bulk_pause_failed": "{{count}} could not be paused",
+    "bulk_resume_failed": "{{count}} could not be resumed",
+    "bulk_delete_failed": "{{count}} could not be deleted",
+    "bulk_undo_failed": "{{count}} could not be restored"
   },
   "toast": {
     "download_preparing": "正在准备下载...",
@@ -5535,6 +5545,22 @@
     "migration_cleanup_body": "在此文件夹下找到旧的双重 Nami\\Nami 布局：{{profiles}} 个个人资料、{{archives}} 个下载存档（{{entries}} 条已保存条目）。清理会将其合并到单个 Nami 文件夹中。任何内容都不会被删除。",
     "migration_cleanup_apply": "立即清理",
     "migration_dismiss": "暂不",
-    "migration_done": "已移动 {{moved}} 个文件。{{conflicts}} 个冲突已保留为副本 — 没有删除任何内容。"
+    "migration_done": "已移动 {{moved}} 个文件。{{conflicts}} 个冲突已保留为副本 — 没有删除任何内容。",
+    "stage_checking_profile": "Checking profile…",
+    "stage_rechecking": "Rechecking — skipping files already saved…",
+    "stage_downloading_videos": "Downloading videos…",
+    "stage_downloading_photos": "Downloading photos…",
+    "stage_downloading_stories": "Downloading stories…",
+    "stage_downloading_highlights": "Downloading highlights…",
+    "stage_downloading_files": "Downloading files…",
+    "stage_finishing": "Finishing up…",
+    "live_checked_of": "Posts checked {{checked}} of {{total}}",
+    "live_posts_left": "{{count}} posts left",
+    "live_landed": "{{count}} files downloaded",
+    "live_files_left": "{{count}} files left",
+    "live_current_file": "Now: {{file}}",
+    "live_stage_index": "Stage {{index}} of {{total}}",
+    "final_posts": "{{total}} posts on the profile",
+    "final_failed_ids": "Failed: {{ids}}"
   }
 }

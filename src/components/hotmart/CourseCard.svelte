@@ -11,7 +11,8 @@
     externalPlatform?: boolean;
     externalUrl?: string;
     downloadStatus?: CardDownloadStatus;
-    downloadPercent?: number;
+    /** Null = total not known yet: indeterminate bar, no number. */
+    downloadPercent?: number | null;
     onDownload: () => void;
     onChooseSections?: () => void;
   };
@@ -23,7 +24,7 @@
     externalPlatform = false,
     externalUrl,
     downloadStatus = "idle",
-    downloadPercent = 0,
+    downloadPercent = null,
     onDownload,
     onChooseSections,
   }: CourseCardProps = $props();
@@ -105,7 +106,8 @@
       <div class="mini-progress-track">
         <div
           class="mini-progress-fill"
-          style:width="{downloadPercent.toFixed(1)}%"
+          class:indeterminate={downloadPercent === null}
+          style:width="{downloadPercent === null ? 30 : downloadPercent.toFixed(1)}%"
         ></div>
       </div>
     {:else if downloadStatus === "complete"}
@@ -351,5 +353,15 @@
     background: var(--accent);
     border-radius: 2px;
     transition: width 0.3s ease-out;
+  }
+  .mini-progress-fill.indeterminate {
+    animation: mini-progress-slide 1.4s ease-in-out infinite;
+  }
+  @keyframes mini-progress-slide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(340%); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mini-progress-fill.indeterminate { animation: none; }
   }
 </style>

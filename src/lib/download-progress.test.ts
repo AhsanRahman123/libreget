@@ -1,0 +1,217 @@
+import { describe, expect, it } from "vitest";
+import {
+  aggregatePercent,
+  deriveNamiProgress,
+  mergeNamiPullInfo,
+  monotonicPercent,
+  namiFinalSummary,
+  namiStageKey,
+  normalizePercent,
+  progressBarState,
+} from "./download-progress";
+
+describe("normalizePercent (round 8: percent may be null)", () => {
+  it("missing/null/NaN means unknown, never an invented 0", () => {
+    expect(normalizePercent(null)).toBeNull();
+    expect(normalizePercent(undefined)).toBeNull();
+    expect(normalizePercent(Number.NaN)).toBeNull();
+    expect(normalizePercent(Number.POSITIVE_INFINITY)).toBeNull();
+  });
+
+  it("real numbers clamp to 0..100, and a true 0 stays 0", () => {
+    expect(normalizePercent(0)).toBe(0);
+    expect(normalizePercent(42.5)).toBe(42.5);
+    expect(normalizePercent(140)).toBe(100);
+    expect(normalizePercent(-3)).toBe(0);
+  });
+});
+
+describe("monotonicPercent (never walks backwards)", () => {
+  it("holds the previous value when a smaller one arrives mid-run", () => {
+    // Finding 54: 5% → 4 → 3 → 2 → 1 → 0 while skipping already-have.
+    let p = monotonicPercent(null, 5, { active: true });
+    for (const next of [4, 3, 2, 1, 0]) p = monotonicPercent(p, next, { active: true });
+    expect(p).toBe(5);
+  });
+
+  it("still climbs, and null (unknown now) stays null", () => {
+    expect(monotonicPercent(5, 6, { active: true })).toBe(6);
+    expect(monotonicPercent(5, null, { active: true })).toBeNull();
+    expect(monotonicPercent(null, null, { active: true })).toBeNull();
+  });
+
+  it("a fresh run (prev reset to null) may start low again", () => {
+    expect(monotonicPercent(null, 1, { active: true })).toBe(1);
+    expect(monotonicPercent(80, 1, { active: false })).toBe(1);
+  });
+});
+
+describe("progressBarState (null percent rendering logic)", () => {
+  it("null percent renders indeterminate with no number", () => {
+    expect(progressBarState(null, "downloading")).toEqual({ kind: "indeterminate" });
+    expect(progressBarState(null, "paused")).toEqual({ kind: "indeterminate" });
+    expect(progressBarState(null, "error")).toEqual({ kind: "indeterminate" });
+  });
+
+  it("never labels 100 before the work is at 100", () => {
+    expect(progressBarState(99.6, "downloading")).toEqual({
+      kind: "determinate",
+      percent: 99.6,
+      label: "99%",
+    });
+    expect(progressBarState(100, "downloading").kind).toBe("determinate");
+  });
+
+  it("complete is exactly 100 even if the last percent was null", () => {
+    expect(progressBarState(null, "complete")).toEqual({
+      kind: "determinate",
+      percent: 100,
+      label: "100%",
+    });
+  });
+});
+
+describe("aggregatePercent (global dock)", () => {
+  it("averages only when every total is known", () => {
+    expect(aggregatePercent([50, 100])).toBe(75);
+    expect(aggregatePercent([50, null])).toBeNull();
+    expect(aggregatePercent([])).toBeNull();
+  });
+});
+
+describe("deriveNamiProgress (honest counts, no invented denominator)", () => {
+  it("no totals known → percent is null, counts still climb", () => {
+    const d = deriveNamiProgress(null, {
+      stage: "photos",
+      posts_checked: 278,
+      files_downloaded: 278,
+      skipped_count: 0,
+    });
+    // Finding 48: 278 files read "70%" of the post count. Now: no percent.
+    expect(d.percent).toBeNull();
+    expect(d.info.filesLanded).toBe(278);
+    expect(d.postsLeft).toBeNull();
+    expect(d.filesLeft).toBeNull();
+  });
+
+  it("posts total alone never becomes a file percent", () => {
+    const d = deriveNamiProgress(null, {
+      posts_total: 397,
+      posts_checked: 278,
+      files_landed: 459,
+    });
+    expect(d.percent).toBeNull();
+    expect(d.postsLeft).toBe(119);
+  });
+
+  it("known file total → accounted share, capped at 99 while work remains", () => {
+    const d = deriveNamiProgress(null, {
+      files_total: 1467,
+      files_landed: 556,
+      files_skipped: 0,
+      files_failed: 0,
+    });
+    // Finding 50: 556 files pinned at 99%. Honest share is ~38%.
+    expect(d.percent).toBeCloseTo((556 / 1467) * 100, 5);
+    expect(d.filesLeft).toBe(1467 - 556);
+
+    const almost = deriveNamiProgress(null, {
+      files_total: 100,
+      files_landed: 99,
+      files_skipped: 0,
+      files_failed: 0,
+    });
+    expect(almost.percent).toBe(99);
+
+    const done = deriveNamiProgress(null, {
+      files_total: 100,
+      files_landed: 90,
+      files_skipped: 8,
+      files_failed: 2,
+    });
+    expect(done.percent).toBe(100);
+    expect(done.filesLeft).toBe(0);
+  });
+
+  it("backend percent is honoured but never pinned at 99+ while unfinished", () => {
+    const d = deriveNamiProgress(null, { percent: 99.9, files_landed: 10 });
+    expect(d.percent).toBe(99);
+    const fin = deriveNamiProgress(null, { percent: 100, files_landed: 10 }, { finished: true });
+    expect(fin.percent).toBe(100);
+  });
+
+  it("counts never rewind on a stale event; totals are kept once known", () => {
+    const first = deriveNamiProgress(null, {
+      posts_total: 397,
+      posts_checked: 300,
+      files_total: 1467,
+      files_landed: 500,
+      skipped_count: 20,
+      failed_count: 1,
+      failed_ids: ["abc"],
+      current_file: "photo.jpg",
+    });
+    const stale = deriveNamiProgress(first.info, {
+      posts_checked: 120,
+      files_landed: 200,
+      skipped_count: 0,
+    });
+    expect(stale.info.postsChecked).toBe(300);
+    expect(stale.info.filesLanded).toBe(500);
+    expect(stale.info.filesSkipped).toBe(20);
+    expect(stale.info.postsTotal).toBe(397);
+    expect(stale.info.filesTotal).toBe(1467);
+    expect(stale.info.failedIds).toEqual(["abc"]);
+    expect(stale.info.currentFile).toBe("photo.jpg");
+  });
+
+  it("legacy field names still work (files_downloaded/skipped_count/failed_count)", () => {
+    const info = mergeNamiPullInfo(null, {
+      files_downloaded: 12,
+      skipped_count: 3,
+      failed_count: 2,
+    });
+    expect(info.filesLanded).toBe(12);
+    expect(info.filesSkipped).toBe(3);
+    expect(info.filesFailed).toBe(2);
+  });
+});
+
+describe("namiStageKey (plain words for the stage)", () => {
+  it("maps engine stages to plain-words keys", () => {
+    expect(namiStageKey(null)).toBe("nami.stage_checking_profile");
+    expect(namiStageKey("checking")).toBe("nami.stage_checking_profile");
+    expect(namiStageKey("rechecking")).toBe("nami.stage_rechecking");
+    expect(namiStageKey("videos")).toBe("nami.stage_downloading_videos");
+    expect(namiStageKey("photos")).toBe("nami.stage_downloading_photos");
+    expect(namiStageKey("stories")).toBe("nami.stage_downloading_stories");
+    expect(namiStageKey("highlights")).toBe("nami.stage_downloading_highlights");
+    expect(namiStageKey("finishing")).toBe("nami.stage_finishing");
+  });
+
+  it("unknown stages fall back to the raw words, not a bare 'Downloading'", () => {
+    expect(namiStageKey("some-new-stage")).toBeNull();
+  });
+});
+
+describe("namiFinalSummary", () => {
+  it("carries posts total vs landed/skipped/failed with ids", () => {
+    const { info } = deriveNamiProgress(null, {
+      posts_total: 397,
+      posts_checked: 397,
+      files_landed: 1281,
+      files_skipped: 5,
+      files_failed: 2,
+      failed_ids: ["111", "222"],
+    });
+    expect(namiFinalSummary(info)).toEqual({
+      postsTotal: 397,
+      postsChecked: 397,
+      filesLanded: 1281,
+      filesSkipped: 5,
+      filesFailed: 2,
+      failedIds: ["111", "222"],
+    });
+    expect(namiFinalSummary(null)).toBeNull();
+  });
+});

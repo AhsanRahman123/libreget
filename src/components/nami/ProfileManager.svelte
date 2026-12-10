@@ -28,6 +28,11 @@
     upsertGenericProgress,
   } from '$lib/stores/download-store.svelte';
   import { t } from '$lib/i18n';
+  import {
+    deriveNamiProgress,
+    type NamiProgressPayload,
+    type NamiPullInfo,
+  } from '$lib/download-progress';
   import { getCachedCreator, resolveCreatorMetadata } from '$lib/nami/metadata';
   import { parseProfileUrl } from '$lib/utils/nami_parser';
 
@@ -66,6 +71,8 @@
     hasFiles: boolean;
     message: string;
     postsChecked: number;
+    postsTotal: number | null;
+    currentFile: string | null;
     skipped: number;
     failed: number;
   }
@@ -173,42 +180,43 @@
     registerGenericDownload(qId, title, activePlatform, null, profile.username ?? null, 'image', false, {
       status: 'downloading',
       externalKey: downloadId,
+      namiPull: true,
     });
+    let info: NamiPullInfo | null = null;
     return {
       qId,
-      onProgress(p: {
-        message?: string;
-        files_downloaded?: number;
-        stage?: string | null;
-        posts_checked?: number | null;
-        skipped_count?: number;
-        failed_count?: number;
-      }) {
-        const files = p.files_downloaded ?? 0;
-        const skipped = p.skipped_count ?? 0;
-        const checked = p.posts_checked ?? 0;
-        const percent =
-          checked > 0 ? Math.min(99, ((files + skipped) / checked) * 100) : 0;
+      onProgress(p: NamiProgressPayload) {
+        // Round 8 honest progress: percent only with a true total;
+        // otherwise null + counts. (The old files/posts-checked
+        // formula mixed units, pinned at 99, walked backwards.)
+        const derived = deriveNamiProgress(info, p);
+        info = derived.info;
         upsertGenericProgress(
           qId,
           title,
           activePlatform,
-          percent,
+          derived.percent,
           0,
           0,
           null,
-          p.stage ? `${p.stage} — ${p.message ?? ''}` : (p.message ?? 'Checking posts...'),
+          derived.info.stage || 'checking',
           null,
-          { fileCount: files },
+          { fileCount: derived.info.filesLanded, nami: derived.info, namiPull: true },
         );
       },
       finish(success: boolean, message: string, files: number) {
+        const finalInfo = deriveNamiProgress(info, {
+          files_landed: files,
+          stage: 'finishing',
+        }, { finished: true }).info;
+        info = finalInfo;
         if (success) {
-          markGenericComplete(qId, true, undefined, undefined, files);
+          markGenericComplete(qId, true, undefined, undefined, files, null, finalInfo);
         } else if (message.toLowerCase().includes('cancelled')) {
+          markGenericComplete(qId, false, message, undefined, files, null, finalInfo);
           setGenericStatus(qId, 'cancelled');
         } else {
-          markGenericComplete(qId, false, message.split('\n')[0], undefined, files);
+          markGenericComplete(qId, false, message.split('\n')[0], undefined, files, null, finalInfo);
         }
       },
     };
@@ -228,6 +236,8 @@
       hasFiles: false,
       message: '',
       postsChecked: 0,
+      postsTotal: null,
+      currentFile: null,
       skipped: 0,
       failed: 0,
     };
@@ -249,8 +259,16 @@
             typeof p.posts_checked === 'number' && p.posts_checked > 0
               ? p.posts_checked
               : cur.postsChecked,
-          skipped: typeof p.skipped_count === 'number' ? p.skipped_count : cur.skipped,
-          failed: typeof p.failed_count === 'number' ? p.failed_count : cur.failed,
+          postsTotal: typeof p.posts_total === 'number' ? p.posts_total : cur.postsTotal,
+          currentFile: p.current_file ?? cur.currentFile,
+          skipped:
+            typeof (p.files_skipped ?? p.skipped_count) === 'number'
+              ? (p.files_skipped ?? p.skipped_count)!
+              : cur.skipped,
+          failed:
+            typeof (p.files_failed ?? p.failed_count) === 'number'
+              ? (p.files_failed ?? p.failed_count)!
+              : cur.failed,
         };
       });
     } catch {
@@ -600,8 +618,13 @@
               {:else if live.message}
                 <span>{live.message}</span>
               {/if}
-              {#if live.postsChecked > 0}
+              {#if live.postsTotal !== null}
+                <span>{$t('nami.live_checked_of', { checked: live.postsChecked, total: live.postsTotal })}</span>
+              {:else if live.postsChecked > 0}
                 <span>{$t('nami.live_checked', { count: live.postsChecked })}</span>
+              {/if}
+              {#if live.currentFile}
+                <span class="pm-live-message" title={live.currentFile}>{live.currentFile}</span>
               {/if}
               {#if live.hasFiles}
                 <span>{$t('nami.live_files_so_far', { count: live.filesDownloaded })}</span>

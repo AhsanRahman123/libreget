@@ -3297,7 +3297,17 @@
       "progress": "File {{current}} of {{total}}",
       "summary": "{{downloaded}} of {{total}} downloaded",
       "summary_missing": "{{downloaded}} of {{total}} downloaded · {{missing}} unavailable"
-    }
+    },
+    "sort_ascending": "ascending",
+    "sort_descending": "descending",
+    "sort_flip_hint": "Click again to flip the order",
+    "bytes_of_total": "{{done}} of {{total}} downloaded",
+    "bytes_so_far": "{{done}} downloaded so far",
+    "percent_unknown": "Total size not known yet — showing counts",
+    "bulk_pause_failed": "{{count}} could not be paused",
+    "bulk_resume_failed": "{{count}} could not be resumed",
+    "bulk_delete_failed": "{{count}} could not be deleted",
+    "bulk_undo_failed": "{{count}} could not be restored"
   },
   "toast": {
     "download_preparing": "در حال آماده‌سازی دانلود…",
@@ -5535,6 +5545,22 @@
     "migration_cleanup_body": "یک چیدمان دوتایی قدیمی Nami\\Nami زیر این پوشه پیدا شد: {{profiles}} پروفایل، {{archives}} بایگانی دانلود ({{entries}} ورودی ذخیره‌شده). پاک‌سازی آن را در تنها پوشه Nami ادغام می‌کند. هیچ‌چیز هرگز حذف نمی‌شود.",
     "migration_cleanup_apply": "هم‌اکنون پاک‌سازی کن",
     "migration_dismiss": "الان نه",
-    "migration_done": "{{moved}} فایل جابه‌جا شد. {{conflicts}} تداخل به‌صورت کپی نگه داشته شد — هیچ‌چیز حذف نشد."
+    "migration_done": "{{moved}} فایل جابه‌جا شد. {{conflicts}} تداخل به‌صورت کپی نگه داشته شد — هیچ‌چیز حذف نشد.",
+    "stage_checking_profile": "Checking profile…",
+    "stage_rechecking": "Rechecking — skipping files already saved…",
+    "stage_downloading_videos": "Downloading videos…",
+    "stage_downloading_photos": "Downloading photos…",
+    "stage_downloading_stories": "Downloading stories…",
+    "stage_downloading_highlights": "Downloading highlights…",
+    "stage_downloading_files": "Downloading files…",
+    "stage_finishing": "Finishing up…",
+    "live_checked_of": "Posts checked {{checked}} of {{total}}",
+    "live_posts_left": "{{count}} posts left",
+    "live_landed": "{{count}} files downloaded",
+    "live_files_left": "{{count}} files left",
+    "live_current_file": "Now: {{file}}",
+    "live_stage_index": "Stage {{index}} of {{total}}",
+    "final_posts": "{{total}} posts on the profile",
+    "final_failed_ids": "Failed: {{ids}}"
   }
 }

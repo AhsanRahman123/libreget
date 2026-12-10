@@ -47,7 +47,7 @@
     <div class="group">
       <div class="group-row">
         <div class="group-row-content">
-          <div class="group-row-title">{status ? `${status.items.length} ${$t("tools.updater.available")}` : "…"}</div>
+          <div class="group-row-title">{status ? `${status.items.length} ${$t("tools.updater.available")}` : "…"}{#if status} <span class="dim">· {$t("downloads.selected_count", { count: selected.size })}</span>{/if}</div>
           <div class="group-row-sub">{managers ? `${$t("tools.updater.managers")}: ${managers}` : $t("tools.updater.no_manager")}</div>
           {#if busy === "upgrade"}<div class="group-row-sub">{progress?.message ?? "…"}</div><div class="progress"><div class="progress-fill" style:width="{pct(progress) ?? 0}%"></div></div>{/if}
         </div>

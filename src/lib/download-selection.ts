@@ -56,13 +56,22 @@ export function anyVisibleSelected(selected: ReadonlySet<number>, visibleIds: re
 }
 
 /**
- * Card-body click selection (round 7, Pranto's file-manager spec):
- * clicking a card's empty space selects like a file manager —
- * plain click selects only that card, Ctrl/Cmd+click adds/removes
- * without clearing the rest, Shift+click selects the whole range
- * between the anchor card and the clicked card, Ctrl+Shift+click
- * adds that range. The anchor is the last plain/Ctrl-clicked card;
- * Shift-clicks leave it where it is, exactly like Explorer/Finder.
+ * Card-body click selection (round 7, Pranto's file-manager spec;
+ * round 8 two-way doors): clicking a card's empty space selects like
+ * a file manager — plain click selects only that card, Ctrl/Cmd+click
+ * adds/removes without clearing the rest, Shift+click selects the
+ * whole range between the anchor card and the clicked card,
+ * Ctrl+Shift+click adds that range. The anchor is the last
+ * plain/Ctrl-clicked card; Shift-clicks leave it where it is,
+ * exactly like Explorer/Finder.
+ *
+ * Two-way doors (finding 47/49): every selecting gesture unselects
+ * on repeat. Plain-clicking the one selected card clears the
+ * selection; Ctrl+clicking a selected card removes it (shortcut
+ * included); Ctrl+Shift+clicking a range that is already fully
+ * selected removes that range. A plain click on one card of a
+ * multi-selection still narrows to that card first — clicking it
+ * once more then clears, so the way back is always the same door.
  */
 export function clickSelection(
   selected: ReadonlySet<number>,
@@ -76,12 +85,21 @@ export function clickSelection(
     const b = visibleIds.indexOf(id);
     const [lo, hi] = a <= b ? [a, b] : [b, a];
     const range = visibleIds.slice(lo, hi + 1);
+    if (mods.ctrlOrMeta && range.every((rid) => selected.has(rid))) {
+      // Repeat of the same Ctrl+Shift gesture: unselect the range.
+      const next = new Set(selected);
+      for (const rid of range) next.delete(rid);
+      return { selected: next, anchorId };
+    }
     const next = mods.ctrlOrMeta ? new Set(selected) : new Set<number>();
     for (const rid of range) next.add(rid);
     return { selected: next, anchorId };
   }
   if (mods.ctrlOrMeta) {
     return { selected: toggleSelected(selected, id), anchorId: id };
+  }
+  if (selected.size === 1 && selected.has(id)) {
+    return { selected: new Set<number>(), anchorId: id };
   }
   return { selected: new Set([id]), anchorId: id };
 }

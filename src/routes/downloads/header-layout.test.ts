@@ -50,7 +50,8 @@ describe("downloads header rail layout (round 6)", () => {
     expect(stack).not.toContain("filter-pills");
   });
 
-  it("puts the sort and simultaneous-downloads selects in the rail stack", () => {
+  it("puts the sort control and simultaneous-downloads select in the rail stack", () => {
+    expect(stack).toContain("SortControl");
     expect(stack).toContain("downloads.sort_label");
     expect(stack).toContain("max_concurrent_downloads");
     expect(stack).toContain("downloads.stats_line");
@@ -85,7 +86,7 @@ describe("cancel all confirm gate (round 6)", () => {
   it("the backend command is invoked only from the dialog's confirm", () => {
     const confirmFn = downloadsPage.slice(
       downloadsPage.indexOf("async function confirmCancelAll"),
-      downloadsPage.indexOf("let undoBar"),
+      downloadsPage.indexOf("async function undoCancel"),
     );
     expect(confirmFn).toContain('"cancel_all_downloads"');
     // Exactly one call site for the command in the whole page.
@@ -101,7 +102,15 @@ describe("cancel all confirm gate (round 6)", () => {
   it("offers Undo with the cancelled ids after a cancel", () => {
     expect(downloadsPage).toContain("undo_cancel_downloads");
     expect(downloadsPage).toContain("showUndoBar");
-    expect(downloadsPage).toContain("downloads.undo");
+    // Round 8: the bar itself is the shared UndoCancelBar component,
+    // fed by undo-cancel-store so every cancel surface shows it.
+    expect(downloadsPage).toContain("UndoCancelBar");
+    const undoBar = fs.readFileSync(
+      path.resolve(__dirname, "../../components/downloads/UndoCancelBar.svelte"),
+      "utf8",
+    );
+    expect(undoBar).toContain("downloads.undo");
+    expect(undoBar).toContain("getUndoBar");
   });
 });
 

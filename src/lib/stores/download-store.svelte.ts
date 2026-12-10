@@ -1,3 +1,14 @@
+import {
+  mergeNamiPullInfo,
+  monotonicPercent,
+  normalizePercent,
+  type MaybePercent,
+  type NamiProgressPayload,
+  type NamiPullInfo,
+} from "../download-progress";
+
+export type { MaybePercent, NamiPullInfo };
+
 export type DownloadStatus = "queued" | "downloading" | "paused" | "complete" | "error" | "cancelled" | "seeding";
 
 export type QueueKind =
@@ -14,7 +25,12 @@ export type QueueKind =
 type BaseItem = {
   id: number;
   name: string;
-  percent: number;
+  /**
+   * Round 8: percent is null when no true total is known — the card
+   * then shows counts and an indeterminate bar, never an invented
+   * number (findings 48/50/54).
+   */
+  percent: MaybePercent;
   status: DownloadStatus;
   error?: string;
   startedAt: number;
@@ -100,6 +116,10 @@ export type GenericDownloadItem = BaseItem & {
   /** Round 7: control key for external citizens (Telegram transfer key),
    *  so Downloads-page pause/resume/cancel can reach the owning plugin. */
   externalKey?: string | null;
+  /** Round 8: true for Nami profile pulls (retry/undo route to Nami). */
+  namiPull?: boolean;
+  /** Round 8: live/final Nami accounting (posts/files/skipped/failed). */
+  nami?: NamiPullInfo | null;
 };
 
 export type GenericProgressExtra = {
@@ -108,6 +128,9 @@ export type GenericProgressExtra = {
   fragmentCount?: number | null;
   plannedFormats?: string[] | null;
   fileCount?: number | null;
+  /** Round 8: Nami accounting carried on a progress update. */
+  nami?: NamiPullInfo | null;
+  namiPull?: boolean;
 };
 
 export type DownloadItem = CourseDownloadItem | GenericDownloadItem;
@@ -232,7 +255,7 @@ export function upsertProgress(
     kind: "course",
     id: courseId,
     name: courseName,
-    percent: Math.max(0, percent),
+    percent: normalizePercent(percent),
     currentModule,
     currentPage,
     status: "downloading",
@@ -313,7 +336,8 @@ type QueueItemInfo = {
   platform: string;
   title: string;
   status: { type: string; data?: unknown };
-  percent: number;
+  /** Round 8 backend contract: null when no true total is known. */
+  percent: number | null;
   speed_bytes_per_sec: number;
   downloaded_bytes: number;
   total_bytes: number | null;
@@ -342,7 +366,45 @@ type QueueItemInfo = {
   skip_reason?: string | null;
   warning?: string | null;
   origin_label?: string | null;
+  /** Round 8: Nami pull accounting, when this item is a profile pull.
+   *  Defensive: flat fields and/or a nested payload are both read. */
+  nami_pull?: boolean | null;
+  nami?: NamiProgressPayload | null;
+  stage?: string | null;
+  posts_total?: number | null;
+  posts_checked?: number | null;
+  files_total?: number | null;
+  files_landed?: number | null;
+  files_skipped?: number | null;
+  files_failed?: number | null;
+  failed_ids?: readonly (string | number)[] | null;
+  current_file?: string | null;
 };
+
+/** Extract Nami accounting from a queue item, if it carries any. */
+function namiInfoFromQueueItem(
+  qi: QueueItemInfo,
+  prev: NamiPullInfo | null | undefined,
+): NamiPullInfo | null {
+  const flat: NamiProgressPayload = {
+    stage: qi.stage,
+    posts_total: qi.posts_total,
+    posts_checked: qi.posts_checked,
+    files_total: qi.files_total,
+    files_landed: qi.files_landed ?? qi.file_count,
+    files_skipped: qi.files_skipped,
+    files_failed: qi.files_failed,
+    failed_ids: qi.failed_ids,
+    current_file: qi.current_file,
+    percent: qi.percent,
+  };
+  const hasFlat = [
+    qi.stage, qi.posts_total, qi.posts_checked, qi.files_total,
+    qi.files_landed, qi.files_skipped, qi.files_failed, qi.current_file,
+  ].some((v) => v !== null && v !== undefined);
+  if (!qi.nami && !hasFlat && !qi.nami_pull) return prev ?? null;
+  return mergeNamiPullInfo(prev, { ...flat, ...(qi.nami ?? {}) });
+}
 
 function queueStatusToDownloadStatus(status: { type: string; data?: unknown }): DownloadStatus {
   switch (status.type) {
@@ -420,7 +482,7 @@ export function syncQueueState(items: QueueItemInfo[]) {
     const changed =
       !prevGeneric ||
       prevGeneric.status !== dlStatus ||
-      prevGeneric.percent !== Math.max(0, qi.percent) ||
+      prevGeneric.percent !== normalizePercent(qi.percent) ||
       prevGeneric.downloadedBytes !== qi.downloaded_bytes;
     const lastUpdateAt = prevGeneric
       ? changed
@@ -436,7 +498,19 @@ export function syncQueueState(items: QueueItemInfo[]) {
       id: qi.id,
       name: qi.title,
       platform: qi.platform,
-      percent: dlStatus === "cancelled" && prevGeneric ? prevGeneric.percent : Math.max(0, qi.percent),
+      percent:
+        dlStatus === "cancelled" && prevGeneric
+          ? prevGeneric.percent
+          : dlStatus === "complete"
+            ? 100
+            : monotonicPercent(prevGeneric?.percent ?? null, normalizePercent(qi.percent), {
+                // Never walk backwards mid-run; a restored/retry item
+                // (was terminal, now running) starts fresh.
+                active:
+                  dlStatus === "downloading" &&
+                  !!prevGeneric &&
+                  !isTerminalStatus(prevGeneric.status),
+              }),
       speed: effectiveSpeed,
       downloadedBytes: qi.downloaded_bytes,
       totalBytes: qi.total_bytes,
@@ -470,6 +544,8 @@ export function syncQueueState(items: QueueItemInfo[]) {
       skipReason: qi.skip_reason ?? null,
       warning: qi.warning ?? null,
       originLabel: qi.origin_label ?? null,
+      namiPull: qi.nami_pull ?? prevGeneric?.namiPull ?? false,
+      nami: namiInfoFromQueueItem(qi, prevGeneric?.nami),
     });
 
     if (dlStatus === "downloading" || dlStatus === "seeding") {
@@ -540,7 +616,8 @@ export function markGenericRestored(id: number) {
   downloads.set(id, {
     ...item,
     status: "queued",
-    percent: 0,
+    // Fresh run: no percent is known yet — indeterminate, not 0%.
+    percent: null,
     speed: 0,
     error: undefined,
     completedAt: undefined,
@@ -572,7 +649,15 @@ export function setGenericStatus(id: number, status: DownloadStatus) {
   flushNow();
 }
 
-export function markGenericComplete(id: number, success: boolean, error?: string, filePath?: string, fileCount?: number, totalBytes?: number | null) {
+export function markGenericComplete(
+  id: number,
+  success: boolean,
+  error?: string,
+  filePath?: string,
+  fileCount?: number,
+  totalBytes?: number | null,
+  nami?: NamiPullInfo | null,
+) {
   const item = downloads.get(id);
   if (!item || item.kind !== "generic") return;
   // Cancelled is terminal: a late completion/error event must not overwrite it.
@@ -587,6 +672,8 @@ export function markGenericComplete(id: number, success: boolean, error?: string
     filePath,
     fileCount,
     totalBytes: totalBytes ?? item.totalBytes,
+    nami: nami ?? item.nami ?? null,
+    namiPull: item.namiPull ?? (nami ? true : undefined),
     speed: 0,
     lastUpdateAt: now,
     completedAt: now,
@@ -603,7 +690,13 @@ export function registerGenericDownload(
   author?: string | null,
   queueKind?: QueueKind,
   canPause?: boolean,
-  opts?: { status?: DownloadStatus; externalKey?: string | null; totalBytes?: number | null },
+  opts?: {
+    status?: DownloadStatus;
+    externalKey?: string | null;
+    totalBytes?: number | null;
+    namiPull?: boolean;
+    nami?: NamiPullInfo | null;
+  },
 ) {
   const now = Date.now();
   // An explicit registration is a new citizen, not a stale event: it
@@ -614,7 +707,7 @@ export function registerGenericDownload(
     id,
     name: title,
     platform,
-    percent: 0,
+    percent: null,
     speed: 0,
     downloadedBytes: 0,
     totalBytes: opts?.totalBytes ?? null,
@@ -630,6 +723,8 @@ export function registerGenericDownload(
     // Nami): the backend queue snapshot must never wipe it.
     external: true,
     externalKey: opts?.externalKey ?? null,
+    namiPull: opts?.namiPull ?? false,
+    nami: opts?.nami ?? null,
   });
   flushNow();
 }
@@ -638,7 +733,7 @@ export function upsertGenericProgress(
   id: number,
   title: string,
   platform: string,
-  percent: number,
+  percent: MaybePercent,
   speedBytesPerSec: number,
   downloadedBytes: number,
   totalBytes: number | null,
@@ -681,7 +776,9 @@ export function upsertGenericProgress(
     id,
     name: title || prev?.name || "",
     platform: platform || prev?.platform || "",
-    percent: Math.max(0, percent),
+    percent: monotonicPercent(prev?.percent ?? null, normalizePercent(percent), {
+      active: resolvedStatus === "downloading" && !!prev && !isTerminalStatus(prev.status),
+    }),
     speed: effectiveSpeed,
     downloadedBytes,
     totalBytes: totalBytes ?? prev?.totalBytes ?? null,
@@ -698,6 +795,8 @@ export function upsertGenericProgress(
     fragmentCount: extra?.fragmentCount ?? prev?.fragmentCount ?? null,
     plannedFormats: extra?.plannedFormats ?? prev?.plannedFormats ?? null,
     fileCount: extra?.fileCount !== undefined ? (extra.fileCount ?? undefined) : prev?.fileCount,
+    namiPull: extra?.namiPull ?? prev?.namiPull ?? false,
+    nami: extra?.nami ?? prev?.nami ?? null,
   });
 
   if (resolvedStatus === "downloading") {

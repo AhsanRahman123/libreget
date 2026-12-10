@@ -92,6 +92,13 @@ describe("sortHistoryRecords", () => {
     expect(ids(sortHistoryRecords(records, "platform"))).toEqual(["b", "a", "c"]);
   });
 
+  it("every key sorts both ways (round 8 direction toggle)", () => {
+    expect(ids(sortHistoryRecords(records, "size", "asc"))).toEqual(["c", "a", "b"]);
+    expect(ids(sortHistoryRecords(records, "name", "desc"))).toEqual(["a", "c", "b"]);
+    expect(ids(sortHistoryRecords(records, "newest", "asc"))).toEqual(["a", "c", "b"]);
+    expect(ids(sortHistoryRecords(records, "platform", "desc"))).toEqual(["c", "a", "b"]);
+  });
+
   it("does not mutate the input array", () => {
     const before = ids(records);
     sortHistoryRecords(records, "size");
