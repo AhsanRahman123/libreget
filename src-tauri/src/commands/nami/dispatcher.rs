@@ -7,9 +7,10 @@ use super::args::{
 use super::cookies::{find_candidate_cookie, resolve_active_cookies, SafeCookieSandbox};
 use super::fetcher::{ensure_latest_gallery_dl, resolve_yt_dlp};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -50,6 +51,15 @@ pub struct StageResult {
     pub output_folder: String,
     #[serde(default)]
     pub resume_recommended: bool,
+    /// Round 8 final accounting for this stage.
+    #[serde(default)]
+    pub posts_total: Option<u32>,
+    #[serde(default)]
+    pub files_total: Option<u32>,
+    #[serde(default)]
+    pub failed_count: u32,
+    #[serde(default)]
+    pub failed_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -70,6 +80,21 @@ pub struct DownloadResult {
     /// Internal aggregation aid: skipped files counted during the run.
     #[serde(default)]
     pub skipped_count: Option<u32>,
+    /// Round 8: items the isolation loop gave up on, by ID.
+    #[serde(default)]
+    pub failed_ids: Vec<String>,
+    #[serde(default)]
+    pub posts_total: Option<u32>,
+    #[serde(default)]
+    pub files_total: Option<u32>,
+    #[serde(default, skip_serializing)]
+    pub enumerated_ids: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub accounted_ids: Vec<String>,
+    #[serde(default)]
+    pub failed_count: u32,
+    #[serde(default)]
+    pub posts_checked: u32,
 }
 
 impl DownloadResult {
@@ -83,6 +108,13 @@ impl DownloadResult {
             partial: false,
             partial_reason: None,
             skipped_count: None,
+            failed_ids: Vec::new(),
+            posts_total: None,
+            files_total: None,
+            enumerated_ids: Vec::new(),
+            accounted_ids: Vec::new(),
+            failed_count: 0,
+            posts_checked: 0,
         }
     }
 }
@@ -104,7 +136,7 @@ pub fn nami_stage_dir(
         .join(media_folder)
 }
 
-/// Resolve the path gallery-dl's `--exec echo FILE_OK:{_path}` reports.
+/// Resolve a landed-file path gallery-dl prints on its success line.
 /// On Windows the echoed path can arrive wrapped in double quotes
 /// (`"C:\...photos\file.jpg"`); feeding that to PathBuf::join made it a
 /// relative path and produced corrupted entries like
@@ -124,9 +156,11 @@ pub fn resolve_exec_output_path(raw_target: &str, dest_dir: &Path) -> PathBuf {
 /// Classify engine output lines for honest partial reporting.
 /// Returns Some(reason) for the first recognised interruption signal.
 pub fn classify_partial_signal(line: &str) -> Option<&'static str> {
-    // Stdout-flush noise is never an interruption signal.
+    // Round 8: Errno 22 is a REAL stage death (it killed the TikTok
+    // videos stage at 7/~190), never noise. The isolation loop
+    // respawns around it; the verdict must see it.
     if is_stdout_flush_noise(line) {
-        return None;
+        return Some("engine-error");
     }
     let lower = line.to_lowercase();
     if lower.contains("429")
@@ -153,34 +187,26 @@ pub fn classify_partial_signal(line: &str) -> Option<&'static str> {
 
 /// True for the Windows stdout-flush failure lines:
 /// `[tiktok][error] Unable to download data: OSError: [Errno 22] Invalid
-/// argument` and `Exception ignored while flushing sys.stdout:`. This is
-/// console noise from the child's stdio, NOT a verdict on the stage —
-/// the stage is judged by the files it delivered/skipped. (With
-/// PYTHONUTF8 forced on spawn this should stop occurring; the
-/// classification is the safety net so one such line can never again be
-/// read as "the stage failed".)
+/// argument` and `Exception ignored while flushing sys.stdout:`.
+/// Round 8: this is the stage-death signature, not noise — the
+/// reader that caused it is fixed and the isolation loop respawns
+/// around any recurrence, recording the blocker as failed.
 pub fn is_stdout_flush_noise(line: &str) -> bool {
     let lower = line.to_lowercase();
     lower.contains("flushing sys.stdout")
         || (lower.contains("errno 22") && lower.contains("invalid argument"))
 }
 
-/// Summarise captured engine error output for a result message: drop
-/// stdout-flush noise lines entirely; if nothing else remains, name the
-/// flush failure itself in plain words.
+/// Summarise captured engine error output for a result message.
+/// Errno 22 lines stay visible (round 8): hiding them hid the
+/// TikTok stage death for rounds.
 pub fn summarize_engine_error(lines: &[String]) -> String {
-    let kept: Vec<&str> = lines
+    lines
         .iter()
-        .map(|l| l.as_str())
-        .filter(|l| !is_stdout_flush_noise(l))
-        .collect();
-    if !kept.is_empty() {
-        return kept.join("\n");
-    }
-    if !lines.is_empty() {
-        return "the download engine stopped after a Windows console output error (Errno 22 while flushing stdout)".to_string();
-    }
-    String::new()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Plain-words cause for a failed/partial stage, for the result message
@@ -189,7 +215,7 @@ pub fn summarize_engine_error(lines: &[String]) -> String {
 pub fn plain_stage_cause(message: &str, partial_reason: Option<&str>) -> String {
     let lower = message.to_lowercase();
     if is_stdout_flush_noise(message) || lower.contains("errno 22") {
-        "the download engine hit a Windows console output error — a title with special characters broke its output"
+        "the download engine stopped on an item (Errno 22) — the app retries around the blocking item and names it as failed"
             .to_string()
     } else if partial_reason == Some("rate-limit")
         || lower.contains("429")
@@ -316,7 +342,8 @@ pub fn is_transient_stage_failure(result: &DownloadResult) -> bool {
 /// whole profile in one run. `attempts_so_far` counts runs already
 /// made (1 = first run done).
 pub fn should_retry_stage(result: &DownloadResult, attempts_so_far: u32) -> bool {
-    attempts_so_far < 2 && is_transient_stage_failure(result)
+    // Round 8: bounded respawn-and-skip (isolation loop), not one retry.
+    attempts_so_far < 20 && is_transient_stage_failure(result)
 }
 
 /// yt-dlp announces skipped files with these phrases; gallery-dl gives no
@@ -337,7 +364,7 @@ pub fn is_skip_line(line: &str) -> bool {
 /// 2026-12-10: photos +8, videos stuck at 13, no error anywhere).
 pub fn is_failed_item_line(line: &str) -> bool {
     if is_stdout_flush_noise(line) {
-        return false;
+        return true;
     }
     let lower = line.to_lowercase();
     lower.contains("[error]")
@@ -392,20 +419,338 @@ pub fn classify_engine_result(
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct DownloadProgress {
     pub message: String,
     pub files_downloaded: u32,
     pub stage: Option<String>,
     pub stage_index: Option<u32>,
     pub stage_total: Option<u32>,
-    /// Round 7 live showing: posts the engine has checked/enumerated so
-    /// far in this stage, files skipped as already-downloaded, and
-    /// items that failed — so the app can show real progress during
-    /// the long checking phase instead of a blank line.
-    pub posts_checked: Option<u32>,
+    pub posts_checked: u32,
     pub skipped_count: u32,
     pub failed_count: u32,
+    // Round 8 contract
+    /// Plain-words stage key: "checking_posts" |
+    /// "downloading_photos" | "downloading_videos" |
+    /// "downloading_stories" | "downloading_highlights" |
+    /// "retrying_stage" | "finishing".
+    pub stage_key: Option<String>,
+    pub posts_total: Option<u32>,
+    pub files_total: Option<u32>,
+    pub files_landed: u32,
+    pub files_skipped: u32,
+    pub files_failed: u32,
+    pub failed_ids: Vec<String>,
+    pub current_file: Option<String>,
+    /// Files accounted / files total when enumeration counted a
+    /// total; null when it did not (counts only, no invented %).
+    pub percent: Option<f64>,
+    /// Stage-local landed count (files_downloaded is cumulative
+    /// across stages; percent uses same-stage quantities).
+    #[serde(skip)]
+    pub stage_landed: u32,
+}
+
+impl DownloadProgress {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            ..Default::default()
+        }
+    }
+
+    /// Fill derived contract fields from counted quantities.
+    pub fn finish_counts(&mut self) {
+        self.files_landed = self.files_downloaded;
+        self.files_skipped = self.skipped_count;
+        self.files_failed = self.failed_count.max(self.failed_ids.len() as u32);
+        self.percent = self.files_total.filter(|t| *t > 0).map(|total| {
+            let accounted = self.stage_landed + self.files_skipped + self.files_failed;
+            (accounted as f64 / total as f64 * 100.0).clamp(0.0, 100.0)
+        });
+    }
+}
+
+/// Byte-wise lossy line reader (round 8 root fix). The old
+/// `BufRead::lines().map_while(Result::ok)` died silently on the
+/// first non-UTF-8 line; the pipe read end closed while gallery-dl
+/// still ran, its next print raised Errno 22 on Windows, and
+/// gallery-dl's Job.run turned that OSError into stage death
+/// (TikTok videos died at 7/~190). This reader drains to EOF and
+/// never dies on bad bytes: invalid sequences become U+FFFD.
+pub struct LossyLines<R: Read> {
+    reader: BufReader<R>,
+    buf: Vec<u8>,
+    done: bool,
+}
+
+pub fn lossy_lines<R: Read>(reader: R) -> LossyLines<R> {
+    LossyLines {
+        reader: BufReader::new(reader),
+        buf: Vec::new(),
+        done: false,
+    }
+}
+
+impl<R: Read> Iterator for LossyLines<R> {
+    type Item = String;
+    fn next(&mut self) -> Option<String> {
+        if self.done {
+            return None;
+        }
+        self.buf.clear();
+        match self.reader.read_until(b'\n', &mut self.buf) {
+            Ok(0) => {
+                self.done = true;
+                None
+            }
+            Ok(_) => {
+                let mut line = String::from_utf8_lossy(&self.buf).into_owned();
+                while line.ends_with('\n') || line.ends_with('\r') {
+                    line.pop();
+                }
+                Some(line)
+            }
+            Err(e) => {
+                // Real IO error: log it, drain is over. Bad BYTES
+                // never reach here (lossy conversion above).
+                crate::core::flight_recorder::record(&format!(
+                    "[nami] engine pipe read error: {e}"
+                ));
+                self.done = true;
+                None
+            }
+        }
+    }
+}
+
+/// One engine attempt inside the isolation loop.
+#[derive(Debug, Default, Clone)]
+pub struct AttemptOutcome {
+    pub landed: u32,
+    pub accounted_ids: Vec<String>,
+    pub failed_ids: Vec<String>,
+    pub success: bool,
+    pub cancelled: bool,
+    pub rate_limited: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct IsolationResult {
+    pub landed: u32,
+    pub failed_ids: Vec<String>,
+    pub attempts: u32,
+    pub success: bool,
+    pub cancelled: bool,
+}
+
+/// Per-item failure isolation (round 8): one bad item never kills
+/// the stage. Rerun while attempts land new files (the archive
+/// skips everything landed; bounded). A zero-progress death means
+/// the next unaccounted enumerated item is the blocker: skip-list
+/// it by ID, record it failed, continue. Ends only on success,
+/// cancel, rate-limit, attempt bound, or when every enumerated
+/// item is accounted for / failed-listed.
+pub fn run_isolated<F: FnMut(&[String]) -> AttemptOutcome>(
+    enumerated_ids: &[String],
+    max_attempts: u32,
+    mut run: F,
+) -> IsolationResult {
+    let mut result = IsolationResult::default();
+    let mut accounted: HashSet<String> = HashSet::new();
+    for attempt in 1..=max_attempts.max(1) {
+        result.attempts = attempt;
+        let outcome = run(&result.failed_ids);
+        result.landed += outcome.landed;
+        for id in &outcome.accounted_ids {
+            accounted.insert(id.clone());
+        }
+        for id in outcome.failed_ids {
+            if !result.failed_ids.contains(&id) && !accounted.contains(&id) {
+                result.failed_ids.push(id);
+            }
+        }
+        // An item that later lands/skips is not failed.
+        result.failed_ids.retain(|id| !accounted.contains(id));
+        if outcome.cancelled {
+            result.cancelled = true;
+            return result;
+        }
+        if outcome.success {
+            result.success = result.failed_ids.is_empty();
+            return result;
+        }
+        if outcome.rate_limited {
+            return result;
+        }
+        let remaining: Vec<&String> = enumerated_ids
+            .iter()
+            .filter(|id| !accounted.contains(*id) && !result.failed_ids.contains(id))
+            .collect();
+        if !enumerated_ids.is_empty() && remaining.is_empty() {
+            // Everything enumerated is landed/skipped/failed-listed.
+            result.success = result.failed_ids.is_empty();
+            return result;
+        }
+        if outcome.landed == 0 {
+            match remaining.first() {
+                Some(blocker) => {
+                    let blocker = (*blocker).clone();
+                    crate::core::flight_recorder::record(&format!(
+                        "[nami] isolation: zero-progress death, skip-listing item {blocker} as failed and continuing"
+                    ));
+                    result.failed_ids.push(blocker);
+                }
+                None => {
+                    // No enumeration to name the blocker: do not loop.
+                    return result;
+                }
+            }
+        }
+        // Progress was made (or a blocker was skip-listed): respawn.
+    }
+    result
+}
+
+/// Longest run of >=6 digits in a line (post/item ID), if any.
+pub fn extract_item_id(line: &str) -> Option<String> {
+    let mut best: Option<String> = None;
+    let mut cur = String::new();
+    for c in line.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_digit() {
+            cur.push(c);
+        } else {
+            if cur.len() >= 6 && best.as_ref().map(|b| cur.len() > b.len()).unwrap_or(true) {
+                best = Some(cur.clone());
+            }
+            cur.clear();
+        }
+    }
+    best
+}
+
+/// File names currently in a stage folder (media only, no archives
+/// or partials) — directory diff is the landed count of record now
+/// that the --exec marker is gone.
+pub fn stage_dir_snapshot(dir: &Path) -> HashSet<String> {
+    let mut names = HashSet::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_lowercase();
+            if lower.ends_with(".part")
+                || lower.ends_with(".sqlite3")
+                || lower.ends_with(".txt")
+                || lower.starts_with('.')
+            {
+                continue;
+            }
+            if entry.path().is_file() {
+                names.insert(name);
+            }
+        }
+    }
+    names
+}
+
+pub fn stage_key_for(content_type: &str) -> &'static str {
+    match content_type {
+        "photos" => "downloading_photos",
+        "videos" => "downloading_videos",
+        "stories" => "downloading_stories",
+        "highlights" => "downloading_highlights",
+        _ => "downloading_media",
+    }
+}
+
+/// Final accounting line for the card, e.g.
+/// "Videos: 190 posts, 190 files — 183 landed, 5 skipped (already
+/// had), 2 failed (ids: 111, 222)".
+pub fn stage_accounting_line(stage: &StageResult) -> String {
+    let label = match stage.stage.as_str() {
+        "photos" => "Photos",
+        "videos" => "Videos",
+        "stories" => "Stories",
+        "highlights" => "Highlights",
+        _ => "Media",
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(posts) = stage.posts_total {
+        parts.push(format!("{posts} posts"));
+    }
+    if let Some(files) = stage.files_total {
+        parts.push(format!("{files} files"));
+    }
+    let mut counts = format!("{} landed", stage.files_downloaded);
+    if let Some(skipped) = stage.skipped_count {
+        if skipped > 0 {
+            counts.push_str(&format!(", {skipped} skipped (already had)"));
+        }
+    }
+    let failed = stage.failed_count.max(stage.failed_ids.len() as u32);
+    if failed > 0 {
+        counts.push_str(&format!(", {failed} failed"));
+        if !stage.failed_ids.is_empty() {
+            counts.push_str(&format!(" (ids: {})", stage.failed_ids.join(", ")));
+        }
+    }
+    if parts.is_empty() {
+        format!("{label}: {counts}")
+    } else {
+        format!("{label}: {} — {counts}", parts.join(", "))
+    }
+}
+
+/// Parameters of a Nami pull, remembered by download id so a failed
+/// card can be retried through the normal retry command (round 8:
+/// "Download cannot be retried" on a failed profile pull was a
+/// one-way door). Retry re-runs the pull; archives make it
+/// incremental.
+#[derive(Clone)]
+pub struct PullRetryParams {
+    pub url: String,
+    pub output_dir: String,
+    pub cookies_file: Option<String>,
+    pub content_type: String,
+    pub app_data_dir: PathBuf,
+    pub skip_replies: Option<bool>,
+}
+
+static RETRYABLE_PULLS: LazyLock<Mutex<HashMap<String, PullRetryParams>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn remember_pull_for_retry(download_id: &str, params: PullRetryParams) {
+    RETRYABLE_PULLS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(download_id.to_string(), params);
+}
+
+pub fn pull_retry_params(download_id: &str) -> Option<PullRetryParams> {
+    RETRYABLE_PULLS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(download_id)
+        .cloned()
+}
+
+pub fn emit_pull_finished(app: &AppHandle, download_id: &str, result: &DownloadResult) {
+    let mut p = DownloadProgress {
+        message: result.message.clone(),
+        files_downloaded: result.files_count,
+        stage_key: Some("finishing".to_string()),
+        failed_ids: result.failed_ids.clone(),
+        failed_count: result.failed_count,
+        posts_total: result.posts_total,
+        files_total: result.files_total,
+        stage_landed: result.files_count,
+        ..Default::default()
+    };
+    p.finish_counts();
+    if result.success {
+        p.percent = Some(100.0);
+    }
+    let _ = app.emit(&format!("download_{}", download_id), p);
 }
 
 struct RunningDownload {
@@ -641,6 +986,17 @@ pub async fn execute_download_workflow(
     early_exit_threshold: Option<u32>,
 ) -> Result<DownloadResult, String> {
     let reg = DownloadRegistration::new(&download_id)?;
+    remember_pull_for_retry(
+        &download_id,
+        PullRetryParams {
+            url: url.clone(),
+            output_dir: output_dir.clone(),
+            cookies_file: cookies_file.clone(),
+            content_type: content_type.clone(),
+            app_data_dir: app_data_dir.clone(),
+            skip_replies,
+        },
+    );
 
     // 1. Ensure the primary engine binary exists AND is fresh
     // (round 7: a stale gallery-dl silently failing every TikTok
@@ -676,6 +1032,10 @@ pub async fn execute_download_workflow(
         &app_data_dir,
     );
 
+    crate::core::flight_recorder::record(&format!(
+        "[nami] [cookies] {} pull using {}",
+        platform_name, resolved_cookies.source_label
+    ));
     let active_cookie_str = resolved_cookies
         .cookie_file_path()
         .map(|p| p.to_string_lossy().to_string());
@@ -720,14 +1080,13 @@ pub async fn execute_download_workflow(
         let _ = app.emit(
             &format!("download_{}", download_id),
             DownloadProgress {
-                message: format!("Starting {}", stage_label),
+                message: format!("Checking {} posts...", stage_label),
                 files_downloaded: total_files,
                 stage: Some(stage_label.to_string()),
                 stage_index: Some(stage_index),
                 stage_total: Some(stage_total),
-                posts_checked: None,
-                skipped_count: 0,
-                failed_count: 0,
+                stage_key: Some("checking_posts".to_string()),
+                ..Default::default()
             },
         );
 
@@ -798,6 +1157,10 @@ pub async fn execute_download_workflow(
                     .to_string_lossy()
                     .to_string(),
                     resume_recommended: true,
+                    posts_total: None,
+                    files_total: None,
+                    failed_count: 0,
+                    failed_ids: Vec::new(),
                 });
             }
         }
@@ -812,12 +1175,14 @@ pub async fn execute_download_workflow(
     let any_partial = stage_results
         .iter()
         .any(|s| s.status == StageStatus::Partial);
+    let accounting: Vec<String> = stage_results.iter().map(stage_accounting_line).collect();
     if failures.is_empty() && !any_partial {
         let mut r = DownloadResult::new(
             true,
             format!(
-                "Download completed successfully. {} files downloaded.",
-                total_files
+                "Download completed successfully. {} files downloaded.\n{}",
+                total_files,
+                accounting.join("\n")
             ),
             total_files,
             false,
@@ -827,9 +1192,11 @@ pub async fn execute_download_workflow(
     } else if total_files > 0 || any_partial {
         // Partial success must be reported as partial: a failed stage used to
         // be masked as full success whenever any earlier stage got files.
+        let mut all_failures = failures.clone();
+        all_failures.extend(accounting.iter().cloned());
         let mut r = DownloadResult::new(
             false,
-            incomplete_result_message(total_files, &failures),
+            incomplete_result_message(total_files, &all_failures),
             total_files,
             false,
         );
@@ -881,10 +1248,15 @@ fn stage_result_from_process(
         skipped_count: result.skipped_count,
         partial_reason: reason,
         output_folder: output_folder.to_string_lossy().to_string(),
-        resume_recommended: status == StageStatus::Partial,
+        resume_recommended: status == StageStatus::Partial || !result.failed_ids.is_empty(),
+        posts_total: result.posts_total,
+        files_total: result.files_total,
+        failed_count: result.failed_count.max(result.failed_ids.len() as u32),
+        failed_ids: result.failed_ids.clone(),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_single_stage(
     app: &AppHandle,
     gallery_bin: &Path,
@@ -913,14 +1285,12 @@ fn run_single_stage(
 
     let username = extract_username_generic(url).unwrap_or_else(|| "unknown_user".to_string());
     let media_folder = stage_media_folder(content_type);
-
     let final_dest = nami_stage_dir(
         Path::new(output_dir),
         platform_name,
         &username,
         media_folder,
     );
-
     fs::create_dir_all(&final_dest).map_err(|e| {
         format!(
             "Failed to create output folder {}: {}",
@@ -936,23 +1306,6 @@ fn run_single_stage(
         "highlights" => "Highlights",
         _ => "Media",
     };
-
-    // Primary execution via gallery-dl
-    let gdl_opts = GalleryDlArgsOptions {
-        dest_dir: &final_dest,
-        content_type,
-        platform: platform_name,
-        clean_url: url,
-        username: &username,
-        cookie_path,
-        browser_cookie_arg,
-        custom_ua: None,
-        proxy: None,
-        skip_replies,
-        abort_after_duplicates: early_exit_threshold,
-    };
-    let gdl_args = build_gallery_dl_args(&gdl_opts);
-
     let target_context = Some((
         final_dest.clone(),
         platform_name.to_string(),
@@ -960,96 +1313,189 @@ fn run_single_stage(
         url.to_string(),
     ));
 
-    let mut gdl_result = run_process_stream(
+    let make_gdl_args = |skip_ids: &[String], enumerate_only: bool| {
+        build_gallery_dl_args(&GalleryDlArgsOptions {
+            dest_dir: &final_dest,
+            content_type,
+            platform: platform_name,
+            clean_url: url,
+            username: &username,
+            cookie_path,
+            browser_cookie_arg,
+            custom_ua: None,
+            proxy: None,
+            skip_replies,
+            abort_after_duplicates: early_exit_threshold,
+            skip_ids,
+            enumerate_only,
+        })
+    };
+
+    // ── Enumerate first (round 8): true posts/files total before
+    // downloading, so percent = files accounted / files total.
+    // Failure => counts-only fallback (percent null), never a guess.
+    let enumeration = run_enumeration(
         app,
         gallery_bin,
-        &gdl_args,
+        &make_gdl_args(&[], true),
         reg,
         base_count,
         media_type_name,
         stage_index,
         stage_total,
-        target_context.clone(),
-    )?;
+    );
+    let (enumerated_ids, posts_total, files_total) = match enumeration {
+        Some(e) if !e.ids.is_empty() => {
+            crate::core::flight_recorder::record(&format!(
+                "[nami] enumeration {}: {} posts, {} files",
+                media_type_name, e.posts_total, e.files_total
+            ));
+            (e.ids, Some(e.posts_total), Some(e.files_total))
+        }
+        _ => {
+            crate::core::flight_recorder::record(&format!(
+                "[nami] enumeration {} unavailable; counts-only progress",
+                media_type_name
+            ));
+            (Vec::new(), None, None)
+        }
+    };
+    if reg.is_cancelled() {
+        return Ok(DownloadResult::new(
+            false,
+            "Download cancelled".to_string(),
+            0,
+            true,
+        ));
+    }
 
-    sync_cross_engine_archives(&final_dest);
-
-    // One stage-level retry: if gallery-dl failed or ended partial with
-    // a transient-looking error, run the stage once more inside the
-    // same pull instead of ending it. The download archive makes the
-    // retry continue from the same place (already-downloaded files are
-    // skipped), and counts merge across both attempts.
-    if should_retry_stage(&gdl_result, 1) && !reg.is_cancelled() {
-        let _ = app.emit(
-            &format!("download_{}", reg.id),
-            DownloadProgress {
+    // ── Isolation loop: respawn-and-skip around poison items.
+    let mut merged: Option<DownloadResult> = None;
+    let mut attempt_no = 0u32;
+    let isolation = run_isolated(&enumerated_ids, 20, |skip_ids| {
+        attempt_no += 1;
+        if attempt_no > 1 {
+            let mut p = DownloadProgress {
                 message: format!(
-                    "The {} stage stopped early (temporary error) — retrying this stage once to finish the profile...",
-                    media_type_name
+                    "The {} stage stopped on an item — continuing around it (attempt {})...",
+                    media_type_name, attempt_no
                 ),
-                files_downloaded: base_count,
+                files_downloaded: base_count + merged.as_ref().map(|m| m.files_count).unwrap_or(0),
                 stage: Some(media_type_name.to_string()),
                 stage_index: Some(stage_index),
                 stage_total: Some(stage_total),
-            posts_checked: None,
-            skipped_count: 0,
-            failed_count: 0,
-            },
-        );
-        let retry_result = run_process_stream(
+                stage_key: Some("retrying_stage".to_string()),
+                posts_total,
+                files_total,
+                failed_ids: skip_ids.to_vec(),
+                stage_landed: merged.as_ref().map(|m| m.files_count).unwrap_or(0),
+                ..Default::default()
+            };
+            p.finish_counts();
+            let _ = app.emit(&format!("download_{}", reg.id), p);
+        }
+        let args = make_gdl_args(skip_ids, false);
+        let ctx = StageProgressCtx {
+            posts_total,
+            files_total,
+            failed_ids: skip_ids.to_vec(),
+            stage_key: stage_key_for(content_type).to_string(),
+            landed_before: merged.as_ref().map(|m| m.files_count).unwrap_or(0),
+        };
+        match run_process_stream(
             app,
             gallery_bin,
-            &gdl_args,
+            &args,
             reg,
             base_count,
             media_type_name,
             stage_index,
             stage_total,
             target_context.clone(),
-        )?;
-        sync_cross_engine_archives(&final_dest);
-        let mut merged = retry_result;
-        merged.files_count += gdl_result.files_count;
-        merged.skipped_count = match (gdl_result.skipped_count, merged.skipped_count) {
-            (Some(a), Some(b)) => Some(a + b),
-            (Some(a), None) => Some(a),
-            (None, b) => b,
-        };
-        if merged.partial_reason.is_none() {
-            merged.partial_reason = gdl_result.partial_reason.clone();
+            &ctx,
+        ) {
+            Ok(result) => {
+                sync_cross_engine_archives(&final_dest);
+                let outcome = AttemptOutcome {
+                    landed: result.files_count,
+                    accounted_ids: result.accounted_ids.clone(),
+                    failed_ids: result.failed_ids.clone(),
+                    success: result.success,
+                    cancelled: result.cancelled,
+                    rate_limited: result.partial_reason.as_deref() == Some("rate-limit"),
+                };
+                match &mut merged {
+                    None => merged = Some(result),
+                    Some(m) => {
+                        m.files_count += result.files_count;
+                        m.skipped_count = match (m.skipped_count, result.skipped_count) {
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                            (Some(a), None) => Some(a),
+                            (None, b) => b,
+                        };
+                        m.failed_count = m.failed_count.max(result.failed_count);
+                        m.posts_checked = m.posts_checked.max(result.posts_checked);
+                        m.success = result.success;
+                        m.cancelled = result.cancelled;
+                        m.partial = result.partial;
+                        if result.partial_reason.is_some() {
+                            m.partial_reason = result.partial_reason.clone();
+                        }
+                        m.message = result.message.clone();
+                        for id in &result.accounted_ids {
+                            if !m.accounted_ids.contains(id) {
+                                m.accounted_ids.push(id.clone());
+                            }
+                        }
+                    }
+                }
+                outcome
+            }
+            Err(e) => {
+                crate::core::flight_recorder::record(&format!(
+                    "[nami] stage attempt failed to run: {e}"
+                ));
+                AttemptOutcome::default()
+            }
         }
-        gdl_result = merged;
+    });
+
+    let mut gdl_result = merged.unwrap_or_else(|| {
+        DownloadResult::new(false, "Download engine did not run".to_string(), 0, false)
+    });
+    gdl_result.files_count = isolation.landed.max(gdl_result.files_count);
+    gdl_result.failed_ids = isolation.failed_ids.clone();
+    gdl_result.failed_count = gdl_result
+        .failed_count
+        .max(isolation.failed_ids.len() as u32);
+    gdl_result.posts_total = posts_total;
+    gdl_result.files_total = files_total;
+    gdl_result.enumerated_ids = enumerated_ids;
+    if isolation.cancelled || reg.is_cancelled() {
+        gdl_result.cancelled = true;
+        gdl_result.success = false;
+    } else if isolation.success {
+        gdl_result.success = true;
+        gdl_result.partial = false;
+        gdl_result.partial_reason = None;
+        gdl_result.message = format!("Successfully downloaded {} files", gdl_result.files_count);
+    } else {
+        gdl_result.success = false;
+        gdl_result.partial =
+            gdl_result.files_count > 0 || gdl_result.skipped_count.map(|s| s > 0).unwrap_or(false);
+        if gdl_result.partial_reason.is_none() {
+            gdl_result.partial_reason = Some("engine-error".to_string());
+        }
     }
 
-    // Dual-Engine Fallback for Videos — non-TikTok platforms only.
-    // Run yt-dlp whenever gallery-dl did not fully succeed — not only when it
-    // produced exactly zero files. The old `files_count == 0` condition let a
-    // partial gallery-dl run (e.g. a handful of videos out of a whole profile)
-    // suppress the fallback and report success (issue #247). The download
-    // archives are cross-synced above and yt-dlp runs with --no-overwrites,
-    // so files gallery-dl already fetched are not downloaded again.
-    // TikTok never takes this path (see uses_yt_dlp_fallback): its yt-dlp
-    // stage is broken against TikTok (TLS death, HTTP 403s) and produced
-    // cross-engine duplicates; gallery-dl owns TikTok end-to-end.
+    // Dual-engine fallback for videos, non-TikTok only (unchanged
+    // policy: TikTok yt-dlp stage is proven broken, gallery-dl owns it).
     if uses_yt_dlp_fallback(platform_name, content_type)
         && !gdl_result.success
+        && !gdl_result.cancelled
         && !reg.is_cancelled()
     {
         if let Some(yt_executable) = yt_bin {
-            let _ = app.emit(
-                &format!("download_{}", reg.id),
-                DownloadProgress {
-                    message: "Switching to secondary video engine (yt-dlp)...".to_string(),
-                    files_downloaded: base_count,
-                    stage: Some(media_type_name.to_string()),
-                    stage_index: Some(stage_index),
-                    stage_total: Some(stage_total),
-                    posts_checked: None,
-                    skipped_count: 0,
-                    failed_count: 0,
-                },
-            );
-
             let yt_opts = YtDlpArgsOptions {
                 dest_dir: &final_dest,
                 platform: platform_name,
@@ -1061,8 +1507,14 @@ fn run_single_stage(
                 break_on_existing: early_exit_threshold.map(|t| t > 0),
             };
             let yt_args = build_yt_dlp_args(&yt_opts);
-
-            let yt_result = run_process_stream(
+            let ctx = StageProgressCtx {
+                posts_total,
+                files_total,
+                failed_ids: gdl_result.failed_ids.clone(),
+                stage_key: stage_key_for(content_type).to_string(),
+                landed_before: gdl_result.files_count,
+            };
+            if let Ok(yt_result) = run_process_stream(
                 app,
                 yt_executable,
                 &yt_args,
@@ -1072,34 +1524,30 @@ fn run_single_stage(
                 stage_index,
                 stage_total,
                 target_context,
-            )?;
-            sync_cross_engine_archives(&final_dest);
-            // Merge both engines' counts: the stage result must reflect every
-            // file on disk, not only the fallback engine's share.
-            let mut merged = yt_result;
-            if gdl_result.files_count > 0 {
-                if !merged.success {
-                    merged.message = format!(
-                        "{} (note: gallery-dl had already delivered {} files before the fallback ran)",
-                        merged.message, gdl_result.files_count
-                    );
+                &ctx,
+            ) {
+                sync_cross_engine_archives(&final_dest);
+                let mut merged_yt = yt_result;
+                merged_yt.files_count += gdl_result.files_count;
+                merged_yt.failed_ids = gdl_result.failed_ids.clone();
+                merged_yt.posts_total = posts_total;
+                merged_yt.files_total = files_total;
+                merged_yt.skipped_count = match (gdl_result.skipped_count, merged_yt.skipped_count)
+                {
+                    (Some(a), Some(b)) => Some(a + b),
+                    (Some(a), None) => Some(a),
+                    (None, b) => b,
+                };
+                if merged_yt.partial_reason.is_none() {
+                    merged_yt.partial_reason = gdl_result.partial_reason.clone();
                 }
-                merged.files_count += gdl_result.files_count;
+                merged_yt.stages = vec![stage_result_from_process(
+                    content_type,
+                    &merged_yt,
+                    &final_dest,
+                )];
+                return Ok(merged_yt);
             }
-            merged.skipped_count = match (gdl_result.skipped_count, merged.skipped_count) {
-                (Some(a), Some(b)) => Some(a + b),
-                (Some(a), None) => Some(a),
-                (None, b) => b,
-            };
-            if merged.partial_reason.is_none() {
-                merged.partial_reason = gdl_result.partial_reason.clone();
-            }
-            merged.stages = vec![stage_result_from_process(
-                content_type,
-                &merged,
-                &final_dest,
-            )];
-            return Ok(merged);
         }
     }
 
@@ -1112,6 +1560,123 @@ fn run_single_stage(
     Ok(result)
 }
 
+pub struct Enumeration {
+    pub ids: Vec<String>,
+    pub posts_total: u32,
+    pub files_total: u32,
+}
+
+/// Enumerate-first walk: gallery-dl --simulate --print id:{id}.
+/// Returns None on any failure (caller falls back to counts-only).
+#[allow(clippy::too_many_arguments)]
+fn run_enumeration(
+    app: &AppHandle,
+    executable: &Path,
+    args: &[String],
+    reg: &DownloadRegistration,
+    base_count: u32,
+    stage_label: &str,
+    stage_index: u32,
+    stage_total: u32,
+) -> Option<Enumeration> {
+    let mut cmd = Command::new(executable);
+    cmd.args(args);
+    super::args::apply_engine_env(&mut cmd);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().ok()?;
+    reg.set_pid(Some(child.id()));
+    if reg.is_cancelled() {
+        kill_process_tree(child.id());
+    }
+    let stdout = child.stdout.take()?;
+    let stderr = child.stderr.take()?;
+    let stderr_handle = thread::spawn(move || {
+        let mut tail: VecDeque<String> = VecDeque::new();
+        for line in lossy_lines(stderr) {
+            if tail.len() >= 20 {
+                tail.pop_front();
+            }
+            tail.push_back(line);
+        }
+        tail
+    });
+    let mut ids: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut files_total: u32 = 0;
+    let mut posts_checked: u32 = 0;
+    for line in lossy_lines(stdout) {
+        let trimmed = line.trim();
+        if let Some(id) = trimmed.strip_prefix("id:") {
+            let id = id.trim().to_string();
+            if !id.is_empty() && id != "None" {
+                files_total += 1;
+                if seen.insert(id.clone()) {
+                    ids.push(id);
+                }
+            }
+        }
+        if let Some(checked) = parse_posts_checked(trimmed) {
+            posts_checked = checked;
+        }
+        if files_total > 0 && files_total % 25 == 0 {
+            let p = DownloadProgress {
+                message: format!(
+                    "Checking posts... {} posts, {} files found",
+                    ids.len(),
+                    files_total
+                ),
+                files_downloaded: base_count,
+                stage: Some(stage_label.to_string()),
+                stage_index: Some(stage_index),
+                stage_total: Some(stage_total),
+                posts_checked: ids.len() as u32,
+                stage_key: Some("checking_posts".to_string()),
+                ..Default::default()
+            };
+            let _ = app.emit(&format!("download_{}", reg.id), p);
+        }
+    }
+    let status = child.wait().ok()?;
+    reg.set_pid(None);
+    let tail = stderr_handle.join().unwrap_or_default();
+    if !status.success() || ids.is_empty() {
+        crate::core::flight_recorder::record(&format!(
+            "[nami] enumeration failed (exit {:?}); stderr tail: {}",
+            status.code(),
+            tail.iter().cloned().collect::<Vec<_>>().join(" | ")
+        ));
+        return None;
+    }
+    Some(Enumeration {
+        posts_total: ids.len() as u32,
+        files_total,
+        ids,
+    })
+}
+
+/// Shared progress context for one engine attempt.
+#[derive(Clone)]
+pub struct StageProgressCtx {
+    pub posts_total: Option<u32>,
+    pub files_total: Option<u32>,
+    pub failed_ids: Vec<String>,
+    pub stage_key: String,
+    pub landed_before: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_process_stream(
     app: &AppHandle,
     executable: &Path,
@@ -1122,18 +1687,14 @@ fn run_process_stream(
     stage_index: u32,
     stage_total: u32,
     target_context: Option<(PathBuf, String, String, String)>,
+    ctx: &StageProgressCtx,
 ) -> Result<DownloadResult, String> {
     let mut cmd = Command::new(executable);
     cmd.args(args);
-    // Force UTF-8 stdio on the Python engine child: on Windows the
-    // default locale encoding kills gallery-dl with Errno 22
-    // ("flushing sys.stdout") when a title carries emoji/special
-    // characters — the death that ended the 2026-12-09 TikTok pull.
     super::args::apply_engine_env(&mut cmd);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
-
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -1145,13 +1706,17 @@ fn run_process_stream(
         cmd.process_group(0);
     }
 
+    let dest_dir = target_context.as_ref().map(|(d, _, _, _)| d.clone());
+    let before_snapshot = dest_dir
+        .as_ref()
+        .map(|d| stage_dir_snapshot(d))
+        .unwrap_or_default();
+
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start engine {}: {}", executable.display(), e))?;
-
     let pid = child.id();
     reg.set_pid(Some(pid));
-
     if reg.is_cancelled() {
         kill_process_tree(pid);
     }
@@ -1163,6 +1728,47 @@ fn run_process_stream(
     let failed_items = Arc::new(AtomicU32::new(0));
     let posts_checked = Arc::new(AtomicU32::new(0));
     let partial_signal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let accounted_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let failed_ids_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let current_file: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+    // Shared emit helper data
+    let emit_ctx = ctx.clone();
+    let stage_label_owned = stage_label.to_string();
+    let make_progress = {
+        let files_downloaded = files_downloaded.clone();
+        let skipped_downloaded = skipped_downloaded.clone();
+        let failed_items = failed_items.clone();
+        let posts_checked = posts_checked.clone();
+        let current_file = current_file.clone();
+        move |message: String| -> DownloadProgress {
+            let landed_stage = emit_ctx.landed_before + files_downloaded.load(Ordering::SeqCst);
+            let mut failed_ids = emit_ctx.failed_ids.clone();
+            let mut p = DownloadProgress {
+                message,
+                files_downloaded: base_count + landed_stage,
+                stage: Some(stage_label_owned.clone()),
+                stage_index: Some(stage_index),
+                stage_total: Some(stage_total),
+                posts_checked: posts_checked.load(Ordering::SeqCst),
+                skipped_count: skipped_downloaded.load(Ordering::SeqCst),
+                failed_count: failed_items.load(Ordering::SeqCst),
+                stage_key: Some(emit_ctx.stage_key.clone()),
+                posts_total: emit_ctx.posts_total,
+                files_total: emit_ctx.files_total,
+                failed_ids: std::mem::take(&mut failed_ids),
+                current_file: current_file
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+                stage_landed: landed_stage,
+                ..Default::default()
+            };
+            p.finish_counts();
+            p
+        }
+    };
+    let make_progress = Arc::new(make_progress);
 
     let stdout_handle = {
         let app = app.clone();
@@ -1172,7 +1778,10 @@ fn run_process_stream(
         let failed_items = failed_items.clone();
         let posts_checked = posts_checked.clone();
         let signal = partial_signal.clone();
-        let stage_label = stage_label.to_string();
+        let accounted_ids = accounted_ids.clone();
+        let failed_ids_seen = failed_ids_seen.clone();
+        let current_file = current_file.clone();
+        let make_progress = make_progress.clone();
         let numeric_queue_id: Option<u64> = download_id
             .chars()
             .filter(|c| c.is_ascii_digit())
@@ -1180,8 +1789,9 @@ fn run_process_stream(
             .parse::<u64>()
             .ok();
         thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
+            // Round 8: byte-wise lossy reader, drains to EOF, never
+            // dies on bad bytes (the Errno 22 root cause).
+            for line in lossy_lines(stdout) {
                 let trimmed_line = line.trim();
                 if !trimmed_line.is_empty() {
                     crate::core::flight_recorder::record(trimmed_line);
@@ -1197,11 +1807,24 @@ fn run_process_stream(
                     }
                 }
 
-                if is_skip_line(&line) {
+                let is_skip = is_skip_line(&line);
+                if is_skip {
                     skipped_downloaded.fetch_add(1, Ordering::SeqCst);
+                    if let Some(id) = extract_item_id(trimmed_line) {
+                        let mut acc = accounted_ids.lock().unwrap_or_else(|e| e.into_inner());
+                        if !acc.contains(&id) {
+                            acc.push(id);
+                        }
+                    }
                 }
                 if is_failed_item_line(&line) {
                     failed_items.fetch_add(1, Ordering::SeqCst);
+                    if let Some(id) = extract_item_id(trimmed_line) {
+                        let mut f = failed_ids_seen.lock().unwrap_or_else(|e| e.into_inner());
+                        if !f.contains(&id) {
+                            f.push(id);
+                        }
+                    }
                 }
                 if let Some(checked) = parse_posts_checked(&line) {
                     posts_checked.store(checked, Ordering::SeqCst);
@@ -1213,50 +1836,34 @@ fn run_process_stream(
                     }
                 }
 
-                // Round 7 live showing: the checking phase must be
-                // visible while it happens — enumeration and archive
-                // skips emit progress with real counts (throttled to
-                // every 10 skips so a 1,277-photo re-check stays calm).
-                let checked_now = parse_posts_checked(&line);
-                let skipped_now = skipped_downloaded.load(Ordering::SeqCst);
-                if checked_now.is_some() || (is_skip_line(&line) && skipped_now % 10 == 0) {
-                    let _ = app.emit(
-                        &format!("download_{}", download_id),
-                        DownloadProgress {
-                            message: if let Some(checked) = checked_now {
-                                format!("Checking posts... {} checked", checked)
-                            } else {
-                                format!("Checking posts... {} already downloaded", skipped_now)
-                            },
-                            files_downloaded: base_count + files_downloaded.load(Ordering::SeqCst),
-                            stage: Some(stage_label.clone()),
-                            stage_index: Some(stage_index),
-                            stage_total: Some(stage_total),
-                            posts_checked: Some(posts_checked.load(Ordering::SeqCst)),
-                            skipped_count: skipped_now,
-                            failed_count: failed_items.load(Ordering::SeqCst),
-                        },
-                    );
-                }
-
-                if let Some(pos) = line.find("FILE_OK:") {
-                    let raw_target = line[pos + "FILE_OK:".len()..].trim();
+                // gallery-dl success line: the landed file's path on
+                // its own line (no --exec shell marker anymore).
+                let success_path = gallery_dl_success_path(trimmed_line, &target_context);
+                if let Some(full_path) = success_path {
                     let count = files_downloaded.fetch_add(1, Ordering::SeqCst) + 1;
-                    if let Some((ref dest, ref plat, ref author, ref page_url)) = target_context {
-                        let full_path = resolve_exec_output_path(raw_target, dest);
-                        let file_name = full_path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or(raw_target);
+                    let _ = count;
+                    let file_name = full_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(trimmed_line)
+                        .to_string();
+                    if let Some(id) = extract_item_id(&file_name) {
+                        let mut acc = accounted_ids.lock().unwrap_or_else(|e| e.into_inner());
+                        if !acc.contains(&id) {
+                            acc.push(id);
+                        }
+                    }
+                    {
+                        let mut cf = current_file.lock().unwrap_or_else(|e| e.into_inner());
+                        *cf = Some(file_name.clone());
+                    }
+                    if let Some((_, ref plat, ref author, ref page_url)) = target_context {
                         let size = fs::metadata(&full_path).ok().map(|m| m.len());
-                        let stem = Path::new(file_name)
+                        let stem = Path::new(&file_name)
                             .file_stem()
                             .and_then(|s| s.to_str())
-                            .unwrap_or(file_name);
+                            .unwrap_or(&file_name);
                         let post_id = crate::commands::nami::ledger::extract_post_id(stem);
-                        // file_path below is the path gallery-dl itself
-                        // reported via --exec — recorded verbatim, never
-                        // reconstructed from the title/ID.
                         let record = crate::commands::nami::ledger::NamiMediaRecord {
                             id: format!("{}_{}", plat.to_lowercase(), stem),
                             platform: plat.to_lowercase(),
@@ -1270,68 +1877,46 @@ fn run_process_stream(
                         };
                         let _ = crate::commands::nami::ledger::record_media(&record);
                     }
-                    let cleaned_target = raw_target.trim().trim_matches('"').trim();
-                    let short_name = Path::new(cleaned_target)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(cleaned_target);
                     let _ = app.emit(
                         &format!("download_{}", download_id),
-                        DownloadProgress {
-                            message: format!("Downloaded: {}", short_name),
-                            files_downloaded: base_count + count,
-                            stage: Some(stage_label.clone()),
-                            stage_index: Some(stage_index),
-                            stage_total: Some(stage_total),
-                            posts_checked: Some(posts_checked.load(Ordering::SeqCst)),
-                            skipped_count: skipped_downloaded.load(Ordering::SeqCst),
-                            failed_count: failed_items.load(Ordering::SeqCst),
-                        },
+                        make_progress(format!("Downloaded: {}", file_name)),
                     );
-                } else if line.contains("[download]") && line.contains("Destination:") {
-                    let count = files_downloaded.fetch_add(1, Ordering::SeqCst) + 1;
+                    continue;
+                }
+
+                // yt-dlp fallback: Destination names the current file;
+                // landed counting for it comes from the directory diff.
+                if line.contains("[download]") && line.contains("Destination:") {
                     if let Some(dest_pos) = line.find("Destination:") {
-                        let raw_dest = line[dest_pos + "Destination:".len()..].trim();
-                        let raw_dest = raw_dest.trim_matches('"');
-                        let full_path = PathBuf::from(raw_dest);
-                        let filename = full_path
+                        let raw_dest = line[dest_pos + "Destination:".len()..]
+                            .trim()
+                            .trim_matches('"');
+                        let file_name = Path::new(raw_dest)
                             .file_name()
                             .and_then(|n| n.to_str())
-                            .unwrap_or(raw_dest);
-                        let size = fs::metadata(&full_path).ok().map(|m| m.len());
-                        let stem = Path::new(filename)
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(filename);
-                        let post_id = crate::commands::nami::ledger::extract_post_id(stem);
-                        if let Some((_, ref plat, ref author, ref page_url)) = target_context {
-                            let record = crate::commands::nami::ledger::NamiMediaRecord {
-                                id: format!("{}_{}", plat.to_lowercase(), stem),
-                                platform: plat.to_lowercase(),
-                                post_id,
-                                author: Some(author.clone()),
-                                url: page_url.clone(),
-                                file_path: full_path.to_string_lossy().to_string(),
-                                file_size: size,
-                                sha256: None,
-                                downloaded_at: chrono::Utc::now().timestamp(),
-                            };
-                            let _ = crate::commands::nami::ledger::record_media(&record);
+                            .unwrap_or(raw_dest)
+                            .to_string();
+                        {
+                            let mut cf = current_file.lock().unwrap_or_else(|e| e.into_inner());
+                            *cf = Some(file_name);
                         }
+                        let _ = app.emit(
+                            &format!("download_{}", download_id),
+                            make_progress(line.trim().to_string()),
+                        );
                     }
-                    let _ = app.emit(
-                        &format!("download_{}", download_id),
-                        DownloadProgress {
-                            message: line.trim().to_string(),
-                            files_downloaded: base_count + count,
-                            stage: Some(stage_label.clone()),
-                            stage_index: Some(stage_index),
-                            stage_total: Some(stage_total),
-                            posts_checked: Some(posts_checked.load(Ordering::SeqCst)),
-                            skipped_count: skipped_downloaded.load(Ordering::SeqCst),
-                            failed_count: failed_items.load(Ordering::SeqCst),
-                        },
-                    );
+                    continue;
+                }
+
+                let checked_now = parse_posts_checked(&line);
+                let skipped_now = skipped_downloaded.load(Ordering::SeqCst);
+                if checked_now.is_some() || (is_skip && skipped_now % 10 == 0) {
+                    let message = if let Some(checked) = checked_now {
+                        format!("Checking posts... {} checked", checked)
+                    } else {
+                        format!("Checking posts... {} already downloaded", skipped_now)
+                    };
+                    let _ = app.emit(&format!("download_{}", download_id), make_progress(message));
                 }
             }
         })
@@ -1341,13 +1926,13 @@ fn run_process_stream(
     let stderr_handle = {
         let app = app.clone();
         let download_id = reg.id.clone();
-        let files_downloaded = files_downloaded.clone();
         let skipped_downloaded = skipped_downloaded.clone();
         let failed_items = failed_items.clone();
         let posts_checked = posts_checked.clone();
         let signal = partial_signal.clone();
         let stderr_tail = stderr_tail.clone();
-        let stage_label = stage_label.to_string();
+        let failed_ids_seen = failed_ids_seen.clone();
+        let make_progress = make_progress.clone();
         let numeric_queue_id: Option<u64> = download_id
             .chars()
             .filter(|c| c.is_ascii_digit())
@@ -1355,8 +1940,7 @@ fn run_process_stream(
             .parse::<u64>()
             .ok();
         thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
+            for line in lossy_lines(stderr) {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -1367,6 +1951,12 @@ fn run_process_stream(
                 }
                 if is_failed_item_line(trimmed) {
                     failed_items.fetch_add(1, Ordering::SeqCst);
+                    if let Some(id) = extract_item_id(trimmed) {
+                        let mut f = failed_ids_seen.lock().unwrap_or_else(|e| e.into_inner());
+                        if !f.contains(&id) {
+                            f.push(id);
+                        }
+                    }
                 }
                 if let Some(checked) = parse_posts_checked(trimmed) {
                     posts_checked.store(checked, Ordering::SeqCst);
@@ -1394,22 +1984,11 @@ fn run_process_stream(
                     }
                     tail.push_back(line.clone());
                 }
-
                 let lower = trimmed.to_lowercase();
                 if !lower.starts_with("[debug]") && !lower.contains("sleeping") {
-                    let count = files_downloaded.load(Ordering::SeqCst);
                     let _ = app.emit(
                         &format!("download_{}", download_id),
-                        DownloadProgress {
-                            message: trimmed.to_string(),
-                            files_downloaded: base_count + count,
-                            stage: Some(stage_label.clone()),
-                            stage_index: Some(stage_index),
-                            stage_total: Some(stage_total),
-                            posts_checked: Some(posts_checked.load(Ordering::SeqCst)),
-                            skipped_count: skipped_downloaded.load(Ordering::SeqCst),
-                            failed_count: failed_items.load(Ordering::SeqCst),
-                        },
+                        make_progress(trimmed.to_string()),
                     );
                 }
             }
@@ -1419,31 +1998,75 @@ fn run_process_stream(
     let status = child
         .wait()
         .map_err(|e| format!("Engine process failed: {}", e))?;
-
     reg.set_pid(None);
     let _ = stdout_handle.join();
     let _ = stderr_handle.join();
 
-    let final_count = files_downloaded.load(Ordering::SeqCst);
+    // Landed count of record: directory diff (success lines can be
+    // missed if a path shape is unrecognised; files on disk cannot).
+    let after_snapshot = dest_dir
+        .as_ref()
+        .map(|d| stage_dir_snapshot(d))
+        .unwrap_or_default();
+    let diff_landed = after_snapshot.difference(&before_snapshot).count() as u32;
+    let line_landed = files_downloaded.load(Ordering::SeqCst);
+    let final_count = diff_landed.max(line_landed);
+    // Accounted IDs from newly landed file names too.
+    {
+        let mut acc = accounted_ids.lock().unwrap_or_else(|e| e.into_inner());
+        for name in after_snapshot.difference(&before_snapshot) {
+            if let Some(id) = extract_item_id(name) {
+                if !acc.contains(&id) {
+                    acc.push(id);
+                }
+            }
+        }
+    }
     let skipped = skipped_downloaded.load(Ordering::SeqCst);
     let skipped_count = if skipped > 0 { Some(skipped) } else { None };
     let signal = partial_signal
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone();
+    let failed = failed_items.load(Ordering::SeqCst);
+    let accounted = accounted_ids
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let failed_seen = failed_ids_seen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
 
-    if reg.is_cancelled() {
-        let mut r = DownloadResult::new(false, "Download cancelled".to_string(), final_count, true);
-        r.skipped_count = skipped_count;
-        return Ok(r);
+    if !status.success() {
+        let tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
+        crate::core::flight_recorder::record(&format!(
+            "[nami] engine stage death (exit {:?}); stderr tail: {}",
+            status.code(),
+            tail.iter().cloned().collect::<Vec<_>>().join(" | ")
+        ));
     }
 
-    // Round 7 verdict: gallery-dl's exit code is a bitwise OR of error
-    // classes (4 = extraction/http error) — the old code read exit 4 as
-    // "already up to date", so a stage where every item failed reported
-    // Complete. Complete now requires a clean exit AND zero failed
-    // items AND no interruption signal.
-    let failed = failed_items.load(Ordering::SeqCst);
+    let finish = |mut r: DownloadResult| -> DownloadResult {
+        r.skipped_count = skipped_count;
+        r.accounted_ids = accounted.clone();
+        r.failed_ids = failed_seen.clone();
+        r.failed_count = failed;
+        r.posts_checked = posts_checked.load(Ordering::SeqCst);
+        r.posts_total = ctx.posts_total;
+        r.files_total = ctx.files_total;
+        r
+    };
+
+    if reg.is_cancelled() {
+        return Ok(finish(DownloadResult::new(
+            false,
+            "Download cancelled".to_string(),
+            final_count,
+            true,
+        )));
+    }
+
     let verdict = classify_engine_result(status.success(), failed, signal.as_deref(), final_count);
     let err_tail_text = || {
         let err_tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
@@ -1451,20 +2074,16 @@ fn run_process_stream(
     };
 
     match verdict {
-        EngineVerdict::Complete => {
-            let mut r = DownloadResult::new(
-                true,
-                if final_count == 0 {
-                    "Already up to date (no new files)".to_string()
-                } else {
-                    format!("Successfully downloaded {} files", final_count)
-                },
-                final_count,
-                false,
-            );
-            r.skipped_count = skipped_count;
-            Ok(r)
-        }
+        EngineVerdict::Complete => Ok(finish(DownloadResult::new(
+            true,
+            if final_count == 0 {
+                "Already up to date (no new files)".to_string()
+            } else {
+                format!("Successfully downloaded {} files", final_count)
+            },
+            final_count,
+            false,
+        ))),
         EngineVerdict::Partial => {
             let err_msg = err_tail_text();
             let cause = if signal.as_deref() == Some("aborted-early") {
@@ -1489,8 +2108,7 @@ fn run_process_stream(
             );
             r.partial = true;
             r.partial_reason = Some(signal.unwrap_or_else(|| "engine-error".to_string()));
-            r.skipped_count = skipped_count;
-            Ok(r)
+            Ok(finish(r))
         }
         EngineVerdict::Failed => {
             let err_msg = err_tail_text();
@@ -1510,10 +2128,46 @@ fn run_process_stream(
                 false,
             );
             r.partial_reason = Some(signal.unwrap_or_else(|| "engine-error".to_string()));
-            r.skipped_count = skipped_count;
-            Ok(r)
+            Ok(finish(r))
         }
     }
+}
+
+/// gallery-dl prints each landed file's path on its own stdout line.
+/// Recognise it: not a log/skip line, ends in a media extension, and
+/// resolves inside the stage folder (or the file exists).
+pub fn gallery_dl_success_path(
+    line: &str,
+    target_context: &Option<(PathBuf, String, String, String)>,
+) -> Option<PathBuf> {
+    let trimmed = line.trim().trim_matches('"');
+    if trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed.starts_with('[')
+        || trimmed.contains("://")
+    {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    const EXTS: &[&str] = &[
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".jfif", ".heic", ".avif", ".tiff",
+        ".svg", ".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v", ".flv", ".wmv", ".3gp", ".mpeg",
+        ".mpg", ".ts", ".f4v", ".mts", ".m2ts", ".mp3", ".m4a", ".opus", ".ogg",
+    ];
+    if !EXTS.iter().any(|e| lower.ends_with(e)) {
+        return None;
+    }
+    let candidate = PathBuf::from(trimmed);
+    if candidate.is_absolute() {
+        return Some(candidate);
+    }
+    if let Some((dest, _, _, _)) = target_context {
+        let joined = dest.join(&candidate);
+        if joined.exists() || trimmed.contains('/') || trimmed.contains('\\') {
+            return Some(joined);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1593,36 +2247,18 @@ mod tests {
     }
 
     #[test]
-    fn test_stdout_flush_noise_is_non_fatal() {
-        // The exact lines from the 2026-12-09 TikTok log.
+    #[test]
+    fn test_errno22_is_real_failure_not_noise() {
+        // The exact lines from the TikTok logs. Round 8: this is the
+        // stage-death signature; hiding it hid the death for rounds.
         let err_line =
             "[tiktok][error] Unable to download data:  OSError: [Errno 22] Invalid argument";
         let flush_line = "Exception ignored while flushing sys.stdout:";
         assert!(is_stdout_flush_noise(err_line));
-        assert!(is_stdout_flush_noise(flush_line));
-        assert!(is_stdout_flush_noise(
-            "OSError: [Errno 22] Invalid argument"
-        ));
-        assert!(!is_stdout_flush_noise(
-            "[tiktok][error] HTTP Error 403: Forbidden"
-        ));
-        // Flush noise is never an interruption/partial signal.
-        assert_eq!(classify_partial_signal(err_line), None);
-        assert_eq!(classify_partial_signal(flush_line), None);
-        // And it is stripped from error summaries; when it is ALL the
-        // output, the summary names the console failure in plain words.
-        let only_noise = summarize_engine_error(&[
-            err_line.to_string(),
-            flush_line.to_string(),
-            "OSError: [Errno 22] Invalid argument".to_string(),
-        ]);
-        assert!(only_noise.contains("console output error"));
-        assert!(!only_noise.contains("flushing sys.stdout"));
-        let mixed = summarize_engine_error(&[
-            flush_line.to_string(),
-            "HTTP Error 403: Forbidden".to_string(),
-        ]);
-        assert_eq!(mixed, "HTTP Error 403: Forbidden");
+        assert_eq!(classify_partial_signal(err_line), Some("engine-error"));
+        assert!(is_failed_item_line(err_line));
+        let summary = summarize_engine_error(&[err_line.to_string(), flush_line.to_string()]);
+        assert!(summary.contains("Errno 22"), "{summary}");
     }
 
     #[test]
@@ -1660,15 +2296,15 @@ mod tests {
         );
         dead.partial_reason = Some("engine-error".to_string());
         assert!(should_retry_stage(&dead, 1));
-        // Only ONE retry.
-        assert!(!should_retry_stage(&dead, 2));
+        // Bounded respawn-and-skip, not one retry.
+        assert!(should_retry_stage(&dead, 19));
+        assert!(!should_retry_stage(&dead, 20));
         // Round 7: a partial stage (delivered some, then died) is also
         // retried once inside the same run — the archive continues it,
         // so one click finishes the profile.
         let mut partial = dead.clone();
         partial.files_count = 3;
         assert!(should_retry_stage(&partial, 1));
-        assert!(!should_retry_stage(&partial, 2));
         // Successes and cancellations are never retried.
         let ok = DownloadResult::new(true, "ok".to_string(), 0, false);
         assert!(!should_retry_stage(&ok, 1));
@@ -1722,7 +2358,7 @@ mod tests {
         assert!(is_failed_item_line(
             "ERROR: Unable to download webpage: HTTP Error 403"
         ));
-        assert!(!is_failed_item_line(
+        assert!(is_failed_item_line(
             "[tiktok][error] Unable to download data: OSError: [Errno 22] Invalid argument"
         ));
         assert!(!is_failed_item_line("[tiktok][info] retrieving page 3"));
@@ -1751,12 +2387,12 @@ mod tests {
             Some("engine-error"),
         );
         assert!(line.starts_with("Videos stage stopped: "), "got: {line}");
-        assert!(line.contains("console output error"), "got: {line}");
+        assert!(line.contains("Errno 22"), "got: {line}");
 
         let msg = incomplete_result_message(3, &[line]);
         assert!(msg.contains("3 files downloaded"), "got: {msg}");
         assert!(msg.contains("Videos stage stopped: "), "got: {msg}");
-        assert!(msg.contains("console output error"), "got: {msg}");
+        assert!(msg.contains("Errno 22"), "got: {msg}");
 
         // Other causes read plainly too.
         assert_eq!(
@@ -1796,5 +2432,99 @@ mod tests {
         let ok = DownloadResult::new(true, "ok".to_string(), 5, false);
         let s3 = stage_result_from_process("videos", &ok, &folder);
         assert_eq!(s3.status, StageStatus::Complete);
+    }
+
+    #[test]
+    fn test_lossy_reader_survives_invalid_utf8() {
+        // Invalid-UTF-8 (OEM-codepage Bengali path), emoji, and
+        // shell metacharacters between valid lines: every line is
+        // yielded, reader drains to EOF. The old
+        // lines().map_while(Result::ok) stopped at the bad line,
+        // closed the pipe, and gallery-dl died with Errno 22.
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"[tiktok][info] retrieving page 1 (10 items)\n");
+        bytes.extend_from_slice("D:\\videos\\7681355655264931080 ".as_bytes());
+        bytes.extend_from_slice(&[0x82, 0xA0, 0xFF, 0xFE, 0x81]); // OEM junk
+        bytes.extend_from_slice(" & %PATH% ^ | 💖.mp4\n".as_bytes());
+        bytes.extend_from_slice("ভালোবাসা 💖 line\n".as_bytes());
+        bytes.extend_from_slice(&[0xFF, 0xFF, b'\n']);
+        bytes.extend_from_slice(b"# D:\\videos\\123456789.mp4\n");
+        bytes.extend_from_slice(b"last line no newline");
+        let lines: Vec<String> = lossy_lines(std::io::Cursor::new(bytes)).collect();
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert!(lines[0].contains("retrieving page 1"));
+        assert!(lines[1].contains("7681355655264931080"));
+        assert!(lines[1].contains("💖.mp4"));
+        assert!(lines[2].contains("ভালোবাসা"));
+        assert!(lines[4].starts_with("# "));
+        assert_eq!(lines[5], "last line no newline");
+    }
+
+    #[test]
+    fn test_isolation_fake_engine_dies_on_3_and_7() {
+        // Fake engine: walks enumerated items in order, lands each
+        // unaccounted one, dies when it reaches item 3 or 7 (unless
+        // skip-listed). Orchestrator must land 8, fail 2 by ID, in
+        // one run, with no infinite loop on zero-progress deaths.
+        let enumerated: Vec<String> = (1..=10).map(|i| format!("100000{i}")).collect();
+        let poison: Vec<String> = vec!["1000003".to_string(), "1000007".to_string()];
+        let mut landed_ids: Vec<String> = Vec::new();
+        let result = run_isolated(&enumerated, 20, |skip_ids| {
+            let mut outcome = AttemptOutcome::default();
+            for id in &enumerated {
+                if landed_ids.contains(id) || skip_ids.contains(id) {
+                    outcome.accounted_ids.push(id.clone());
+                    continue;
+                }
+                if poison.contains(id) {
+                    // Dies here; everything after is unreached.
+                    return outcome;
+                }
+                landed_ids.push(id.clone());
+                outcome.landed += 1;
+                outcome.accounted_ids.push(id.clone());
+            }
+            outcome.success = true;
+            outcome
+        });
+        assert_eq!(result.landed, 8, "{result:?}");
+        assert_eq!(result.failed_ids, poison);
+        assert!(!result.success, "failed items named, not fake success");
+        assert!(
+            result.attempts <= 6,
+            "bounded respawns: {}",
+            result.attempts
+        );
+        assert_eq!(landed_ids.len(), 8);
+    }
+
+    #[test]
+    fn test_isolation_zero_progress_no_enumeration_terminates() {
+        let result = run_isolated(&[], 20, |_| AttemptOutcome::default());
+        assert_eq!(result.attempts, 1);
+        assert!(!result.success);
+    }
+
+    #[test]
+    fn test_progress_contract_percent_null_without_total() {
+        let mut p = DownloadProgress {
+            files_downloaded: 50,
+            stage_landed: 50,
+            skipped_count: 10,
+            ..Default::default()
+        };
+        p.finish_counts();
+        assert_eq!(p.percent, None);
+        assert_eq!(p.files_landed, 50);
+        assert_eq!(p.files_skipped, 10);
+        p.files_total = Some(200);
+        p.finish_counts();
+        assert_eq!(p.percent, Some(30.0));
+        let json = serde_json::to_value(&p).unwrap();
+        assert!(json.get("stage_key").is_some());
+        assert!(json.get("posts_total").is_some());
+        assert!(json.get("failed_ids").is_some());
+        assert!(json.get("current_file").is_some());
+        assert_eq!(json["percent"], 30.0);
     }
 }

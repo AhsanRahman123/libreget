@@ -571,9 +571,15 @@ impl RedditDownloader {
                     let progress_video = progress.clone();
                     tokio::spawn(async move {
                         while let Some(p) = vrx.recv().await {
-                            let scaled = p.percent * 0.6;
+                            let scaled = p.percent.map(|pct| pct * 0.6);
                             let _ = progress_video
-                                .send(ProgressUpdate::rich(scaled, None, None, p.speed_bps, None))
+                                .send(ProgressUpdate::rich_opt(
+                                    scaled,
+                                    p.downloaded_bytes,
+                                    p.total_bytes,
+                                    p.speed_bps,
+                                    p.eta_seconds,
+                                ))
                                 .await;
                         }
                     });
@@ -594,9 +600,15 @@ impl RedditDownloader {
                     let progress_audio = progress.clone();
                     tokio::spawn(async move {
                         while let Some(p) = arx.recv().await {
-                            let scaled = 60.0 + p.percent * 0.25;
+                            let scaled = p.percent.map(|pct| 60.0 + pct * 0.25);
                             let _ = progress_audio
-                                .send(ProgressUpdate::rich(scaled, None, None, p.speed_bps, None))
+                                .send(ProgressUpdate::rich_opt(
+                                    scaled,
+                                    p.downloaded_bytes,
+                                    p.total_bytes,
+                                    p.speed_bps,
+                                    p.eta_seconds,
+                                ))
                                 .await;
                         }
                     });

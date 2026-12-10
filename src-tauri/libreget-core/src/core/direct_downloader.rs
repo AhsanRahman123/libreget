@@ -13,7 +13,7 @@ use crate::core::http_fetcher::{
     get_global_max_concurrent_segments, probe_remote, HttpFetcher, HttpFetcherConfig,
 };
 use crate::core::media_signature::{looks_like_html, sniff_media_format};
-use crate::models::progress::ProgressUpdate;
+use crate::models::progress::{honest_percent, ProgressUpdate};
 
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_RETRIES: u32 = 3;
@@ -561,23 +561,18 @@ async fn download_single_stream(
                         speed_anchor_time = std::time::Instant::now();
                     }
                     let speed = (speed_ema > 0.0).then_some(speed_ema);
-                    let (percent, eta) = match total_size {
-                        Some(total) if total > 0 => {
-                            let pct = (downloaded as f64 / total as f64) * 100.0;
-                            let eta = speed.and_then(|s| {
-                                (s > 0.0 && total > downloaded)
-                                    .then(|| ((total - downloaded) as f64 / s) as u64)
-                            });
-                            (pct, eta)
-                        }
-                        _ => (
-                            ((downloaded as f64 / (downloaded as f64 + 500_000.0)) * 100.0)
-                                .min(95.0),
-                            None,
-                        ),
+                    // Round 8: unknown total => NO percent. The old
+                    // downloaded/(downloaded+500k) asymptote invented
+                    // one; bytes + speed carry the truth instead.
+                    let percent = honest_percent(downloaded, total_size);
+                    let eta = match total_size {
+                        Some(total) if total > downloaded => speed.and_then(|s| {
+                            (s > 0.0).then(|| ((total - downloaded) as f64 / s) as u64)
+                        }),
+                        _ => None,
                     };
                     let _ = progress_tx
-                        .send(ProgressUpdate::rich(
+                        .send(ProgressUpdate::rich_opt(
                             percent,
                             Some(downloaded),
                             total_size.filter(|t| *t > 0),

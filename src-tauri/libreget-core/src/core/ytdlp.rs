@@ -3335,35 +3335,46 @@ fn parse_destination_line(line: &str) -> Option<String> {
     None
 }
 
-fn adjusted_multi_stream_progress(
-    phase: &mut u32,
-    last_raw_percent: &mut Option<f64>,
-    max_reported: f64,
-    percent: f64,
+/// bv+ba percent composed by BYTES, not 50/50 phases (round 8):
+/// (finished streams' real bytes + current bytes) / (finished +
+/// current stream's extrapolated total). When the audio stream
+/// starts and the total grows, the percent may dip slightly — an
+/// honest dip beats a pinned fiction. No counted total => None.
+fn byte_composed_percent(
+    prev_streams_bytes: u64,
+    current_stream_bytes: u64,
+    current_total_estimate: Option<u64>,
     planned_count: usize,
-) -> f64 {
-    // Round 7: a single-format download is the whole download — halving
-    // it pinned every single stream at 50% until completion.
+    effective_pct: f64,
+) -> Option<f64> {
     if planned_count <= 1 {
-        *last_raw_percent = Some(percent);
-        return percent;
+        return Some(effective_pct);
     }
-    // Some external downloader output does not include a second Destination line.
-    // Detect the second stream when the raw percentage resets after the first
-    // stream has reached the 50% boundary.
-    if *phase <= 1
-        && max_reported >= 49.0
-        && last_raw_percent.is_some_and(|last| last >= 95.0 && percent < 95.0)
-    {
-        *phase = 2;
+    let current_total = current_total_estimate?;
+    let total = prev_streams_bytes + current_total.max(current_stream_bytes);
+    if total == 0 {
+        return None;
     }
-    *last_raw_percent = Some(percent);
+    Some(
+        ((prev_streams_bytes + current_stream_bytes) as f64 / total as f64 * 100.0)
+            .clamp(0.0, 99.9),
+    )
+}
 
-    if *phase <= 1 {
-        percent * 0.5
-    } else {
-        50.0 + percent * 0.5
+/// True when every 429 in the output is a subtitle 429: the media
+/// itself is fine and must never be re-downloaded for subtitles.
+pub fn is_subtitle_only_429(output: &str) -> bool {
+    let mut saw = false;
+    for line in output.lines() {
+        let ll = line.to_lowercase();
+        if ll.contains("429") {
+            if !ll.contains("subtitle") {
+                return false;
+            }
+            saw = true;
+        }
     }
+    saw
 }
 
 pub async fn write_netscape_cookie_file(
@@ -3989,6 +4000,79 @@ pub fn subtitle_failure_warning(output: &str) -> Option<String> {
     }
 }
 
+/// Quiet subtitle-only retry with backoff after a subtitle 429.
+/// --skip-download: the media is never touched. Failure is a plain
+/// note, never an error.
+async fn retry_subtitles_quietly(
+    ytdlp: &Path,
+    url: &str,
+    output_dir: &Path,
+    subtitle_args: &[String],
+    download_args: &[String],
+    cancel_token: &tokio_util::sync::CancellationToken,
+) {
+    if subtitle_args.is_empty() {
+        return;
+    }
+    // Reuse the download's output template + cookie args so the
+    // subtitle lands next to the media with the same auth.
+    let mut base: Vec<String> = vec![
+        "--ignore-config".to_string(),
+        "--skip-download".to_string(),
+        "--no-playlist".to_string(),
+        "--encoding".to_string(),
+        "utf-8".to_string(),
+    ];
+    let mut i = 0;
+    while i < download_args.len() {
+        let a = &download_args[i];
+        if (a == "-o" || a == "--cookies" || a == "--cookies-from-browser")
+            && i + 1 < download_args.len()
+        {
+            base.push(a.clone());
+            base.push(download_args[i + 1].clone());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    if !base.iter().any(|a| a == "-o") {
+        base.push("-o".to_string());
+        base.push(
+            output_dir
+                .join("%(title)s [%(id)s].%(ext)s")
+                .to_string_lossy()
+                .to_string(),
+        );
+    }
+    base.extend(subtitle_args.iter().cloned());
+    base.push("--".to_string());
+    base.push(url.to_string());
+    for (attempt, wait_secs) in [(1u32, 5u64), (2, 15)] {
+        if cancel_token.is_cancelled() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+        let mut cmd = ytdlp_command(ytdlp);
+        cmd.args(&base)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        match cmd.status().await {
+            Ok(status) if status.success() => {
+                tracing::info!("[subtitles] quiet retry {attempt} succeeded");
+                if let Some(id) = log_hook::current_download_id() {
+                    log_hook::emit_log(id, "[subtitles] subtitles downloaded on retry");
+                }
+                return;
+            }
+            _ => {
+                tracing::warn!("[subtitles] quiet retry {attempt} did not succeed");
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn download_video(
     ytdlp: &Path,
@@ -4115,6 +4199,11 @@ pub async fn download_video(
     };
 
     let had_global_cookie_file = global_cookie_file.is_some();
+    let global_cookie_name = global_cookie_file
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     let had_ext_cookies = ext_cookies.is_some();
 
     let effective_cookie_file = cookie_file
@@ -4142,7 +4231,13 @@ pub async fn download_video(
         let line = if explicit_cookie_header {
             "[cookies] using explicit Cookie header from extra flags".to_string()
         } else if cookie_file.is_some() {
-            "[cookies] using caller-supplied cookie file".to_string()
+            format!(
+                "[cookies] using caller-supplied cookie file {}",
+                cookie_file
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            )
         } else if let Some(ref p) = per_domain_cookies {
             let slug_label = slug.as_deref().unwrap_or("_default");
             format!(
@@ -4160,8 +4255,8 @@ pub async fn download_video(
             )
         } else if had_global_cookie_file {
             format!(
-                "[cookies] no managed cookie for {}; using global cookie file from settings",
-                host
+                "[cookies] no managed cookie for {}; using global cookie file from settings ({})",
+                host, global_cookie_name
             )
         } else if had_ext_cookies {
             format!(
@@ -4607,7 +4702,7 @@ pub async fn download_video(
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("No stdout"))?;
         let stderr_pipe = child.stderr.take().ok_or_else(|| anyhow!("No stderr"))?;
 
-        let lines = BufReader::new(stdout).lines();
+        let lines = BufReader::new(stdout);
 
         let wants_above_360p = is_youtube
             && !is_audio_only
@@ -4638,10 +4733,9 @@ pub async fn download_video(
         let stderr_boot_slot = boot_slot.clone();
         let stderr_reader = tokio::spawn(async move {
             let mut buf = String::new();
-            let stderr_buf = BufReader::new(stderr_pipe);
-            let mut stderr_lines = stderr_buf.lines();
+            let mut stderr_buf = BufReader::new(stderr_pipe);
             let mut first = true;
-            while let Ok(Some(line)) = stderr_lines.next_line().await {
+            while let Some(line) = next_lossy_line(&mut stderr_buf).await {
                 if first {
                     first = false;
                     release_boot_slot(&stderr_boot_slot);
@@ -4682,7 +4776,41 @@ pub async fn download_video(
         let _ = line_reader.await;
         let stderr_content = stderr_reader.await.unwrap_or_default();
 
-        if status.success() {
+        // Subtitle-only 429 with the media file on disk: the
+        // download is a success. Subtitles are retried quietly on
+        // their own (below); the whole finishing step never re-runs
+        // and the card never sits at 99% retrying the video.
+        let subtitle_only_429 = !status.success()
+            && use_subtitles
+            && is_subtitle_only_429(&stderr_content)
+            && captured_path
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .map(|p| p.exists())
+                .unwrap_or(false);
+        if status.success() || subtitle_only_429 {
+            if subtitle_only_429 {
+                let note = subtitle_failure_warning(&stderr_content).unwrap_or_else(|| {
+                    "Subtitles were not downloaded — YouTube is rate-limiting subtitle requests right now"
+                        .to_string()
+                });
+                if let Some(id) = log_hook::current_download_id() {
+                    log_hook::emit_log(id, &format!("[subtitles] {note}"));
+                }
+                tracing::warn!(
+                    "[yt-dlp] subtitle-only 429; media kept, retrying subtitles quietly"
+                );
+                retry_subtitles_quietly(
+                    ytdlp,
+                    url,
+                    output_dir,
+                    &subtitle_args,
+                    &args,
+                    &cancel_token,
+                )
+                .await;
+            }
             if degraded_360p.load(Ordering::Relaxed)
                 && attempt < max_attempts - 1
                 && (base_args.iter().any(|a| a == "--cookies") || use_cfb)
@@ -4816,8 +4944,10 @@ pub async fn download_video(
                 }
 
                 if is_subtitle_only_429 {
+                    // Media not on disk yet: one more attempt without
+                    // subtitles so the video itself can land.
                     tracing::warn!(
-                        "[yt-dlp] subtitle-only 429, retrying without subtitles (keeping current player_client)"
+                        "[yt-dlp] subtitle-only 429 before media landed, retrying without subtitles"
                     );
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 } else {
@@ -5062,8 +5192,25 @@ pub async fn download_video(
 /// parser — a tela não pode se comportar diferente só porque o comando veio
 /// da caixa de edição.
 #[allow(clippy::too_many_arguments)]
+/// Byte-wise lossy async line reader: drains to EOF, never dies on
+/// invalid UTF-8 (the pipe-close Errno 22 class, round 8).
+async fn next_lossy_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Option<String> {
+    let mut buf: Vec<u8> = Vec::new();
+    match reader.read_until(b'\n', &mut buf).await {
+        Ok(0) => None,
+        Ok(_) => {
+            let mut line = String::from_utf8_lossy(&buf).into_owned();
+            while line.ends_with('\n') || line.ends_with('\r') {
+                line.pop();
+            }
+            Some(line)
+        }
+        Err(_) => None,
+    }
+}
+
 fn spawn_stdout_reader(
-    mut lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    mut lines: BufReader<tokio::process::ChildStdout>,
     progress_tx: mpsc::Sender<ProgressUpdate>,
     captured_path_writer: Arc<Mutex<Option<PathBuf>>>,
     log_id: Option<u64>,
@@ -5074,9 +5221,9 @@ fn spawn_stdout_reader(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut boot_slot = boot_slot;
-        let mut phase = 0u32;
-        let mut last_raw_percent: Option<f64> = None;
-        let mut max_reported = 0.0f64;
+        let mut last_reported: Option<f64> = None;
+        let reader_started = std::time::Instant::now();
+        let mut speed_tracker = crate::models::progress::SpeedTracker::new();
         let mut first_line_logged = false;
         let mut first_progress_logged = false;
         let mut authoritative_capture = false;
@@ -5095,7 +5242,7 @@ fn spawn_stdout_reader(
         let mut prev_streams_bytes: u64 = 0;
         let mut current_stream_bytes: u64 = 0;
         let mut planned_count: usize = 0;
-        while let Ok(Some(line)) = lines.next_line().await {
+        while let Some(line) = next_lossy_line(&mut lines).await {
             // Primeira linha: o Python já está de pé, o bootstrap acabou.
             if let Some(slot) = boot_slot.take() {
                 release_boot_slot(&slot);
@@ -5118,7 +5265,7 @@ fn spawn_stdout_reader(
                 }
                 let _ = progress_tx
                     .send(ProgressUpdate {
-                        percent: max_reported,
+                        percent: last_reported,
                         planned_formats: Some(plan),
                         ..Default::default()
                     })
@@ -5126,9 +5273,10 @@ fn spawn_stdout_reader(
                 continue;
             }
             if let Some(pp) = postprocess_phase(&line) {
-                let p = max_reported.clamp(98.0, 99.0);
-                let _ = progress_tx.send(ProgressUpdate::phase(pp, p)).await;
-                max_reported = max_reported.max(p);
+                // Phase word only, no clamped 98-99 percent.
+                let _ = progress_tx
+                    .send(ProgressUpdate::phase_indeterminate(pp))
+                    .await;
                 last_send = std::time::Instant::now();
                 continue;
             }
@@ -5172,7 +5320,6 @@ fn spawn_stdout_reader(
                 let is_subtitle =
                     matches!(ext.as_str(), "vtt" | "srt" | "ass" | "ssa" | "sub" | "lrc");
                 if !is_subtitle && !authoritative_capture {
-                    phase += 1;
                     let mut guard = captured_path_writer.lock().unwrap();
                     *guard = Some(dest_path);
                 }
@@ -5182,11 +5329,9 @@ fn spawn_stdout_reader(
                 || line.contains("[VideoConvertor]")
                 || (line.contains("[ffmpeg]") && line.to_lowercase().contains("merg"))
             {
-                let merging_progress = max_reported.clamp(95.0, 98.0).max(max_reported);
                 let _ = progress_tx
-                    .send(ProgressUpdate::phase("merging", merging_progress))
+                    .send(ProgressUpdate::phase_indeterminate("merging"))
                     .await;
-                max_reported = max_reported.max(merging_progress);
                 last_send = std::time::Instant::now();
                 continue;
             }
@@ -5240,6 +5385,14 @@ fn spawn_stdout_reader(
                     current_stream_bytes = current_stream_bytes.max(dl);
                 }
                 let overall_bytes = Some(prev_streams_bytes + current_stream_bytes);
+                // Speed from byte advance over time (EMA); raw spd:
+                // burst figure never forwarded as-is.
+                let speed = speed_tracker
+                    .sample(
+                        prev_streams_bytes + current_stream_bytes,
+                        reader_started.elapsed().as_secs_f64(),
+                    )
+                    .or(speed);
                 // Round 7: carry a truthful total estimate for every
                 // plan shape (round 6 threw it away for bv+ba, and the
                 // card fell back to summing bogus `fsz:` values — the
@@ -5269,8 +5422,8 @@ fn spawn_stdout_reader(
                             parse_total_bytes_line(&line),
                         );
                         let _ = progress_tx
-                            .send(attach(ProgressUpdate::rich(
-                                effective_pct,
+                            .send(attach(ProgressUpdate::rich_opt(
+                                Some(effective_pct),
                                 dl,
                                 tot,
                                 speed,
@@ -5280,40 +5433,43 @@ fn spawn_stdout_reader(
                         last_send = std::time::Instant::now();
                     }
                 } else {
-                    let adjusted = adjusted_multi_stream_progress(
-                        &mut phase,
-                        &mut last_raw_percent,
-                        max_reported,
-                        effective_pct,
-                        planned_count,
+                    let current_total = stream_total_estimate(
+                        fragment,
+                        Some(current_stream_bytes),
+                        parse_real_total_bytes_line(&line),
+                        parse_total_bytes_line(&line),
                     );
-                    // Round 6 (item 1a): the old gate sent ONLY when the
-                    // percent rose. With the raw per-fragment percent
-                    // that meant one send (the first fragment's 100%
-                    // spike, halved to the phase ceiling) and then
-                    // silence for the whole stream — bar, bytes and
-                    // fragment counter frozen while the file poured in,
-                    // until the merge woke the card up. A byte advance
-                    // or a fragment advance now triggers a send on its
-                    // own (throttled like everything else), so the
-                    // forwarder's stall detector sees the truth: bytes
-                    // moving means not stalled.
+                    let adjusted = byte_composed_percent(
+                        prev_streams_bytes,
+                        current_stream_bytes,
+                        current_total,
+                        planned_count,
+                        effective_pct,
+                    );
                     let bytes_advanced = overall_bytes.is_some_and(|b| b > last_sent_bytes);
                     let fragment_advanced = match (fragment, last_sent_fragment_idx) {
                         (Some((idx, _)), Some(prev)) => idx > prev,
                         (Some(_), None) => true,
                         _ => false,
                     };
+                    let percent_advanced = match (adjusted, last_reported) {
+                        (Some(p), Some(prev)) => (p - prev).abs() > 0.01,
+                        (Some(_), None) => true,
+                        _ => false,
+                    };
                     if stream_changed
-                        || (adjusted > max_reported
-                            && (adjusted >= 99.0 || last_send.elapsed() >= throttle))
+                        || (percent_advanced
+                            && (adjusted.map(|p| p >= 99.0).unwrap_or(false)
+                                || last_send.elapsed() >= throttle))
                         || ((bytes_advanced || fragment_advanced)
                             && last_send.elapsed() >= throttle)
                     {
-                        max_reported = max_reported.max(adjusted);
+                        if adjusted.is_some() {
+                            last_reported = adjusted;
+                        }
                         let _ = progress_tx
-                            .send(attach(ProgressUpdate::rich(
-                                max_reported,
+                            .send(attach(ProgressUpdate::rich_opt(
+                                adjusted,
                                 overall_bytes,
                                 single_total,
                                 speed,
@@ -5336,7 +5492,7 @@ fn spawn_stdout_reader(
                     .or_else(|| parse_default_download_line(&line).map(|(_, s)| s));
                 if (dl.is_some() || speed.is_some()) && last_send.elapsed() >= throttle {
                     let _ = progress_tx
-                        .send(ProgressUpdate::rich(0.0, dl, None, speed, None))
+                        .send(ProgressUpdate::rich_opt(None, dl, None, speed, None))
                         .await;
                     last_send = std::time::Instant::now();
                 }
@@ -5383,7 +5539,7 @@ async fn run_override_command(
     let stderr_pipe = child.stderr.take().ok_or_else(|| anyhow!("No stderr"))?;
     let captured_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
     let line_reader = spawn_stdout_reader(
-        BufReader::new(stdout).lines(),
+        BufReader::new(stdout),
         progress.clone(),
         captured_path.clone(),
         registered_download_id,
@@ -5395,9 +5551,9 @@ async fn run_override_command(
     let stderr_boot_slot = boot_slot.clone();
     let stderr_reader = tokio::spawn(async move {
         let mut buf = String::new();
-        let mut stderr_lines = BufReader::new(stderr_pipe).lines();
+        let mut stderr_buf = BufReader::new(stderr_pipe);
         let mut first = true;
-        while let Ok(Some(line)) = stderr_lines.next_line().await {
+        while let Some(line) = next_lossy_line(&mut stderr_buf).await {
             if first {
                 first = false;
                 release_boot_slot(&stderr_boot_slot);
@@ -6535,10 +6691,10 @@ mod tests {
     }
 
     use super::{
-        adjusted_multi_stream_progress, build_download_format_args, build_format_selector,
-        fragment_effective_percent, parse_fragment_progress, parse_planned_formats,
-        parse_stream_info, postprocess_phase, prepare_override_args, stream_total_estimate,
-        tuner_host_key, YoutubeExtractorArgs, PROGRESS_TEMPLATE,
+        build_download_format_args, build_format_selector, byte_composed_percent,
+        fragment_effective_percent, is_subtitle_only_429, parse_fragment_progress,
+        parse_planned_formats, parse_stream_info, postprocess_phase, prepare_override_args,
+        stream_total_estimate, tuner_host_key, YoutubeExtractorArgs, PROGRESS_TEMPLATE,
     };
     use crate::models::progress::StreamInfo;
 
@@ -6859,18 +7015,27 @@ mod tests {
     }
 
     #[test]
-    fn single_format_plan_is_not_halved() {
-        let (mut phase, mut last) = (1u32, None);
-        assert_eq!(
-            adjusted_multi_stream_progress(&mut phase, &mut last, 0.0, 60.0, 1),
-            60.0
-        );
-        // Two-format plan still splits into halves.
-        let (mut phase, mut last) = (1u32, None);
-        assert_eq!(
-            adjusted_multi_stream_progress(&mut phase, &mut last, 0.0, 60.0, 2),
-            30.0
-        );
+    fn bv_ba_percent_composed_by_bytes_not_halves() {
+        // Single format: its own percent.
+        assert_eq!(byte_composed_percent(0, 60, Some(100), 1, 60.0), Some(60.0));
+        // Video 300MB done, audio 10MB of ~20MB: (300+10)/(300+20).
+        let p = byte_composed_percent(300_000_000, 10_000_000, Some(20_000_000), 2, 50.0).unwrap();
+        assert!((p - 96.875).abs() < 0.01, "{p}");
+        // Not the old 50/50 phase split (which read 75 here).
+        assert!(p > 90.0);
+        // Unknown current total: no percent, counts only.
+        assert_eq!(byte_composed_percent(300, 10, None, 2, 50.0), None);
+    }
+
+    #[test]
+    fn subtitle_only_429_detection() {
+        assert!(is_subtitle_only_429(
+            "WARNING: Unable to download subtitles for 'en': HTTP Error 429: Too Many Requests"
+        ));
+        assert!(!is_subtitle_only_429(
+            "ERROR: Unable to download video data: HTTP Error 429"
+        ));
+        assert!(!is_subtitle_only_429("all good"));
     }
 
     #[test]

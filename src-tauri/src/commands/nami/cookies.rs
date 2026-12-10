@@ -93,6 +93,10 @@ impl Drop for SafeCookieSandbox {
 pub struct ResolvedCookies {
     pub sandbox: Option<SafeCookieSandbox>,
     pub browser_arg: Option<String>,
+    /// Plain-words cookie source for the diary/flight log, e.g.
+    /// "cookie file instagram.com_cookies.txt", "browser profile
+    /// firefox:<path>", "no cookies". Never a cookie value.
+    pub source_label: String,
 }
 
 impl ResolvedCookies {
@@ -100,6 +104,7 @@ impl ResolvedCookies {
         Self {
             sandbox: None,
             browser_arg: None,
+            source_label: "no cookies".to_string(),
         }
     }
 
@@ -1067,6 +1072,13 @@ pub fn resolve_active_cookies(
             return ResolvedCookies {
                 sandbox: Some(sb),
                 browser_arg: None,
+                source_label: format!(
+                    "cookie file {}",
+                    candidate
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| candidate.display().to_string())
+                ),
             };
         }
     }
@@ -1118,6 +1130,11 @@ pub fn resolve_active_cookies(
                                     temp_path: temp_file,
                                 }),
                                 browser_arg: None,
+                                source_label: format!(
+                                    "browser profile {}:{} (extracted to cookie file)",
+                                    target_browser,
+                                    gecko_dir.display()
+                                ),
                             };
                         }
                     }
@@ -1138,9 +1155,14 @@ pub fn resolve_active_cookies(
         }
         _ => None,
     };
+    let source_label = match &browser_arg {
+        Some(arg) => format!("browser profile {arg}"),
+        None => "no cookies".to_string(),
+    };
     ResolvedCookies {
         sandbox: None,
         browser_arg,
+        source_label,
     }
 }
 
