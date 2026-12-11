@@ -109,6 +109,14 @@ export type NamiPullInfo = {
   currentFile: string | null;
   /** Latest plain-words message from the engine, if any. */
   message: string | null;
+  /**
+   * Round 9: enumeration was cut short (e.g. TikTok JS challenge),
+   * so no post/file total was verified. Sticky once true within a
+   * run; totals are dropped (see merge) so no renderer can show a
+   * partial count as the total, and a successful pull with this set
+   * is complete-with-a-note, never Error.
+   */
+  totalUnverified: boolean;
 };
 
 /** Loose payload shape: new round-8 fields plus the legacy names. */
@@ -129,6 +137,7 @@ export type NamiProgressPayload = {
   current_file?: string | null;
   percent?: number | null;
   message?: string | null;
+  total_unverified?: boolean | null;
 };
 
 function countOrNull(v: number | null | undefined): number | null {
@@ -164,13 +173,24 @@ export function mergeNamiPullInfo(
     countOrZero(payload.files_failed ?? payload.failed_count),
     failedIds.length,
   );
+  // Round 9 contradiction guard: once counting is known to have been
+  // cut short, any "total" seen so far was only the partial count
+  // (43 posts checked, then 56 files landed). Drop both totals so
+  // percent / posts-left / files-left go back to honestly unknown
+  // instead of contradicting the files on disk.
+  const totalUnverified =
+    (prev?.totalUnverified ?? false) || payload.total_unverified === true;
   return {
     stage: payload.stage ?? prev?.stage ?? null,
     stageIndex: countOrNull(payload.stage_index) ?? prev?.stageIndex ?? null,
     stageTotal: countOrNull(payload.stage_total) ?? prev?.stageTotal ?? null,
-    postsTotal: countOrNull(payload.posts_total) ?? prev?.postsTotal ?? null,
+    postsTotal: totalUnverified
+      ? null
+      : (countOrNull(payload.posts_total) ?? prev?.postsTotal ?? null),
     postsChecked: Math.max(prev?.postsChecked ?? 0, countOrZero(payload.posts_checked)),
-    filesTotal: countOrNull(payload.files_total) ?? prev?.filesTotal ?? null,
+    filesTotal: totalUnverified
+      ? null
+      : (countOrNull(payload.files_total) ?? prev?.filesTotal ?? null),
     filesLanded: landed,
     filesSkipped: skipped,
     filesFailed: failed,
@@ -180,6 +200,7 @@ export function mergeNamiPullInfo(
       typeof payload.message === "string" && payload.message.trim()
         ? payload.message.trim()
         : (prev?.message ?? null),
+    totalUnverified,
   };
 }
 
@@ -215,7 +236,11 @@ export function deriveNamiProgress(
   const info = mergeNamiPullInfo(prev, payload);
   const filesAccounted = info.filesLanded + info.filesSkipped + info.filesFailed;
 
-  let percent: MaybePercent = normalizePercent(payload.percent);
+  // A percent computed against an unverified total is invented —
+  // counts only until a recheck verifies the total.
+  let percent: MaybePercent = info.totalUnverified
+    ? null
+    : normalizePercent(payload.percent);
   if (percent === null && info.filesTotal !== null && info.filesTotal > 0) {
     percent = (filesAccounted / info.filesTotal) * 100;
   }
@@ -269,7 +294,14 @@ export function namiStageKey(stage: string | null | undefined): string | null {
  */
 export function namiFinalSummary(info: NamiPullInfo | null | undefined): {
   postsTotal: number | null;
-  postsChecked: number;
+  /**
+   * Null when the total is unverified: the checked count was cut
+   * short (43) while more files landed (56), so printing it in the
+   * final summary would contradict the files on disk. The live
+   * "checking… N checked" count stays — it was true while counting.
+   */
+  postsChecked: number | null;
+  totalUnverified: boolean;
   filesLanded: number;
   filesSkipped: number;
   filesFailed: number;
@@ -277,8 +309,9 @@ export function namiFinalSummary(info: NamiPullInfo | null | undefined): {
 } | null {
   if (!info) return null;
   return {
-    postsTotal: info.postsTotal,
-    postsChecked: info.postsChecked,
+    postsTotal: info.totalUnverified ? null : info.postsTotal,
+    postsChecked: info.totalUnverified ? null : info.postsChecked,
+    totalUnverified: info.totalUnverified,
     filesLanded: info.filesLanded,
     filesSkipped: info.filesSkipped,
     filesFailed: info.filesFailed,

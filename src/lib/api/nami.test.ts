@@ -83,6 +83,28 @@ vi.mock('@tauri-apps/api/core', () => ({
         notes: [],
       };
     }
+    if (cmd === 'nami_check_profile') {
+      return {
+        username: 't1sfye',
+        platform: args?.platform,
+        profile_url: 'https://www.tiktok.com/@t1sfye',
+        total_posts: 56,
+        photo_posts: 10,
+        photo_files: 25,
+        video_posts: 46,
+        video_files: 46,
+        other_files: null,
+        already_on_disk: 56,
+        new_posts: 0,
+        verified: true,
+        source: 'enumeration',
+        checked_at: 1765500000,
+        message: '',
+      };
+    }
+    if (cmd === 'nami_clear_profile_check') {
+      return true;
+    }
     if (cmd === 'nami_detect_browsers') {
       return [
         {
@@ -124,6 +146,8 @@ import {
   detectBrowsers,
   extractBrowserCookies,
   saveAppSettings,
+  checkProfile,
+  clearProfileCheck,
 } from './nami';
 
 describe('nami api history and ledger', () => {
@@ -190,6 +214,23 @@ describe('nami api history and ledger', () => {
   it('calls nami_extract_browser_cookies and returns result string', async () => {
     const res = await extractBrowserCookies('firefox', 'instagram');
     expect(res).toContain('extracted 8 cookies');
+  });
+
+  it('calls nami_check_profile with input + platform and returns counts', async () => {
+    const res = await checkProfile('@t1sfye', 'tiktok');
+    expect(res.total_posts).toBe(56);
+    expect(res.photo_files).toBe(25);
+    expect(res.new_posts).toBe(0);
+    expect(res.source).toBe('enumeration');
+    const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_check_profile');
+    expect(call?.[1]).toEqual({ input: '@t1sfye', platform: 'tiktok' });
+  });
+
+  it('calls nami_clear_profile_check with input + platform', async () => {
+    const ok = await clearProfileCheck('@t1sfye', 'tiktok');
+    expect(ok).toBe(true);
+    const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_clear_profile_check');
+    expect(call?.[1]).toEqual({ input: '@t1sfye', platform: 'tiktok' });
   });
 
   it('calls nami_save_app_settings with browserCookies', async () => {

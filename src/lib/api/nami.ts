@@ -83,6 +83,12 @@ export interface DownloadResult {
   files_skipped?: number | null;
   files_failed?: number | null;
   failed_ids?: readonly (string | number)[] | null;
+  /**
+   * Round 9: enumeration was cut short (e.g. TikTok JS challenge), so
+   * the post/file total could not be verified. With success=true the
+   * card is complete with a plain note — never red Error styling.
+   */
+  total_unverified?: boolean;
 }
 
 export interface DownloadProgress {
@@ -107,6 +113,8 @@ export interface DownloadProgress {
   failed_ids?: readonly (string | number)[] | null;
   current_file?: string | null;
   percent?: number | null;
+  /** Round 9: counting was cut short; totals must not be trusted/shown. */
+  total_unverified?: boolean;
 }
 
 export interface AppSettings {
@@ -297,6 +305,8 @@ export interface PullResult {
   partial?: boolean;
   /** True when a resume (a plain re-pull; archives continue it) is advised. */
   resume_recommended?: boolean;
+  /** Round 9: see DownloadResult.total_unverified. */
+  total_unverified?: boolean;
 }
 
 export interface PullBatchProgress {
@@ -391,4 +401,42 @@ export async function migrateOutputDirectory(
     newDir,
     dryRun,
   });
+}
+
+/**
+ * Round 9 profile checker: count a profile's posts WITHOUT
+ * downloading anything, so "how many posts / how many are new" can
+ * be verified before (and after) a pull. Null fields mean "not
+ * known" — the UI shows that plainly instead of inventing a number.
+ * `source` says where the numbers came from:
+ *  - 'enumeration': posts were listed one by one (photo/video split known)
+ *  - 'profile-stats': the platform's own profile counters (split unknown)
+ *  - 'partial': counting was cut short — NOT the full total
+ */
+export interface ProfileCheck {
+  username: string | null;
+  platform: string;
+  profile_url: string;
+  total_posts: number | null;
+  photo_posts: number | null;
+  photo_files: number | null;
+  video_posts: number | null;
+  video_files: number | null;
+  other_files: number | null;
+  already_on_disk: number | null;
+  new_posts: number | null;
+  verified: boolean;
+  source: 'enumeration' | 'profile-stats' | 'partial';
+  /** Unix seconds. */
+  checked_at: number;
+  message: string;
+}
+
+export async function checkProfile(input: string, platform: string): Promise<ProfileCheck> {
+  return await invoke<ProfileCheck>('nami_check_profile', { input, platform });
+}
+
+/** Forget a stored check result (the Clear door of check/clear). */
+export async function clearProfileCheck(input: string, platform: string): Promise<boolean> {
+  return await invoke<boolean>('nami_clear_profile_check', { input, platform });
 }

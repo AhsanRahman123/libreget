@@ -1,6 +1,8 @@
 import {
   cancelDownload,
+  generateDownloadId,
   listenToDownloadProgress,
+  pullCreator,
   retryDownloadCommand,
   type DownloadProgress,
   type DownloadResult,
@@ -15,6 +17,7 @@ import {
   registerGenericDownload,
   upsertGenericProgress,
   markGenericComplete,
+  setGenericStatus,
 } from "$lib/stores/download-store.svelte";
 
 export type StatusType = "success" | "error" | "info";
@@ -51,17 +54,53 @@ interface ActiveNamiTask {
  * pull, the pull restarts here — the archive makes it incremental,
  * so already-saved files are skipped, never re-downloaded.
  */
-interface NamiRetryParams {
+interface NamiDownloadRetryParams {
+  kind: "download";
   url: string;
   outputDir: string;
   cookiesFile: string;
   contentType: string;
   creatorMeta?: CreatorMetaSnapshot | null;
 }
+
+/**
+ * Round 9 (the @t1sfye retry dead-end): profile pulls started from
+ * ProfileManager register a citizen card with a random numeric queue
+ * id, but nothing stored how to re-run them — backend retry is keyed
+ * by the string download_id, the card sends the numeric qId, and the
+ * frontend fallback had no params, so retry said "Download cannot
+ * be retried". Profile-pull citizens now remember these params.
+ */
+export interface ProfilePullRetryParams {
+  kind: "profile-pull";
+  url: string;
+  platform: string;
+  username?: string | null;
+}
+
+type NamiRetryParams = NamiDownloadRetryParams | ProfilePullRetryParams;
 const retryParamsByQueueId = new Map<number, NamiRetryParams>();
 
 export function hasNamiRetryParams(queueId: number): boolean {
   return retryParamsByQueueId.has(queueId);
+}
+
+/**
+ * Remember how to re-run a profile pull from its Downloads card.
+ * Called by ProfileManager for every pull citizen (single pull and
+ * Download-All alike) at registration time.
+ */
+export function rememberProfilePullRetry(
+  queueId: number,
+  params: { url: string; platform: string; username?: string | null },
+): void {
+  if (!params.url || !params.platform) return;
+  retryParamsByQueueId.set(queueId, {
+    kind: "profile-pull",
+    url: params.url,
+    platform: params.platform,
+    username: params.username ?? null,
+  });
 }
 
 let draft = $state<NamiDraft>({
@@ -200,6 +239,7 @@ export async function startDownload(
     : `${cleanUrl} - Profile Archive`;
 
   retryParamsByQueueId.set(qId, {
+    kind: "download",
     url: cleanUrl,
     outputDir: cleanOutputDir,
     cookiesFile: cleanCookiesFile,
@@ -298,13 +338,16 @@ export async function startDownload(
       files_skipped: result.files_skipped,
       files_failed: result.files_failed,
       failed_ids: result.failed_ids,
+      total_unverified: result.total_unverified,
       stage: "finishing",
     }, { finished: true }).info;
     task.info = finalInfo;
 
     if (result.cancelled) {
       markGenericComplete(qId, false, "Download cancelled", cleanOutputDir, result.files_count, null, finalInfo);
-    } else if (result.success) {
+    } else if (result.success || (result.total_unverified && !result.partial)) {
+      // Round 9: files landed but counting was cut short — complete
+      // with the plain total-unverified note, never red Error.
       markGenericComplete(qId, true, undefined, cleanOutputDir, result.files_count, null, finalInfo);
     } else {
       const lines = (result.message || "Download failed").split("\n");
@@ -364,22 +407,106 @@ export async function stopDownload(targetId?: string): Promise<number[]> {
 }
 
 /**
- * Round 8 (finding 53): resume a failed/cancelled Nami pull from its
- * card — no "Download cannot be retried" dead end. First the
- * backend's resumable retry command; if it cannot take this pull
- * (e.g. a purely frontend-registered citizen), restart the pull here
- * with its original parameters. The per-stage archive makes the
- * restart incremental: already-saved files are skipped.
- * Throws only when neither path can run.
+ * Re-run a profile pull as a fresh Downloads citizen, mirroring
+ * ProfileManager's startPullCitizen: register card, live progress
+ * listener, finish handling. The new card remembers its own retry
+ * params too (two-way doors: retrying the retry also works). The
+ * per-profile archive makes the re-pull incremental — files already
+ * saved are skipped, never downloaded again.
+ */
+async function restartProfilePull(params: ProfilePullRetryParams): Promise<void> {
+  const qId = Date.now() + Math.floor(Math.random() * 100000);
+  const downloadId = generateDownloadId();
+  const title = `${params.username || params.url} — ${params.platform} profile`;
+  rememberProfilePullRetry(qId, params);
+  registerGenericDownload(qId, title, params.platform, null, params.username ?? null, "image", false, {
+    status: "downloading",
+    externalKey: downloadId,
+    namiPull: true,
+  });
+  let info: NamiPullInfo | null = null;
+  let unlisten: (() => void) | undefined;
+  try {
+    unlisten = await listenToDownloadProgress(downloadId, (progressData) => {
+      const derived = deriveNamiProgress(info, progressData);
+      info = derived.info;
+      upsertGenericProgress(
+        qId,
+        title,
+        params.platform,
+        derived.percent,
+        0,
+        0,
+        null,
+        derived.info.stage || "checking",
+        null,
+        { fileCount: derived.info.filesLanded, nami: derived.info, namiPull: true },
+      );
+    });
+  } catch {
+    // Live progress is best-effort; the pull itself still runs.
+  }
+  try {
+    const res = await pullCreator(params.url, params.platform, "all", undefined, downloadId);
+    const finalInfo = deriveNamiProgress(info, {
+      files_landed: res.files_downloaded,
+      total_unverified: res.total_unverified,
+      stage: "finishing",
+    }, { finished: true }).info;
+    info = finalInfo;
+    if (res.success || (res.total_unverified && !res.partial)) {
+      // Round 9: downloaded, counting cut short — complete + note.
+      markGenericComplete(qId, true, undefined, undefined, res.files_downloaded, null, finalInfo);
+    } else if ((res.message || "").toLowerCase().includes("cancelled")) {
+      markGenericComplete(qId, false, res.message, undefined, res.files_downloaded, null, finalInfo);
+      setGenericStatus(qId, "cancelled");
+    } else {
+      markGenericComplete(
+        qId,
+        false,
+        (res.message || "Download failed").split("\n")[0],
+        undefined,
+        res.files_downloaded,
+        null,
+        finalInfo,
+      );
+    }
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    // The failure lands on the new card (which can be retried
+    // again); throwing here would leave the old card behind as a
+    // duplicate and report "cannot be retried" all over again.
+    markGenericComplete(qId, false, msg, undefined, info?.filesLanded ?? 0, null, info);
+  } finally {
+    try {
+      unlisten?.();
+    } catch {}
+  }
+}
+
+/**
+ * Round 8 (finding 53) + round 9: resume a failed/cancelled Nami
+ * pull from its card — no "Download cannot be retried" dead end.
+ * First the backend's resumable retry command; if it cannot take
+ * this pull (profile-pull citizens are frontend-registered with a
+ * numeric qId the backend never knew), restart it here from the
+ * remembered params. Throws only when no params exist at all.
  */
 export async function retryNamiPull(
   queueId: number,
 ): Promise<"backend" | "restarted"> {
+  const params = retryParamsByQueueId.get(queueId);
+  // Profile-pull citizens were never backend queue items: asking the
+  // backend first only produces the "cannot be retried" error, so go
+  // straight to the restart when we know how to re-run the pull.
+  if (params?.kind === "profile-pull") {
+    await restartProfilePull(params);
+    return "restarted";
+  }
   try {
     await retryDownloadCommand(queueId);
     return "backend";
   } catch (backendError) {
-    const params = retryParamsByQueueId.get(queueId);
     if (!params) throw backendError;
     const result = await startDownload(
       params.url,

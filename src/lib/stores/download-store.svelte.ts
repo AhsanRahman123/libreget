@@ -379,6 +379,8 @@ type QueueItemInfo = {
   files_failed?: number | null;
   failed_ids?: readonly (string | number)[] | null;
   current_file?: string | null;
+  /** Round 9: counting was cut short; totals unverified. */
+  total_unverified?: boolean | null;
 };
 
 /** Extract Nami accounting from a queue item, if it carries any. */
@@ -396,11 +398,13 @@ function namiInfoFromQueueItem(
     files_failed: qi.files_failed,
     failed_ids: qi.failed_ids,
     current_file: qi.current_file,
+    total_unverified: qi.total_unverified,
     percent: qi.percent,
   };
   const hasFlat = [
     qi.stage, qi.posts_total, qi.posts_checked, qi.files_total,
     qi.files_landed, qi.files_skipped, qi.files_failed, qi.current_file,
+    qi.total_unverified,
   ].some((v) => v !== null && v !== undefined);
   if (!qi.nami && !hasFlat && !qi.nami_pull) return prev ?? null;
   return mergeNamiPullInfo(prev, { ...flat, ...(qi.nami ?? {}) });

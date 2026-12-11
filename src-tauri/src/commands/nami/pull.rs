@@ -32,6 +32,9 @@ pub struct PullResult {
     pub resume_recommended: bool,
     #[serde(default)]
     pub failed_ids: Vec<String>,
+    /// Round 9: finished but total unverified — success with note.
+    #[serde(default)]
+    pub total_unverified: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -142,6 +145,7 @@ pub async fn pull_single_creator(
         partial: dl_result.partial,
         resume_recommended,
         failed_ids: dl_result.failed_ids.clone(),
+        total_unverified: dl_result.total_unverified,
     })
 }
 
@@ -257,6 +261,7 @@ pub async fn pull_all_creators(
                     partial: false,
                     resume_recommended: false,
                     failed_ids: Vec::new(),
+                    total_unverified: false,
                 });
             }
         }
@@ -294,6 +299,7 @@ mod tests {
             partial,
             resume_recommended: partial,
             failed_ids: Vec::new(),
+            total_unverified: false,
         }
     }
 
@@ -322,6 +328,7 @@ mod tests {
             files_total: Some(190),
             failed_count: 2,
             failed_ids: vec!["111".to_string(), "222".to_string()],
+            total_unverified: false,
         }];
         let json = serde_json::to_value(&res).unwrap();
         assert_eq!(json["partial"], true);

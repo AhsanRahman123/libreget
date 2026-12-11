@@ -207,11 +207,74 @@ describe("namiFinalSummary", () => {
     expect(namiFinalSummary(info)).toEqual({
       postsTotal: 397,
       postsChecked: 397,
+      totalUnverified: false,
       filesLanded: 1281,
       filesSkipped: 5,
       filesFailed: 2,
       failedIds: ["111", "222"],
     });
     expect(namiFinalSummary(null)).toBeNull();
+  });
+});
+
+describe("total_unverified (round 9: counting cut short, e.g. @t1sfye)", () => {
+  it("merge keeps the flag sticky and drops both totals", () => {
+    const counted = deriveNamiProgress(null, {
+      posts_total: 43,
+      posts_checked: 43,
+      files_total: 43,
+      files_landed: 20,
+    });
+    expect(counted.info.postsTotal).toBe(43);
+    const cut = deriveNamiProgress(counted.info, {
+      total_unverified: true,
+      files_landed: 56,
+    });
+    expect(cut.info.totalUnverified).toBe(true);
+    // 43 was only the partial count — never shown as the total.
+    expect(cut.info.postsTotal).toBeNull();
+    expect(cut.info.filesTotal).toBeNull();
+    expect(cut.postsLeft).toBeNull();
+    expect(cut.filesLeft).toBeNull();
+    // Live checked count stays true while counting.
+    expect(cut.info.postsChecked).toBe(43);
+    expect(cut.info.filesLanded).toBe(56);
+    // Sticky: a later payload without the flag does not un-cut it.
+    const later = deriveNamiProgress(cut.info, { files_landed: 56 });
+    expect(later.info.totalUnverified).toBe(true);
+    expect(later.info.postsTotal).toBeNull();
+  });
+
+  it("no percent is derived against an unverified total", () => {
+    const d = deriveNamiProgress(null, {
+      total_unverified: true,
+      posts_total: 43,
+      files_total: 43,
+      files_landed: 56,
+      percent: 100,
+    });
+    expect(d.percent).toBeNull();
+  });
+
+  it("final summary hides the cut-short checked count (43 vs 56 files)", () => {
+    const { info } = deriveNamiProgress(
+      null,
+      {
+        posts_checked: 43,
+        files_landed: 56,
+        total_unverified: true,
+        stage: "finishing",
+      },
+      { finished: true },
+    );
+    expect(namiFinalSummary(info)).toEqual({
+      postsTotal: null,
+      postsChecked: null,
+      totalUnverified: true,
+      filesLanded: 56,
+      filesSkipped: 0,
+      filesFailed: 0,
+      failedIds: [],
+    });
   });
 });

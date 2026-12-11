@@ -60,6 +60,10 @@ pub struct StageResult {
     pub failed_count: u32,
     #[serde(default)]
     pub failed_ids: Vec<String>,
+    /// Round 9: stage finished but the profile total could not be
+    /// verified (TikTok cut the counting walk). Not an error.
+    #[serde(default)]
+    pub total_unverified: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -95,6 +99,11 @@ pub struct DownloadResult {
     pub failed_count: u32,
     #[serde(default)]
     pub posts_checked: u32,
+    /// Round 9: downloads finished but the total is unverified
+    /// (enumeration cut). Success with a plain-words note, never
+    /// a red Error for a complete download (@t1sfye, 2026-12-12).
+    #[serde(default)]
+    pub total_unverified: bool,
 }
 
 impl DownloadResult {
@@ -115,6 +124,7 @@ impl DownloadResult {
             accounted_ids: Vec::new(),
             failed_count: 0,
             posts_checked: 0,
+            total_unverified: false,
         }
     }
 }
@@ -163,6 +173,12 @@ pub fn classify_partial_signal(line: &str) -> Option<&'static str> {
         return Some("engine-error");
     }
     let lower = line.to_lowercase();
+    if is_extraction_cut_line(&lower) {
+        // Round 9: TikTok's JS challenge cut the paging walk
+        // ("Could not extract any posts ... No results"). Distinct
+        // from a download failure: files may all have landed.
+        return Some("extraction-cut");
+    }
     if lower.contains("429")
         || lower.contains("rate limit")
         || lower.contains("rate-limit")
@@ -232,6 +248,8 @@ pub fn plain_stage_cause(message: &str, partial_reason: Option<&str>) -> String 
         "the site refused the request (HTTP 403 Forbidden)".to_string()
     } else if lower.contains("tls") || lower.contains("ssl") {
         "the secure connection failed (TLS error)".to_string()
+    } else if partial_reason == Some("extraction-cut") {
+        "the site cut the counting walk short, so the total could not be verified".to_string()
     } else if partial_reason == Some("aborted-early") {
         "the run stopped early".to_string()
     } else {
@@ -346,6 +364,17 @@ pub fn should_retry_stage(result: &DownloadResult, attempts_so_far: u32) -> bool
     attempts_so_far < 20 && is_transient_stage_failure(result)
 }
 
+/// True when gallery-dl's extraction walk was cut short by the
+/// site (TikTok JS challenge): paging stops, "Could not extract
+/// any posts from TikTok user X", "No results for .../posts".
+/// Round 9 (@t1sfye): this killed the counting walk at 43 posts
+/// while every file still landed; it must not fail the pull.
+pub fn is_extraction_cut_line(lower: &str) -> bool {
+    lower.contains("could not extract any posts")
+        || lower.contains("could not extract")
+        || lower.contains("no results for")
+}
+
 /// yt-dlp announces skipped files with these phrases; gallery-dl gives no
 /// equally reliable per-file skip line, so skips are only counted here.
 pub fn is_skip_line(line: &str) -> bool {
@@ -442,6 +471,8 @@ pub struct DownloadProgress {
     pub files_failed: u32,
     pub failed_ids: Vec<String>,
     pub current_file: Option<String>,
+    #[serde(default)]
+    pub total_unverified: bool,
     /// Files accounted / files total when enumeration counted a
     /// total; null when it did not (counts only, no invented %).
     pub percent: Option<f64>,
@@ -747,6 +778,7 @@ pub fn emit_pull_finished(app: &AppHandle, download_id: &str, result: &DownloadR
         failed_count: result.failed_count,
         posts_total: result.posts_total,
         files_total: result.files_total,
+        total_unverified: result.total_unverified,
         stage_landed: result.files_count,
         ..Default::default()
     };
@@ -978,6 +1010,379 @@ pub fn extract_username_generic(url: &str) -> Option<String> {
     Some(sanitize_path_component(cleaned))
 }
 
+/// Round 9 fast recheck: what the app has VERIFIED about a
+/// profile. `verified_complete` is set only by a pull whose
+/// counting walk reached the end (or a profile check that proved
+/// everything enumerated is already on disk). Only then may a
+/// re-pull stop early after a full run of already-archived posts;
+/// a fresh or unverified profile always walks everything —
+/// completeness is non-negotiable (the old --abort wall).
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct ProfileState {
+    #[serde(default)]
+    pub verified_complete: bool,
+    #[serde(default)]
+    pub posts_total: Option<u32>,
+    #[serde(default)]
+    pub photo_files: Option<u32>,
+    #[serde(default)]
+    pub video_files: Option<u32>,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+pub fn profile_state_key(platform_name: &str, username: &str) -> String {
+    format!(
+        "{}|{}",
+        platform_name.to_lowercase(),
+        username.to_lowercase()
+    )
+}
+
+fn profile_state_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("profile_state.json")
+}
+
+pub fn load_profile_state(app_data_dir: &Path, key: &str) -> Option<ProfileState> {
+    let content = fs::read_to_string(profile_state_path(app_data_dir)).ok()?;
+    let map: HashMap<String, ProfileState> = serde_json::from_str(&content).ok()?;
+    map.get(key).cloned()
+}
+
+pub fn save_profile_state(app_data_dir: &Path, key: &str, state: ProfileState) {
+    let path = profile_state_path(app_data_dir);
+    let mut map: HashMap<String, ProfileState> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|c| serde_json::from_str(&c).ok())
+        .unwrap_or_default();
+    map.insert(key.to_string(), state);
+    if let Ok(content) = serde_json::to_string_pretty(&map) {
+        let _ = fs::create_dir_all(app_data_dir);
+        let _ = fs::write(&path, content);
+    }
+}
+
+/// Consecutive already-archived posts that prove a recheck has
+/// passed the new posts: more than two TikTok pages (~14/page),
+/// far beyond the max 3 pinned posts. New posts are newest-first,
+/// so they are downloaded before this run of duplicates begins.
+pub const FAST_RECHECK_ABORT_AFTER: u32 = 30;
+
+/// Fast recheck is allowed only for a verified-complete profile
+/// whose stage archive exists (proof a full pull landed here).
+pub fn fast_recheck_allowed(state: Option<&ProfileState>, archive_exists: bool) -> bool {
+    archive_exists && state.map(|s| s.verified_complete).unwrap_or(false)
+}
+
+/// Round 9 profile checker result: real counts WITHOUT
+/// downloading. `verified` only when the counting walk reached
+/// the end; a partial count is labelled partial and total_posts
+/// stays None — never presented as the total. Profile-stats
+/// fallback (TikTok videoCount) is labelled by `source`.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ProfileCheck {
+    pub username: Option<String>,
+    pub platform: String,
+    pub profile_url: String,
+    pub total_posts: Option<u32>,
+    pub photo_posts: Option<u32>,
+    pub photo_files: Option<u32>,
+    pub video_posts: Option<u32>,
+    pub video_files: Option<u32>,
+    pub other_files: Option<u32>,
+    pub already_on_disk: Option<u32>,
+    pub new_posts: Option<u32>,
+    pub verified: bool,
+    /// "enumeration" | "profile-stats" | "partial"
+    pub source: String,
+    pub checked_at: i64,
+    pub message: String,
+}
+
+/// IDs already on disk for a profile: filename IDs in the stage
+/// folders plus archive-entry IDs (longest digit run per entry).
+pub fn on_disk_ids(output_dir: &Path, platform_name: &str, username: &str) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for folder in ["photos", "videos"] {
+        let dir = nami_stage_dir(output_dir, platform_name, username, folder);
+        for name in stage_dir_snapshot(&dir) {
+            if let Some(id) = extract_item_id(&name) {
+                ids.insert(id);
+            }
+        }
+        let archive = dir.join(super::args::GDL_ARCHIVE);
+        if let Ok(conn) = rusqlite::Connection::open_with_flags(
+            &archive,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ) {
+            if let Ok(mut stmt) = conn.prepare("SELECT entry FROM archive") {
+                if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                    for entry in rows.flatten() {
+                        if let Some(id) = extract_item_id(&entry) {
+                            ids.insert(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// Checker accounting from an enumeration + on-disk IDs (pure,
+/// fixture-tested).
+pub fn profile_check_from_enumeration(
+    platform: &str,
+    profile_url: &str,
+    username: Option<String>,
+    e: &Enumeration,
+    on_disk: &HashSet<String>,
+    checked_at: i64,
+) -> ProfileCheck {
+    let already = e.ids.iter().filter(|id| on_disk.contains(*id)).count() as u32;
+    if e.verified {
+        ProfileCheck {
+            username,
+            platform: platform.to_string(),
+            profile_url: profile_url.to_string(),
+            total_posts: Some(e.posts_total),
+            photo_posts: Some(e.photo_ids.len() as u32),
+            photo_files: Some(e.photo_files),
+            video_posts: Some(e.video_ids.len() as u32),
+            video_files: Some(e.video_files),
+            other_files: Some(e.other_files),
+            already_on_disk: Some(already),
+            new_posts: Some(e.posts_total.saturating_sub(already)),
+            verified: true,
+            source: "enumeration".to_string(),
+            checked_at,
+            message: format!(
+                "{} posts counted: {} photo posts ({} photo files), {} video posts. {} already on disk, {} new.",
+                e.posts_total,
+                e.photo_ids.len(),
+                e.photo_files,
+                e.video_ids.len(),
+                already,
+                e.posts_total.saturating_sub(already)
+            ),
+        }
+    } else {
+        ProfileCheck {
+            username,
+            platform: platform.to_string(),
+            profile_url: profile_url.to_string(),
+            total_posts: None,
+            photo_posts: Some(e.photo_ids.len() as u32),
+            photo_files: Some(e.photo_files),
+            video_posts: Some(e.video_ids.len() as u32),
+            video_files: Some(e.video_files),
+            other_files: Some(e.other_files),
+            already_on_disk: Some(already),
+            new_posts: None,
+            verified: false,
+            source: "partial".to_string(),
+            checked_at,
+            message: format!(
+                "Counting was cut short after {} posts — this is NOT the full total. Try Check again.",
+                e.posts_total
+            ),
+        }
+    }
+}
+
+/// Parse TikTok's own profile post count from profile page HTML
+/// ("videoCount":631). Fallback only, always labelled.
+pub fn parse_tiktok_video_count(html: &str) -> Option<u32> {
+    let marker = "\"videoCount\":";
+    let start = html.find(marker)? + marker.len();
+    let digits: String = html[start..]
+        .chars()
+        .skip_while(|c| c.is_whitespace())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+fn profile_check_cache_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("profile_checks.json")
+}
+
+pub fn load_cached_profile_check(app_data_dir: &Path, key: &str) -> Option<ProfileCheck> {
+    let content = fs::read_to_string(profile_check_cache_path(app_data_dir)).ok()?;
+    let map: HashMap<String, ProfileCheck> = serde_json::from_str(&content).ok()?;
+    map.get(key).cloned()
+}
+
+pub fn save_cached_profile_check(app_data_dir: &Path, key: &str, check: &ProfileCheck) {
+    let path = profile_check_cache_path(app_data_dir);
+    let mut map: HashMap<String, ProfileCheck> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|c| serde_json::from_str(&c).ok())
+        .unwrap_or_default();
+    map.insert(key.to_string(), check.clone());
+    if let Ok(content) = serde_json::to_string_pretty(&map) {
+        let _ = fs::create_dir_all(app_data_dir);
+        let _ = fs::write(&path, content);
+    }
+}
+
+pub fn clear_cached_profile_check(app_data_dir: &Path, key: &str) -> bool {
+    let path = profile_check_cache_path(app_data_dir);
+    let mut map: HashMap<String, ProfileCheck> = match fs::read_to_string(&path)
+        .ok()
+        .and_then(|c| serde_json::from_str(&c).ok())
+    {
+        Some(m) => m,
+        None => return false,
+    };
+    let removed = map.remove(key).is_some();
+    if removed {
+        if let Ok(content) = serde_json::to_string_pretty(&map) {
+            let _ = fs::write(&path, content);
+        }
+    }
+    removed
+}
+
+/// Round 9 profile checker: count a profile WITHOUT downloading.
+/// Enumeration walk with retries; TikTok profile-stats fallback
+/// labelled as such; partial counts never presented as totals.
+/// Result cached with timestamp; a verified check that proves
+/// everything is on disk arms the fast recheck.
+pub async fn check_profile(
+    app: AppHandle,
+    profile_url: String,
+    platform: String,
+    output_dir: String,
+    cookies_file: Option<String>,
+    app_data_dir: PathBuf,
+) -> Result<ProfileCheck, String> {
+    let platform_name = detect_platform_name(&profile_url);
+    let username = extract_username_generic(&profile_url);
+    let key = profile_state_key(platform_name, username.as_deref().unwrap_or("unknown_user"));
+    let now = chrono::Utc::now().timestamp();
+    if let Some(cached) = load_cached_profile_check(&app_data_dir, &key) {
+        if now - cached.checked_at < 60 {
+            return Ok(cached);
+        }
+    }
+    let gallery_bin = ensure_latest_gallery_dl(&app_data_dir).await?;
+    let browser_setting: Option<String> = {
+        let settings_path = app_data_dir.join("app_settings.json");
+        fs::read_to_string(&settings_path)
+            .ok()
+            .and_then(|c| serde_json::from_str::<super::AppSettings>(&c).ok())
+            .and_then(|s| s.browser_cookies)
+    };
+    let resolved = resolve_active_cookies(
+        platform_name,
+        cookies_file.as_deref(),
+        browser_setting.as_deref(),
+        &app_data_dir,
+    );
+    let cookie_str = resolved
+        .cookie_file_path()
+        .map(|p| p.to_string_lossy().to_string());
+    let browser_arg = resolved.browser_arg().map(|s| s.to_string());
+    let uname = username
+        .clone()
+        .unwrap_or_else(|| "unknown_user".to_string());
+    let dest = nami_stage_dir(Path::new(&output_dir), platform_name, &uname, "photos");
+    let _ = fs::create_dir_all(&dest);
+    let args = build_gallery_dl_args(&GalleryDlArgsOptions {
+        dest_dir: &dest,
+        content_type: "all",
+        platform: platform_name,
+        clean_url: &profile_url,
+        username: &uname,
+        cookie_path: cookie_str.as_deref(),
+        browser_cookie_arg: browser_arg.as_deref(),
+        custom_ua: None,
+        proxy: None,
+        skip_replies: Some(true),
+        abort_after_duplicates: None,
+        skip_ids: &[],
+        enumerate_only: true,
+    });
+    let check_id = format!("check_{}", now);
+    let reg = DownloadRegistration::new(&check_id)?;
+    let enumeration = run_enumeration(&app, &gallery_bin, &args, &reg, 0, "Profile", 1, 1);
+    drop(reg);
+    let on_disk = on_disk_ids(Path::new(&output_dir), platform_name, &uname);
+    let mut check = match &enumeration {
+        Some(e) => profile_check_from_enumeration(
+            &platform,
+            &profile_url,
+            username.clone(),
+            e,
+            &on_disk,
+            now,
+        ),
+        None => ProfileCheck {
+            username: username.clone(),
+            platform: platform.clone(),
+            profile_url: profile_url.clone(),
+            total_posts: None,
+            photo_posts: None,
+            photo_files: None,
+            video_posts: None,
+            video_files: None,
+            other_files: None,
+            already_on_disk: None,
+            new_posts: None,
+            verified: false,
+            source: "partial".to_string(),
+            checked_at: now,
+            message: "Counting could not start — the site cut it off. Try Check again.".to_string(),
+        },
+    };
+    if !check.verified && platform_name == "TikTok" {
+        // Labelled fallback: TikTok's own profile post count.
+        if let Some(total) = fetch_tiktok_video_count(&profile_url).await {
+            check.total_posts = Some(total);
+            check.source = "profile-stats".to_string();
+            check.message = format!(
+                "Counting walk was cut short. TikTok's own profile stats say {} posts (photo/video split unavailable from stats).",
+                total
+            );
+        }
+    }
+    if check.verified {
+        if let Some(e) = &enumeration {
+            save_profile_state(
+                &app_data_dir,
+                &key,
+                ProfileState {
+                    verified_complete: check.new_posts == Some(0),
+                    posts_total: Some(e.posts_total),
+                    photo_files: Some(e.photo_files),
+                    video_files: Some(e.video_files),
+                    updated_at: now,
+                },
+            );
+        }
+    }
+    save_cached_profile_check(&app_data_dir, &key, &check);
+    Ok(check)
+}
+
+async fn fetch_tiktok_video_count(profile_url: &str) -> Option<u32> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .ok()?;
+    let html = client
+        .get(profile_url)
+        .header("User-Agent", super::args::UA)
+        .send()
+        .await
+        .ok()?
+        .text()
+        .await
+        .ok()?;
+    parse_tiktok_video_count(&html)
+}
+
 pub async fn execute_download_workflow(
     app: AppHandle,
     url: String,
@@ -1063,6 +1468,87 @@ pub async fn execute_download_workflow(
     let mut total_files = 0u32;
     let mut failures: Vec<String> = Vec::new();
     let mut stage_results: Vec<StageResult> = Vec::new();
+    let mut any_total_unverified = false;
+    let mut total_posts_checked = 0u32;
+
+    // Round 9 one-walk: a photos+videos pull enumerates ONCE
+    // (id|extension split) instead of a counting walk per stage.
+    // The download walks remain per stage — gallery-dl must page
+    // the profile to reach items, and each stage owns its folder
+    // and archive; merging those would break incremental archives.
+    let username_for_state =
+        extract_username_generic(&url).unwrap_or_else(|| "unknown_user".to_string());
+    let state_key = profile_state_key(platform_name, &username_for_state);
+    let profile_state = load_profile_state(&app_data_dir, &state_key);
+    let photos_archive = nami_stage_dir(
+        Path::new(&output_dir),
+        platform_name,
+        &username_for_state,
+        "photos",
+    )
+    .join(super::args::GDL_ARCHIVE);
+    let videos_archive = nami_stage_dir(
+        Path::new(&output_dir),
+        platform_name,
+        &username_for_state,
+        "videos",
+    )
+    .join(super::args::GDL_ARCHIVE);
+    let fast_recheck = content_type == "all"
+        && fast_recheck_allowed(
+            profile_state.as_ref(),
+            photos_archive.exists() || videos_archive.exists(),
+        );
+    if fast_recheck {
+        crate::core::flight_recorder::record(&format!(
+            "[nami] fast recheck for {} {} (verified complete; stop after {} already-archived in a row)",
+            platform_name, username_for_state, FAST_RECHECK_ABORT_AFTER
+        ));
+    }
+    let shared_enumeration: Option<Enumeration> =
+        if !fast_recheck && sub_types.contains(&"photos") && sub_types.contains(&"videos") {
+            let dest = nami_stage_dir(
+                Path::new(&output_dir),
+                platform_name,
+                &username_for_state,
+                "photos",
+            );
+            let _ = fs::create_dir_all(&dest);
+            let args = build_gallery_dl_args(&GalleryDlArgsOptions {
+                dest_dir: &dest,
+                content_type: "all",
+                platform: platform_name,
+                clean_url: &url,
+                username: &username_for_state,
+                cookie_path: active_cookie_str.as_deref(),
+                browser_cookie_arg: active_browser_arg.as_deref(),
+                custom_ua: None,
+                proxy: None,
+                skip_replies,
+                abort_after_duplicates: None,
+                skip_ids: &[],
+                enumerate_only: true,
+            });
+            let p = DownloadProgress {
+                message: "Counting posts...".to_string(),
+                stage_key: Some("checking_posts".to_string()),
+                stage_total: Some(stage_total),
+                ..Default::default()
+            };
+            let _ = app.emit(&format!("download_{}", download_id), p);
+            run_enumeration(
+                &app,
+                &gallery_bin,
+                &args,
+                &reg,
+                0,
+                "Profile",
+                1,
+                stage_total,
+            )
+        } else {
+            None
+        };
 
     for (idx, sub_type) in sub_types.into_iter().enumerate() {
         if reg.is_cancelled() {
@@ -1110,9 +1596,13 @@ pub async fn execute_download_workflow(
             stage_total,
             skip_replies,
             early_exit_threshold,
+            shared_enumeration.as_ref().map(|e| e.stage_view(sub_type)),
+            fast_recheck,
         ) {
             Ok(result) => {
                 total_files += result.files_count;
+                any_total_unverified |= result.total_unverified;
+                total_posts_checked = total_posts_checked.max(result.posts_checked);
                 stage_results.extend(result.stages.iter().cloned());
                 if result.cancelled || reg.is_cancelled() {
                     let mut r = DownloadResult::new(
@@ -1165,6 +1655,7 @@ pub async fn execute_download_workflow(
                     files_total: None,
                     failed_count: 0,
                     failed_ids: Vec::new(),
+                    total_unverified: false,
                 });
             }
         }
@@ -1181,17 +1672,58 @@ pub async fn execute_download_workflow(
         .any(|s| s.status == StageStatus::Partial);
     let accounting: Vec<String> = stage_results.iter().map(stage_accounting_line).collect();
     if failures.is_empty() && !any_partial {
+        // Round 9: a finished download whose counting walk was cut
+        // is a SUCCESS with a plain-words note, never a red Error
+        // (@t1sfye: all 56 files landed, card said Error).
+        let unverified_note = if any_total_unverified {
+            "\nDownloaded — the site cut the counting step, so the total could not be verified. Click Download again to recheck."
+        } else {
+            ""
+        };
         let mut r = DownloadResult::new(
             true,
             format!(
-                "Download completed successfully. {} files downloaded.\n{}",
+                "Download completed successfully. {} files downloaded.{}\n{}",
                 total_files,
+                unverified_note,
                 accounting.join("\n")
             ),
             total_files,
             false,
         );
         r.stages = stage_results;
+        r.total_unverified = any_total_unverified;
+        r.posts_checked = total_posts_checked;
+        if let Some(e) = &shared_enumeration {
+            if e.verified {
+                r.posts_total = Some(e.posts_total);
+                r.files_total = Some(e.files_total);
+            }
+        }
+        if !any_total_unverified {
+            // Verified complete: future rechecks may stop early.
+            save_profile_state(
+                &app_data_dir,
+                &state_key,
+                ProfileState {
+                    verified_complete: true,
+                    posts_total: shared_enumeration
+                        .as_ref()
+                        .filter(|e| e.verified)
+                        .map(|e| e.posts_total)
+                        .or_else(|| profile_state.as_ref().and_then(|s| s.posts_total)),
+                    photo_files: shared_enumeration
+                        .as_ref()
+                        .filter(|e| e.verified)
+                        .map(|e| e.photo_files),
+                    video_files: shared_enumeration
+                        .as_ref()
+                        .filter(|e| e.verified)
+                        .map(|e| e.video_files),
+                    updated_at: chrono::Utc::now().timestamp(),
+                },
+            );
+        }
         Ok(r)
     } else if total_files > 0 || any_partial {
         // Partial success must be reported as partial: a failed stage used to
@@ -1205,11 +1737,15 @@ pub async fn execute_download_workflow(
             false,
         );
         r.partial = true;
+        r.total_unverified = any_total_unverified;
+        r.posts_checked = total_posts_checked;
         r.stages = stage_results;
         Ok(r)
     } else {
         let mut r = DownloadResult::new(false, failures.join("\n"), total_files, false);
         r.partial = any_partial;
+        r.total_unverified = any_total_unverified;
+        r.posts_checked = total_posts_checked;
         r.stages = stage_results;
         Ok(r)
     }
@@ -1257,6 +1793,7 @@ fn stage_result_from_process(
         files_total: result.files_total,
         failed_count: result.failed_count.max(result.failed_ids.len() as u32),
         failed_ids: result.failed_ids.clone(),
+        total_unverified: result.total_unverified,
     }
 }
 
@@ -1277,6 +1814,8 @@ fn run_single_stage(
     stage_total: u32,
     skip_replies: Option<bool>,
     early_exit_threshold: Option<u32>,
+    shared_stage_enumeration: Option<StageEnumeration>,
+    fast_recheck: bool,
 ) -> Result<DownloadResult, String> {
     if reg.is_cancelled() {
         return Ok(DownloadResult::new(
@@ -1329,7 +1868,13 @@ fn run_single_stage(
             custom_ua: None,
             proxy: None,
             skip_replies,
-            abort_after_duplicates: early_exit_threshold,
+            // Round 9 fast recheck: only a verified-complete
+            // profile may stop after a full run of archived posts.
+            abort_after_duplicates: if fast_recheck && !enumerate_only {
+                Some(FAST_RECHECK_ABORT_AFTER)
+            } else {
+                early_exit_threshold
+            },
             skip_ids,
             enumerate_only,
         })
@@ -1337,32 +1882,35 @@ fn run_single_stage(
 
     // ── Enumerate first (round 8): true posts/files total before
     // downloading, so percent = files accounted / files total.
-    // Failure => counts-only fallback (percent null), never a guess.
-    let enumeration = run_enumeration(
-        app,
-        gallery_bin,
-        &make_gdl_args(&[], true),
-        reg,
-        base_count,
-        media_type_name,
-        stage_index,
-        stage_total,
-    );
-    let (enumerated_ids, posts_total, files_total) = match enumeration {
-        Some(e) if !e.ids.is_empty() => {
-            crate::core::flight_recorder::record(&format!(
-                "[nami] enumeration {}: {} posts, {} files",
-                media_type_name, e.posts_total, e.files_total
-            ));
-            (e.ids, Some(e.posts_total), Some(e.files_total))
-        }
-        _ => {
-            crate::core::flight_recorder::record(&format!(
-                "[nami] enumeration {} unavailable; counts-only progress",
-                media_type_name
-            ));
-            (Vec::new(), None, None)
-        }
+    // Round 9: the workflow's ONE shared enumeration is reused
+    // here; a fast recheck skips counting entirely (totals are
+    // already verified); a cut walk yields partial ids with NO
+    // total — counts-only, total unverified, never a guess.
+    let stage_enumeration: Option<StageEnumeration> = if fast_recheck {
+        None
+    } else if let Some(shared) = shared_stage_enumeration {
+        Some(shared)
+    } else {
+        run_enumeration(
+            app,
+            gallery_bin,
+            &make_gdl_args(&[], true),
+            reg,
+            base_count,
+            media_type_name,
+            stage_index,
+            stage_total,
+        )
+        .map(|e| e.stage_view(content_type))
+    };
+    let enumeration_verified = fast_recheck
+        || stage_enumeration
+            .as_ref()
+            .map(|e| e.verified)
+            .unwrap_or(false);
+    let (enumerated_ids, posts_total, files_total) = match stage_enumeration {
+        Some(e) => (e.ids, e.posts_total, e.files_total),
+        None => (Vec::new(), None, None),
     };
     if reg.is_cancelled() {
         return Ok(DownloadResult::new(
@@ -1405,6 +1953,7 @@ fn run_single_stage(
             failed_ids: skip_ids.to_vec(),
             stage_key: stage_key_for(content_type).to_string(),
             landed_before: merged.as_ref().map(|m| m.files_count).unwrap_or(0),
+            fast_recheck,
         };
         match run_process_stream(
             app,
@@ -1439,6 +1988,7 @@ fn run_single_stage(
                         };
                         m.failed_count = m.failed_count.max(result.failed_count);
                         m.posts_checked = m.posts_checked.max(result.posts_checked);
+                        m.total_unverified |= result.total_unverified;
                         m.success = result.success;
                         m.cancelled = result.cancelled;
                         m.partial = result.partial;
@@ -1474,7 +2024,10 @@ fn run_single_stage(
         .max(isolation.failed_ids.len() as u32);
     gdl_result.posts_total = posts_total;
     gdl_result.files_total = files_total;
-    gdl_result.enumerated_ids = enumerated_ids;
+    gdl_result.enumerated_ids = enumerated_ids.to_vec();
+    if !enumeration_verified {
+        gdl_result.total_unverified = true;
+    }
     if isolation.cancelled || reg.is_cancelled() {
         gdl_result.cancelled = true;
         gdl_result.success = false;
@@ -1517,6 +2070,7 @@ fn run_single_stage(
                 failed_ids: gdl_result.failed_ids.clone(),
                 stage_key: stage_key_for(content_type).to_string(),
                 landed_before: gdl_result.files_count,
+                fast_recheck: false,
             };
             if let Ok(yt_result) = run_process_stream(
                 app,
@@ -1536,6 +2090,7 @@ fn run_single_stage(
                 merged_yt.failed_ids = gdl_result.failed_ids.clone();
                 merged_yt.posts_total = posts_total;
                 merged_yt.files_total = files_total;
+                merged_yt.total_unverified = gdl_result.total_unverified;
                 merged_yt.skipped_count = match (gdl_result.skipped_count, merged_yt.skipped_count)
                 {
                     (Some(a), Some(b)) => Some(a + b),
@@ -1564,16 +2119,221 @@ fn run_single_stage(
     Ok(result)
 }
 
+#[derive(Debug, Clone, Default)]
 pub struct Enumeration {
     pub ids: Vec<String>,
     pub posts_total: u32,
     pub files_total: u32,
+    /// Round 9: true only when the counting walk reached the end
+    /// of the profile. A cut walk keeps its partial ids (isolation
+    /// still works) but its totals must never be presented as the
+    /// profile total.
+    pub verified: bool,
+    pub photo_ids: Vec<String>,
+    pub photo_files: u32,
+    pub video_ids: Vec<String>,
+    pub video_files: u32,
+    pub other_files: u32,
 }
 
-/// Enumerate-first walk: gallery-dl --simulate --print id:{id}.
-/// Returns None on any failure (caller falls back to counts-only).
+impl Enumeration {
+    /// Stage view of a shared enumeration: ids/files for one media
+    /// kind, totals only when verified.
+    pub fn stage_view(&self, content_type: &str) -> StageEnumeration {
+        let (ids, files) = match content_type {
+            "photos" => (self.photo_ids.clone(), self.photo_files),
+            "videos" => (self.video_ids.clone(), self.video_files),
+            _ => (self.ids.clone(), self.files_total),
+        };
+        StageEnumeration {
+            posts_total: if self.verified {
+                Some(ids.len() as u32)
+            } else {
+                None
+            },
+            files_total: if self.verified { Some(files) } else { None },
+            ids,
+            verified: self.verified,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StageEnumeration {
+    pub ids: Vec<String>,
+    pub posts_total: Option<u32>,
+    pub files_total: Option<u32>,
+    pub verified: bool,
+}
+
+const PHOTO_EXTS: &[&str] = &[
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "jfif", "heic", "avif", "tiff", "svg",
+];
+const VIDEO_EXTS: &[&str] = &[
+    "mp4", "webm", "mkv", "mov", "avi", "m4v", "flv", "wmv", "3gp", "mpeg", "mpg", "ts", "f4v",
+    "mts", "m2ts",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Photo,
+    Video,
+    Other,
+}
+
+pub fn classify_extension(ext: &str) -> MediaKind {
+    let e = ext.trim().trim_start_matches('.').to_lowercase();
+    if PHOTO_EXTS.contains(&e.as_str()) {
+        MediaKind::Photo
+    } else if VIDEO_EXTS.contains(&e.as_str()) {
+        MediaKind::Video
+    } else {
+        MediaKind::Other
+    }
+}
+
+/// Parse one enumeration print line: `id:{id}|{extension}`
+/// (round 9; the old `id:{id}` form still parses, extension empty).
+pub fn parse_enumeration_line(line: &str) -> Option<(String, String)> {
+    let rest = line.trim().strip_prefix("id:")?;
+    let (id, ext) = match rest.split_once('|') {
+        Some((id, ext)) => (id.trim(), ext.trim()),
+        None => (rest.trim(), ""),
+    };
+    if id.is_empty() || id == "None" {
+        return None;
+    }
+    Some((id.to_string(), ext.to_string()))
+}
+
+/// Build an Enumeration from parsed (id, extension) entries.
+/// A post with several files counts once as a post, per file as
+/// files; its kind comes from its files (photo post vs video).
+pub fn enumeration_from_entries(entries: &[(String, String)], verified: bool) -> Enumeration {
+    let mut e = Enumeration {
+        verified,
+        ..Default::default()
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen_photo: HashSet<String> = HashSet::new();
+    let mut seen_video: HashSet<String> = HashSet::new();
+    for (id, ext) in entries {
+        e.files_total += 1;
+        if seen.insert(id.clone()) {
+            e.ids.push(id.clone());
+        }
+        match classify_extension(ext) {
+            MediaKind::Photo => {
+                e.photo_files += 1;
+                if seen_photo.insert(id.clone()) {
+                    e.photo_ids.push(id.clone());
+                }
+            }
+            MediaKind::Video => {
+                e.video_files += 1;
+                if seen_video.insert(id.clone()) {
+                    e.video_ids.push(id.clone());
+                }
+            }
+            MediaKind::Other => e.other_files += 1,
+        }
+    }
+    e.posts_total = e.ids.len() as u32;
+    e
+}
+
+/// Pick the best enumeration attempt: a verified walk always wins;
+/// otherwise the attempt that saw the most posts (round 9 retry).
+pub fn best_enumeration(attempts: Vec<Enumeration>) -> Option<Enumeration> {
+    attempts
+        .into_iter()
+        .filter(|e| !e.ids.is_empty())
+        .max_by_key(|e| (e.verified, e.ids.len()))
+}
+
+/// Enumerate-first walk with retries (round 9): TikTok's JS
+/// challenge can cut paging partway (@t1sfye stopped at 43 of 55);
+/// retry up to 3 attempts with backoff, keep the best. A partial
+/// result is returned unverified — never dressed as the total.
 #[allow(clippy::too_many_arguments)]
 fn run_enumeration(
+    app: &AppHandle,
+    executable: &Path,
+    args: &[String],
+    reg: &DownloadRegistration,
+    base_count: u32,
+    stage_label: &str,
+    stage_index: u32,
+    stage_total: u32,
+) -> Option<Enumeration> {
+    let mut attempts: Vec<Enumeration> = Vec::new();
+    for attempt in 1..=3u32 {
+        if reg.is_cancelled() {
+            break;
+        }
+        if attempt > 1 {
+            let p = DownloadProgress {
+                message: format!(
+                    "Counting was cut short — trying again (attempt {} of 3)...",
+                    attempt
+                ),
+                files_downloaded: base_count,
+                stage: Some(stage_label.to_string()),
+                stage_index: Some(stage_index),
+                stage_total: Some(stage_total),
+                stage_key: Some("checking_posts".to_string()),
+                ..Default::default()
+            };
+            let _ = app.emit(&format!("download_{}", reg.id), p);
+            std::thread::sleep(Duration::from_secs(if attempt == 2 { 2 } else { 5 }));
+            if reg.is_cancelled() {
+                break;
+            }
+        }
+        match run_enumeration_attempt(
+            app,
+            executable,
+            args,
+            reg,
+            base_count,
+            stage_label,
+            stage_index,
+            stage_total,
+        ) {
+            Some(e) => {
+                let verified = e.verified;
+                attempts.push(e);
+                if verified {
+                    break;
+                }
+            }
+            None => continue,
+        }
+    }
+    let best = best_enumeration(attempts);
+    match &best {
+        Some(e) if e.verified => crate::core::flight_recorder::record(&format!(
+            "[nami] enumeration {}: {} posts, {} files (verified)",
+            stage_label, e.posts_total, e.files_total
+        )),
+        Some(e) => crate::core::flight_recorder::record(&format!(
+            "[nami] enumeration {} cut short after retries: {} posts seen, total unverified",
+            stage_label, e.posts_total
+        )),
+        None => crate::core::flight_recorder::record(&format!(
+            "[nami] enumeration {} unavailable; counts-only progress",
+            stage_label
+        )),
+    }
+    best
+}
+
+/// One enumeration attempt: gallery-dl --simulate --print
+/// id:{id}|{extension}. Returns the partial enumeration even when
+/// the walk was cut (verified=false); None only when nothing was
+/// seen at all.
+#[allow(clippy::too_many_arguments)]
+fn run_enumeration_attempt(
     app: &AppHandle,
     executable: &Path,
     args: &[String],
@@ -1616,46 +2376,40 @@ fn run_enumeration(
         }
         tail
     });
-    let mut ids: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut files_total: u32 = 0;
-    let mut posts_checked: u32 = 0;
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut cut = false;
     for line in lossy_lines(stdout) {
         let trimmed = line.trim();
-        if let Some(id) = trimmed.strip_prefix("id:") {
-            let id = id.trim().to_string();
-            if !id.is_empty() && id != "None" {
-                files_total += 1;
-                if seen.insert(id.clone()) {
-                    ids.push(id);
-                }
+        if is_extraction_cut_line(&trimmed.to_lowercase()) {
+            cut = true;
+        }
+        if let Some(entry) = parse_enumeration_line(trimmed) {
+            entries.push(entry);
+            if entries.len() % 25 == 0 {
+                let p = DownloadProgress {
+                    message: format!("Counting posts... {} files found so far", entries.len()),
+                    files_downloaded: base_count,
+                    stage: Some(stage_label.to_string()),
+                    stage_index: Some(stage_index),
+                    stage_total: Some(stage_total),
+                    posts_checked: entries.len() as u32,
+                    stage_key: Some("checking_posts".to_string()),
+                    ..Default::default()
+                };
+                let _ = app.emit(&format!("download_{}", reg.id), p);
             }
-        }
-        if let Some(checked) = parse_posts_checked(trimmed) {
-            posts_checked = checked;
-        }
-        if files_total > 0 && files_total % 25 == 0 {
-            let p = DownloadProgress {
-                message: format!(
-                    "Checking posts... {} posts, {} files found",
-                    ids.len(),
-                    files_total
-                ),
-                files_downloaded: base_count,
-                stage: Some(stage_label.to_string()),
-                stage_index: Some(stage_index),
-                stage_total: Some(stage_total),
-                posts_checked: ids.len() as u32,
-                stage_key: Some("checking_posts".to_string()),
-                ..Default::default()
-            };
-            let _ = app.emit(&format!("download_{}", reg.id), p);
         }
     }
     let status = child.wait().ok()?;
     reg.set_pid(None);
     let tail = stderr_handle.join().unwrap_or_default();
-    if !status.success() || ids.is_empty() {
+    if tail
+        .iter()
+        .any(|l| is_extraction_cut_line(&l.to_lowercase()))
+    {
+        cut = true;
+    }
+    if entries.is_empty() {
         crate::core::flight_recorder::record(&format!(
             "[nami] enumeration failed (exit {:?}); stderr tail: {}",
             status.code(),
@@ -1663,11 +2417,16 @@ fn run_enumeration(
         ));
         return None;
     }
-    Some(Enumeration {
-        posts_total: ids.len() as u32,
-        files_total,
-        ids,
-    })
+    let verified = status.success() && !cut;
+    if !verified {
+        crate::core::flight_recorder::record(&format!(
+            "[nami] enumeration attempt cut (exit {:?}, {} entries); stderr tail: {}",
+            status.code(),
+            entries.len(),
+            tail.iter().cloned().collect::<Vec<_>>().join(" | ")
+        ));
+    }
+    Some(enumeration_from_entries(&entries, verified))
 }
 
 /// Shared progress context for one engine attempt.
@@ -1678,6 +2437,9 @@ pub struct StageProgressCtx {
     pub failed_ids: Vec<String>,
     pub stage_key: String,
     pub landed_before: u32,
+    /// Round 9 fast recheck: an aborted-early stop after a full
+    /// run of archived posts is the EXPECTED ending, not partial.
+    pub fast_recheck: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2056,7 +2818,11 @@ fn run_process_stream(
         r.accounted_ids = accounted.clone();
         r.failed_ids = failed_seen.clone();
         r.failed_count = failed;
-        r.posts_checked = posts_checked.load(Ordering::SeqCst);
+        // Round 9: "43 posts checked · 56 files downloaded" must
+        // never appear — checked is at least the posts accounted.
+        r.posts_checked = posts_checked
+            .load(Ordering::SeqCst)
+            .max(accounted.len() as u32);
         r.posts_total = ctx.posts_total;
         r.files_total = ctx.files_total;
         r
@@ -2071,6 +2837,38 @@ fn run_process_stream(
         )));
     }
 
+    // Round 9 verdicts before the generic classifier:
+    // - fast recheck stopped on archived posts: expected, complete.
+    // - extraction cut with zero failed items and files accounted:
+    //   complete but total unverified (@t1sfye) — not an Error.
+    let accounted_files = final_count + skipped;
+    if ctx.fast_recheck && failed == 0 && matches!(signal.as_deref(), Some("aborted-early") | None)
+    {
+        let mut r = DownloadResult::new(
+            true,
+            if final_count == 0 {
+                "Already up to date (recheck stopped at already-downloaded posts)".to_string()
+            } else {
+                format!("Successfully downloaded {} files", final_count)
+            },
+            final_count,
+            false,
+        );
+        return Ok(finish(r));
+    }
+    if signal.as_deref() == Some("extraction-cut") && failed == 0 && accounted_files > 0 {
+        let mut r = DownloadResult::new(
+            true,
+            format!(
+                "Downloaded {} files — the site cut the counting step, so the total could not be verified",
+                final_count
+            ),
+            final_count,
+            false,
+        );
+        r.total_unverified = true;
+        return Ok(finish(r));
+    }
     let verdict = classify_engine_result(status.success(), failed, signal.as_deref(), final_count);
     let err_tail_text = || {
         let err_tail = stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
@@ -2530,5 +3328,152 @@ mod tests {
         assert!(json.get("failed_ids").is_some());
         assert!(json.get("current_file").is_some());
         assert_eq!(json["percent"], 30.0);
+    }
+
+    // ── Round 9 fixtures ──────────────────────────────────────
+
+    #[test]
+    fn test_enumeration_line_parse_and_split() {
+        assert_eq!(
+            parse_enumeration_line("id:7629738676315030549|jpg"),
+            Some(("7629738676315030549".into(), "jpg".into()))
+        );
+        assert_eq!(
+            parse_enumeration_line("id:123"),
+            Some(("123".into(), "".into()))
+        );
+        assert_eq!(parse_enumeration_line("id:None|mp4"), None);
+        assert_eq!(parse_enumeration_line("[tiktok][info] page 4"), None);
+        // t1sfye shape: 55 video posts + 1 photo post.
+        let mut entries: Vec<(String, String)> = (0..55)
+            .map(|i| (format!("7000000000000000{:03}", i), "mp4".into()))
+            .collect();
+        entries.push(("7629738676315030549".into(), "jpg".into()));
+        // One photo post with 3 files counts 1 post, 3 files.
+        entries.push(("8000000000000000001".into(), "jpg".into()));
+        entries.push(("8000000000000000001".into(), "jpg".into()));
+        entries.push(("8000000000000000001".into(), "jpg".into()));
+        let e = enumeration_from_entries(&entries, true);
+        assert_eq!(e.posts_total, 57);
+        assert_eq!(e.video_ids.len(), 55);
+        assert_eq!(e.video_files, 55);
+        assert_eq!(e.photo_ids.len(), 2);
+        assert_eq!(e.photo_files, 4);
+        let v = e.stage_view("videos");
+        assert_eq!(v.posts_total, Some(55));
+        assert_eq!(v.files_total, Some(55));
+    }
+
+    #[test]
+    fn test_enumeration_cut_partial_never_total() {
+        // Cut at 43: partial ids kept, totals withheld.
+        let entries: Vec<(String, String)> = (0..43)
+            .map(|i| (format!("7000000000000000{:03}", i), "mp4".into()))
+            .collect();
+        let partial = enumeration_from_entries(&entries, false);
+        let view = partial.stage_view("videos");
+        assert_eq!(view.ids.len(), 43);
+        assert_eq!(view.posts_total, None, "partial count is not the total");
+        assert_eq!(view.files_total, None);
+        // Retry picks verified over partial, else the largest partial.
+        let full_entries: Vec<(String, String)> = (0..55)
+            .map(|i| (format!("7000000000000000{:03}", i), "mp4".into()))
+            .collect();
+        let full = enumeration_from_entries(&full_entries, true);
+        let best = best_enumeration(vec![partial.clone(), full]).unwrap();
+        assert!(best.verified && best.posts_total == 55);
+        let best = best_enumeration(vec![partial]).unwrap();
+        assert!(!best.verified && best.posts_total == 43);
+        assert!(best_enumeration(vec![]).is_none());
+    }
+
+    #[test]
+    fn test_extraction_cut_signal() {
+        assert_eq!(
+            classify_partial_signal(
+                "[tiktok][warning] Could not extract any posts from TikTok user t1sfye, try extracting post information using yt-dlp"
+            ),
+            Some("extraction-cut")
+        );
+        assert_eq!(
+            classify_partial_signal(
+                "[tiktok][info] No results for https://www.tiktok.com/@t1sfye/posts"
+            ),
+            Some("extraction-cut")
+        );
+    }
+
+    #[test]
+    fn test_profile_checker_counts_and_partial_label() {
+        let mut entries: Vec<(String, String)> = (0..55)
+            .map(|i| (format!("7000000000000000{:03}", i), "mp4".into()))
+            .collect();
+        entries.push(("7629738676315030549".into(), "jpg".into()));
+        let e = enumeration_from_entries(&entries, true);
+        let on_disk: HashSet<String> = e.ids.iter().cloned().collect();
+        let check = profile_check_from_enumeration(
+            "tiktok",
+            "https://www.tiktok.com/@t1sfye",
+            Some("t1sfye".into()),
+            &e,
+            &on_disk,
+            123,
+        );
+        assert!(check.verified);
+        assert_eq!(check.total_posts, Some(56));
+        assert_eq!(check.video_posts, Some(55));
+        assert_eq!(check.photo_posts, Some(1));
+        assert_eq!(check.already_on_disk, Some(56));
+        assert_eq!(check.new_posts, Some(0));
+        assert_eq!(check.source, "enumeration");
+        // Partial: no total, labelled partial.
+        let partial = enumeration_from_entries(&entries[..43], false);
+        let check = profile_check_from_enumeration(
+            "tiktok",
+            "https://www.tiktok.com/@t1sfye",
+            Some("t1sfye".into()),
+            &partial,
+            &on_disk,
+            123,
+        );
+        assert!(!check.verified);
+        assert_eq!(check.total_posts, None);
+        assert_eq!(check.source, "partial");
+        assert!(check.message.contains("NOT the full total"));
+    }
+
+    #[test]
+    fn test_tiktok_video_count_parse() {
+        assert_eq!(
+            parse_tiktok_video_count(r#"{"stats":{"videoCount":631,"followerCount":1}}"#),
+            Some(631)
+        );
+        assert_eq!(parse_tiktok_video_count("<html>no stats</html>"), None);
+    }
+
+    #[test]
+    fn test_fast_recheck_gate() {
+        let verified = ProfileState {
+            verified_complete: true,
+            ..Default::default()
+        };
+        let unverified = ProfileState::default();
+        assert!(fast_recheck_allowed(Some(&verified), true));
+        assert!(
+            !fast_recheck_allowed(Some(&verified), false),
+            "no archive, no early stop"
+        );
+        assert!(
+            !fast_recheck_allowed(Some(&unverified), true),
+            "unverified walks everything"
+        );
+        assert!(
+            !fast_recheck_allowed(None, true),
+            "fresh profile walks everything"
+        );
+        assert!(
+            FAST_RECHECK_ABORT_AFTER >= 28,
+            "more than two pages of margin"
+        );
     }
 }

@@ -817,6 +817,62 @@ pub fn nami_migrate_output_directory(
     )
 }
 
+/// Round 9 profile checker: paste username or link -> real counts
+/// without downloading. Input may be a bare username/@username or
+/// a profile URL; platform comes from the profiles tab (a URL's
+/// own platform wins when detectable).
+#[command]
+pub async fn nami_check_profile(
+    app: AppHandle,
+    input: String,
+    platform: String,
+) -> Result<dispatcher::ProfileCheck, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Paste a username or profile link first".to_string());
+    }
+    let detected = dispatcher::detect_platform_name(trimmed);
+    let effective_platform = if trimmed.contains("://") && detected != "Other" {
+        detected.to_lowercase()
+    } else {
+        platform.to_lowercase()
+    };
+    validate_profile_platform(&effective_platform)?;
+    let profile_url = normalize_profile_url(&effective_platform, trimmed);
+    let settings = nami_load_app_settings()?;
+    let output_dir = settings
+        .output_directory
+        .ok_or_else(|| "Please configure an output directory in Nami Settings first".to_string())?;
+    let app_dir = libreget_nami_dir()?;
+    dispatcher::check_profile(
+        app,
+        profile_url,
+        effective_platform,
+        output_dir,
+        settings.cookies_file,
+        app_dir,
+    )
+    .await
+}
+
+#[command]
+pub fn nami_clear_profile_check(input: String, platform: String) -> Result<bool, String> {
+    let trimmed = input.trim();
+    let detected = dispatcher::detect_platform_name(trimmed);
+    let effective_platform = if trimmed.contains("://") && detected != "Other" {
+        detected.to_lowercase()
+    } else {
+        platform.to_lowercase()
+    };
+    let profile_url = normalize_profile_url(&effective_platform, trimmed);
+    let platform_name = dispatcher::detect_platform_name(&profile_url);
+    let username =
+        dispatcher::extract_username_generic(&profile_url).unwrap_or_else(|| "unknown_user".into());
+    let key = dispatcher::profile_state_key(platform_name, &username);
+    let app_dir = libreget_nami_dir()?;
+    Ok(dispatcher::clear_cached_profile_check(&app_dir, &key))
+}
+
 #[command]
 pub async fn nami_pull_creator(
     app: AppHandle,

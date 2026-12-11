@@ -41,6 +41,7 @@
     namiFinalSummary,
     namiStageKey,
   } from "$lib/download-progress";
+  import { profileCheckPlatformLabel } from "$lib/nami/profile-check";
   import { bulkErrorSummary, performUndoCancel } from "$lib/undo-cancel";
   import {
     showUndoBar,
@@ -1955,12 +1956,12 @@
               {/if}
             </span>
             <div class="item-stats nami-counts">
-              {#if nami?.postsTotal !== null && nami?.postsTotal !== undefined}
+              {#if !nami?.totalUnverified && nami?.postsTotal !== null && nami?.postsTotal !== undefined}
                 <span>{$t('nami.live_checked_of', { checked: nami.postsChecked, total: nami.postsTotal })}</span>
                 <span class="stats-sep">&middot;</span>
                 <span>{$t('nami.live_posts_left', { count: Math.max(0, nami.postsTotal - nami.postsChecked) })}</span>
                 <span class="stats-sep">&middot;</span>
-              {:else if (nami?.postsChecked ?? 0) > 0}
+              {:else if (nami?.postsChecked ?? 0) > 0 && item.status === "downloading"}
                 <span>{$t('nami.live_checked', { count: nami?.postsChecked ?? 0 })}</span>
                 <span class="stats-sep">&middot;</span>
               {/if}
@@ -1973,7 +1974,7 @@
                 <span class="stats-sep">&middot;</span>
                 <span>{$t('nami.live_failed', { count: nami?.filesFailed ?? 0 })}</span>
               {/if}
-              {#if nami?.filesTotal !== null && nami?.filesTotal !== undefined}
+              {#if !nami?.totalUnverified && nami?.filesTotal !== null && nami?.filesTotal !== undefined}
                 <span class="stats-sep">&middot;</span>
                 <span>{$t('nami.live_files_left', { count: Math.max(0, nami.filesTotal - (nami.filesLanded + nami.filesSkipped + nami.filesFailed)) })}</span>
               {/if}
@@ -1995,14 +1996,13 @@
               {@const summary = namiFinalSummary(nami)}
               {#if summary}
                 <div class="nami-final">
-                  <span>
-                    {#if summary.postsTotal !== null}
-                      {$t('nami.final_posts', { total: summary.postsTotal })}
-                    {:else}
-                      {$t('nami.live_checked', { count: summary.postsChecked })}
-                    {/if}
-                  </span>
-                  <span class="stats-sep">&middot;</span>
+                  {#if summary.postsTotal !== null}
+                    <span>{$t('nami.final_posts', { total: summary.postsTotal })}</span>
+                    <span class="stats-sep">&middot;</span>
+                  {:else if summary.postsChecked !== null}
+                    <span>{$t('nami.live_checked', { count: summary.postsChecked })}</span>
+                    <span class="stats-sep">&middot;</span>
+                  {/if}
                   <span>{$t('nami.live_landed', { count: summary.filesLanded })}</span>
                   <span class="stats-sep">&middot;</span>
                   <span>{$t('nami.live_skipped', { count: summary.filesSkipped })}</span>
@@ -2011,6 +2011,11 @@
                   {#if summary.failedIds.length > 0}
                     <div class="nami-failed-ids" title={summary.failedIds.join(', ')}>
                       {$t('nami.final_failed_ids', { ids: summary.failedIds.join(', ') })}
+                    </div>
+                  {/if}
+                  {#if summary.totalUnverified && item.status === "complete"}
+                    <div class="nami-total-unverified" role="note">
+                      {$t('nami.total_unverified_note', { platform: profileCheckPlatformLabel(item.platform) || platformLabel(item.platform) })}
                     </div>
                   {/if}
                 </div>
@@ -3316,6 +3321,13 @@
 
   .nami-failed-ids {
     flex-basis: 100%;
+  }
+
+  /* Round 9: plain note, normal text colour — not error styling. */
+  .nami-total-unverified {
+    flex-basis: 100%;
+    font-size: var(--text-sm);
+    color: var(--text-dim);
   }
 
   /* Null percent on a stopped card: indeterminate shape, no motion —

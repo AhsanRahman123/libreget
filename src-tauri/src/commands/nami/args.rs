@@ -131,7 +131,7 @@ pub fn build_gallery_dl_args(options: &GalleryDlArgsOptions) -> Vec<String> {
     if options.enumerate_only {
         args.push("--simulate".to_string());
         args.push("--print".to_string());
-        args.push("id:{id}".to_string());
+        args.push("id:{id}|{extension}".to_string());
     }
     if !options.skip_ids.is_empty() {
         let ids = options
@@ -256,6 +256,11 @@ pub fn build_gallery_dl_args(options: &GalleryDlArgsOptions) -> Vec<String> {
             if options.platform.eq_ignore_ascii_case("tiktok") {
                 args.push("-o".to_string());
                 args.push("format=best".to_string());
+                // Round 9: the shared enumeration / profile checker
+                // walks "all"; photo-post soundtracks must not
+                // inflate the counts the stages will never download.
+                args.push("-o".to_string());
+                args.push("audio=false".to_string());
             }
             args.push("--sleep-request".to_string());
             args.push(sleep_delay.to_string());
@@ -769,7 +774,7 @@ mod tests {
         };
         let args = build_gallery_dl_args(&opts);
         assert!(args.contains(&"--simulate".to_string()));
-        assert!(args.contains(&"id:{id}".to_string()));
+        assert!(args.contains(&"id:{id}|{extension}".to_string()));
     }
 
     #[test]

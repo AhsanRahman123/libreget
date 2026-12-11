@@ -151,6 +151,7 @@ type QueueItemProgressPayload = {
   files_failed?: number | null;
   failed_ids?: readonly (string | number)[] | null;
   current_file?: string | null;
+  total_unverified?: boolean | null;
   file_count?: number | null;
 };
 
@@ -378,6 +379,7 @@ export async function initDownloadListener(): Promise<() => void> {
         files_failed: d.files_failed,
         failed_ids: d.failed_ids,
         current_file: d.current_file,
+        total_unverified: d.total_unverified,
         percent: d.percent,
       };
       const hasNami =

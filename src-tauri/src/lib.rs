@@ -1335,6 +1335,8 @@ pub fn run() {
             commands::nami::nami_get_history,
             commands::nami::nami_reconcile_disk,
             commands::nami::nami_delete_history_record,
+            commands::nami::nami_check_profile,
+            commands::nami::nami_clear_profile_check,
             commands::nami::nami_pull_creator,
             commands::nami::nami_pull_all_creators,
             commands::nami::nami_migrate_output_directory,

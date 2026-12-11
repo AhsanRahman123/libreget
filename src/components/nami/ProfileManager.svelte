@@ -9,7 +9,10 @@
     generateDownloadId,
     listenToDownloadProgress,
     listenToPullBatchProgress,
+    checkProfile,
+    clearProfileCheck,
     type Profile,
+    type ProfileCheck,
     type PullResult,
     type PullBatchSummary,
     type PullBatchProgress,
@@ -34,6 +37,13 @@
     type NamiPullInfo,
   } from '$lib/download-progress';
   import { getCachedCreator, resolveCreatorMetadata } from '$lib/nami/metadata';
+  import { rememberProfilePullRetry } from '$lib/stores/nami_download_store.svelte';
+  import {
+    profileCheckCheckedAt,
+    profileCheckPlatformLabel,
+    profileCheckRows,
+    profileCheckSourceKey,
+  } from '$lib/nami/profile-check';
   import { parseProfileUrl } from '$lib/utils/nami_parser';
 
   interface Props {
@@ -62,6 +72,15 @@
   let lastPullResults = $state<Record<string, PullResult>>({});
   let batchSummary = $state<PullBatchSummary | null>(null);
   let batchProgress = $state<PullBatchProgress | null>(null);
+
+  /** Round 9 profile checker: count posts without downloading. */
+  let checkInput = $state('');
+  let checking = $state(false);
+  let checkResult = $state<ProfileCheck | null>(null);
+  let checkError = $state('');
+  /** Exact input/platform of the shown result, for Check again / Clear. */
+  let checkInputUsed = $state('');
+  let checkPlatformUsed = $state('');
 
   interface LivePull {
     stage: string | null;
@@ -131,6 +150,54 @@
     return fallback;
   }
 
+  async function runProfileCheck(inputRaw: string) {
+    const input = inputRaw.trim();
+    if (!input) {
+      checkError = $t('nami.check_enter') as string;
+      return;
+    }
+    checking = true;
+    checkError = '';
+    try {
+      const res = await checkProfile(input, activePlatform);
+      checkResult = res;
+      checkInputUsed = input;
+      checkPlatformUsed = activePlatform;
+    } catch (err) {
+      checkResult = null;
+      checkError = `${$t('nami.check_failed')} ${errorMessage(err, '')}`.trim();
+      console.error(err);
+    } finally {
+      checking = false;
+    }
+  }
+
+  function checkSavedProfile(profile: Profile) {
+    checkInput = profile.url;
+    void runProfileCheck(profile.url);
+    document
+      .getElementById('pm-profile-checker')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  async function clearProfileCheckPanel() {
+    const input = checkInputUsed || checkInput.trim();
+    const platform = checkPlatformUsed || activePlatform;
+    // Clear door works locally no matter what; forgetting the stored
+    // backend result is best-effort on top of it.
+    checkResult = null;
+    checkError = '';
+    checkInputUsed = '';
+    checkPlatformUsed = '';
+    if (input) {
+      try {
+        await clearProfileCheck(input, platform);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  }
+
   async function addProfile() {
     const trimmedUrl = newUrl.trim();
     if (!trimmedUrl) {
@@ -182,6 +249,13 @@
       externalKey: downloadId,
       namiPull: true,
     });
+    // Round 9: the card must be retryable — remember how to re-run
+    // this pull (backend retry never knew this numeric qId).
+    rememberProfilePullRetry(qId, {
+      url: profile.url,
+      platform: activePlatform,
+      username: profile.username ?? null,
+    });
     let info: NamiPullInfo | null = null;
     return {
       qId,
@@ -204,13 +278,21 @@
           { fileCount: derived.info.filesLanded, nami: derived.info, namiPull: true },
         );
       },
-      finish(success: boolean, message: string, files: number) {
+      finish(
+        success: boolean,
+        message: string,
+        files: number,
+        opts?: { totalUnverified?: boolean; partial?: boolean },
+      ) {
         const finalInfo = deriveNamiProgress(info, {
           files_landed: files,
+          total_unverified: opts?.totalUnverified,
           stage: 'finishing',
         }, { finished: true }).info;
         info = finalInfo;
-        if (success) {
+        // Round 9: downloaded but counting was cut short — complete
+        // with a plain note, never red Error (unless genuinely partial).
+        if (success || (opts?.totalUnverified && !opts?.partial)) {
           markGenericComplete(qId, true, undefined, undefined, files, null, finalInfo);
         } else if (message.toLowerCase().includes('cancelled')) {
           markGenericComplete(qId, false, message, undefined, files, null, finalInfo);
@@ -259,7 +341,11 @@
             typeof p.posts_checked === 'number' && p.posts_checked > 0
               ? p.posts_checked
               : cur.postsChecked,
-          postsTotal: typeof p.posts_total === 'number' ? p.posts_total : cur.postsTotal,
+          postsTotal: p.total_unverified
+            ? null
+            : typeof p.posts_total === 'number'
+              ? p.posts_total
+              : cur.postsTotal,
           currentFile: p.current_file ?? cur.currentFile,
           skipped:
             typeof (p.files_skipped ?? p.skipped_count) === 'number'
@@ -276,8 +362,16 @@
     }
     try {
       const res = await pullCreator(profile.url, activePlatform, 'all', undefined, downloadId);
-      citizen.finish(res.success, res.message || '', res.files_downloaded);
-      if (isPartialResult(res)) {
+      citizen.finish(res.success, res.message || '', res.files_downloaded, {
+        totalUnverified: res.total_unverified,
+        partial: isPartialResult(res),
+      });
+      if (res.total_unverified && !isPartialResult(res)) {
+        delete lastPullResults[profile.url];
+        syncFeedback = `Downloaded ${res.files_downloaded} new files from ${profile.username || profile.url}. ${$t('nami.total_unverified_note', { platform: profileCheckPlatformLabel(activePlatform) })}`;
+        showToast('info', syncFeedback);
+        await loadPlatformProfiles();
+      } else if (isPartialResult(res)) {
         // Partial pulls report success=false on the backend; the guidance
         // panel (not a plain error) is the right surface for them.
         lastPullResults[profile.url] = res;
@@ -318,6 +412,9 @@
     // Round 7: each profile in the batch gets its own Downloads card
     // with live counts, finished when that profile finishes.
     const citizens = new Map<string, { citizen: ReturnType<typeof startPullCitizen>; unlisten?: () => void }>();
+    // Kept after each citizen finishes so the batch summary can
+    // repair a card whose total turned out unverified (round 9).
+    const citizensByProfile = new Map<string, ReturnType<typeof startPullCitizen>>();
     try {
       unlisten = await listenToPullBatchProgress(async (p) => {
         batchProgress = p;
@@ -330,6 +427,7 @@
             added_at: 0,
           };
           const citizen = startPullCitizen(prof, p.download_id);
+          citizensByProfile.set(p.profile_url, citizen);
           const entry: { citizen: typeof citizen; unlisten?: () => void } = { citizen };
           citizens.set(p.download_id, entry);
           try {
@@ -348,6 +446,7 @@
                   ? ''
                   : 'Download failed',
               p.profile_files_downloaded ?? 0,
+              { partial: p.status === 'partial' },
             );
             try {
               entry.unlisten?.();
@@ -364,8 +463,18 @@
       batchSummary = summary;
       for (const res of summary.results) {
         if (isPartialResult(res)) lastPullResults[res.profile_url] = res;
+        if (res.total_unverified && !isPartialResult(res)) {
+          // Counting was cut short but files landed: the card is
+          // complete with the plain note, never red Error.
+          citizensByProfile
+            .get(res.profile_url)
+            ?.finish(true, '', res.files_downloaded, { totalUnverified: true });
+        }
       }
       syncFeedback = `Batch download complete: ${summary.total_downloaded} files downloaded across ${summary.succeeded} creators`;
+      if (summary.results.some((r) => r.total_unverified && !isPartialResult(r))) {
+        syncFeedback += `. ${$t('nami.total_unverified_note', { platform: profileCheckPlatformLabel(activePlatform) })}`;
+      }
       showToast('success', syncFeedback);
       await loadPlatformProfiles();
     } catch (err) {
@@ -393,6 +502,10 @@
 
   function switchPlatform(p: string) {
     activePlatform = p;
+    checkResult = null;
+    checkError = '';
+    checkInputUsed = '';
+    checkPlatformUsed = '';
     loadPlatformProfiles(p);
   }
 
@@ -437,6 +550,103 @@
     >
       Add Profile
     </button>
+  </div>
+
+  <!-- Round 9 profile checker: count posts, download nothing -->
+  <div class="surface-card pm-check-card" id="pm-profile-checker">
+    <div class="pm-check-head">
+      <span class="section-header-title">{$t('nami.check_title')}</span>
+    </div>
+    <p class="pm-check-hint">{$t('nami.check_hint')}</p>
+    <div class="pm-check-row">
+      <input
+        class="input input-lg"
+        type="text"
+        bind:value={checkInput}
+        placeholder={$t('nami.check_placeholder') as string}
+        onkeydown={(e) => e.key === 'Enter' && !checking && runProfileCheck(checkInput)}
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button
+        type="button"
+        class="btn btn-lg btn-secondary"
+        onclick={() => runProfileCheck(checkInput)}
+        disabled={!checkInput.trim() || checking}
+      >
+        {checking ? $t('nami.check_counting') : $t('nami.check_button')}
+      </button>
+      {#if checkResult || checkError}
+        <button
+          type="button"
+          class="btn btn-lg btn-ghost"
+          onclick={clearProfileCheckPanel}
+          disabled={checking}
+        >
+          {$t('nami.check_clear')}
+        </button>
+      {/if}
+    </div>
+
+    {#if checking}
+      <div class="pm-check-status" role="status">
+        <div class="spinner"></div>
+        <span>{$t('nami.check_counting')}</span>
+      </div>
+    {:else if checkError}
+      <div class="notice notice-danger" role="alert">
+        <span>{checkError}</span>
+      </div>
+    {:else if checkResult}
+      {@const checkedAt = profileCheckCheckedAt(checkResult)}
+      <div class="pm-check-result" role="status">
+        <div class="pm-check-result-head">
+          <strong>{checkResult.username || checkResult.profile_url}</strong>
+          <span class="pm-check-sub">{checkResult.profile_url}</span>
+        </div>
+        <div class="pm-check-grid">
+          {#each profileCheckRows(checkResult) as row (row.id)}
+            <div class="pm-check-stat">
+              <span class="pm-check-stat-label">{$t(row.labelKey)}</span>
+              <span class="pm-check-stat-value">
+                {row.value === null ? $t('nami.check_unknown') : row.value}
+              </span>
+            </div>
+          {/each}
+        </div>
+        <p class="pm-check-note">
+          {$t(profileCheckSourceKey(checkResult.source), {
+            platform: profileCheckPlatformLabel(checkResult.platform),
+          })}
+        </p>
+        {#if checkResult.message}
+          <p class="pm-check-note">{checkResult.message}</p>
+        {/if}
+        {#if checkedAt}
+          <p class="pm-check-note">
+            {$t('nami.check_checked_at', { time: checkedAt.toLocaleString() })}
+          </p>
+        {/if}
+        <div class="pm-check-actions">
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            onclick={() => runProfileCheck(checkInputUsed || checkInput)}
+            disabled={checking}
+          >
+            {$t('nami.check_again')}
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost"
+            onclick={clearProfileCheckPanel}
+            disabled={checking}
+          >
+            {$t('nami.check_clear')}
+          </button>
+        </div>
+      </div>
+    {/if}
   </div>
 
   <!-- Sync Feedback or Alert -->
@@ -568,6 +778,19 @@
           <span class="list-row-trailing">
             <button
               type="button"
+              class="btn btn-sm btn-secondary"
+              onclick={(e) => {
+                e.stopPropagation();
+                checkSavedProfile(profile);
+              }}
+              disabled={checking}
+              title={$t('nami.check_hint') as string}
+            >
+              <span>{$t('nami.check_button')}</span>
+            </button>
+
+            <button
+              type="button"
               class="btn btn-sm btn-primary"
               onclick={(e) => {
                 e.stopPropagation();
@@ -673,6 +896,13 @@
             {#if anyStageAdvisesWait(res.stages)}
               <p class="pm-partial-note">{$t('nami.partial_wait_advised')}</p>
             {/if}
+            {#if res.total_unverified}
+              <p class="pm-partial-note">
+                {$t('nami.total_unverified_note', {
+                  platform: profileCheckPlatformLabel(activePlatform),
+                })}
+              </p>
+            {/if}
             <p class="pm-partial-note">{$t('nami.resume_hint')}</p>
             <div>
               <button
@@ -707,6 +937,86 @@
 
   .pm-add-card .input {
     flex: 1;
+  }
+
+  .pm-check-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .pm-check-hint,
+  .pm-check-note {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+  }
+
+  .pm-check-row {
+    display: flex;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+
+  .pm-check-row .input {
+    flex: 1;
+    min-width: 200px;
+  }
+
+  .pm-check-status {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+  }
+
+  .pm-check-result {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    border-top: var(--hairline) solid var(--separator);
+    padding-top: var(--space-3);
+    font-size: var(--text-sm);
+  }
+
+  .pm-check-result-head {
+    display: flex;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+    align-items: baseline;
+  }
+
+  .pm-check-sub {
+    color: var(--text-muted);
+    word-break: break-all;
+  }
+
+  .pm-check-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .pm-check-stat {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .pm-check-stat-label {
+    color: var(--text-muted);
+  }
+
+  .pm-check-stat-value {
+    font-weight: 600;
+  }
+
+  .pm-check-actions {
+    display: flex;
+    gap: var(--space-2);
+    flex-wrap: wrap;
   }
 
   .pm-section-head {
