@@ -223,7 +223,7 @@ describe('nami api history and ledger', () => {
     expect(res.new_posts).toBe(0);
     expect(res.source).toBe('enumeration');
     const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_check_profile');
-    expect(call?.[1]).toEqual({ input: '@t1sfye', platform: 'tiktok' });
+    expect(call?.[1]).toEqual({ input: '@t1sfye', platform: 'tiktok', progressId: null });
   });
 
   it('calls nami_clear_profile_check with input + platform', async () => {

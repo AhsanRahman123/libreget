@@ -576,6 +576,26 @@ fn unregister_download_process(download_id: u64) {
 }
 
 #[cfg(unix)]
+fn signal_process_pid(pid: u32, signal: &str) -> bool {
+    // Negative pid = whole process group (workers spawn with
+    // process_group(0)); fall back to the single pid.
+    let group = std::process::Command::new("kill")
+        .arg(signal)
+        .arg("--")
+        .arg(format!("-{}", pid))
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    group
+        || std::process::Command::new("kill")
+            .arg(signal)
+            .arg(pid.to_string())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+}
+
+#[cfg(unix)]
 fn signal_download_process(download_id: u64, signal: &str) -> bool {
     let pid = active_process_pids()
         .lock()
@@ -584,12 +604,7 @@ fn signal_download_process(download_id: u64, signal: &str) -> bool {
     let Some(pid) = pid else {
         return false;
     };
-    std::process::Command::new("kill")
-        .arg(signal)
-        .arg(pid.to_string())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    signal_process_pid(pid, signal)
 }
 
 // Issue #307: pausing on Windows always reported "failed to pause" because
@@ -598,7 +613,7 @@ fn signal_download_process(download_id: u64, signal: &str) -> bool {
 // They are undocumented but ABI-stable since XP; resolved via GetProcAddress
 // so nothing breaks at link time if they ever disappear.
 #[cfg(windows)]
-fn signal_download_process(download_id: u64, signal: &str) -> bool {
+fn signal_process_pid(pid: u32, signal: &str) -> bool {
     use std::ffi::c_void;
     use std::os::raw::{c_char, c_int};
 
@@ -613,14 +628,6 @@ fn signal_download_process(download_id: u64, signal: &str) -> bool {
     }
 
     const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
-
-    let pid = active_process_pids()
-        .lock()
-        .ok()
-        .and_then(|pids| pids.get(&download_id).copied());
-    let Some(pid) = pid else {
-        return false;
-    };
 
     let suspend = signal == "-STOP";
     unsafe {
@@ -649,8 +656,36 @@ fn signal_download_process(download_id: u64, signal: &str) -> bool {
 }
 
 #[cfg(not(any(unix, windows)))]
+fn signal_process_pid(_pid: u32, _signal: &str) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn signal_download_process(download_id: u64, signal: &str) -> bool {
+    let pid = active_process_pids()
+        .lock()
+        .ok()
+        .and_then(|pids| pids.get(&download_id).copied());
+    let Some(pid) = pid else {
+        return false;
+    };
+    signal_process_pid(pid, signal)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn signal_download_process(_download_id: u64, _signal: &str) -> bool {
     false
+}
+
+/// Suspend/resume an arbitrary worker pid (round 10: Nami profile
+/// pulls pause/resume their gallery-dl workers, not just queue
+/// downloads). Windows: NtSuspendProcess/NtResumeProcess.
+pub fn suspend_process_pid(pid: u32) -> bool {
+    signal_process_pid(pid, "-STOP")
+}
+
+pub fn resume_process_pid(pid: u32) -> bool {
+    signal_process_pid(pid, "-CONT")
 }
 
 pub fn pause_download_process(download_id: u64) -> bool {

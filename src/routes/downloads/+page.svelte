@@ -39,8 +39,15 @@
   import {
     progressBarState,
     namiFinalSummary,
+    namiLiveSegments,
     namiStageKey,
   } from "$lib/download-progress";
+  import {
+    pauseAllNamiDownloads,
+    pauseNamiDownload,
+    resumeAllNamiDownloads,
+    resumeNamiDownload,
+  } from "$lib/api/nami";
   import { profileCheckPlatformLabel } from "$lib/nami/profile-check";
   import { bulkErrorSummary, performUndoCancel } from "$lib/undo-cancel";
   import {
@@ -538,6 +545,21 @@
         return false;
       }
     }
+    const item = getDownloads().get(id);
+    if (item?.kind === "generic" && item.namiPull && item.externalKey) {
+      // Round 10: pause the actual pull worker, not the queue.
+      try {
+        await pauseNamiDownload(item.externalKey);
+        markGenericPaused(id);
+        return true;
+      } catch (e: any) {
+        if (!quiet) {
+          const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+          showToast("error", msg);
+        }
+        return false;
+      }
+    }
     markGenericPaused(id);
     try {
       await invoke("pause_download", { downloadId: id });
@@ -561,6 +583,20 @@
         return true;
       } catch (e: any) {
         setTelegramTransferPaused(tgKey, true);
+        if (!quiet) {
+          const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
+          showToast("error", msg);
+        }
+        return false;
+      }
+    }
+    const item = getDownloads().get(id);
+    if (item?.kind === "generic" && item.namiPull && item.externalKey) {
+      try {
+        await resumeNamiDownload(item.externalKey);
+        markGenericRestored(id);
+        return true;
+      } catch (e: any) {
         if (!quiet) {
           const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
           showToast("error", msg);
@@ -795,6 +831,16 @@
   }
 
   async function pauseAll() {
+    try {
+      const keys = await pauseAllNamiDownloads();
+      for (const item of getDownloads().values()) {
+        if (item.kind === "generic" && item.externalKey && keys.includes(item.externalKey)) {
+          markGenericPaused(item.id);
+        }
+      }
+    } catch {
+      // No Nami pull running.
+    }
     pauseAllTelegramTransfers();
     try {
       await telegramPauseAllTransfers();
@@ -810,6 +856,16 @@
   }
 
   async function resumeAll() {
+    try {
+      const keys = await resumeAllNamiDownloads();
+      for (const item of getDownloads().values()) {
+        if (item.kind === "generic" && item.externalKey && keys.includes(item.externalKey)) {
+          markGenericRestored(item.id);
+        }
+      }
+    } catch {
+      // No Nami pull paused.
+    }
     resumeAllTelegramTransfers();
     try {
       await telegramResumeAllTransfers();
@@ -1586,7 +1642,7 @@
           </div>
           <div class="item-header-actions">
             {#if item.status === "downloading"}
-              {#if item.canPause !== false && item.queueKind !== "image"}
+              {#if item.namiPull || (item.canPause !== false && item.queueKind !== "image")}
                 <button
                   class="action-icon-btn"
                   onclick={() => pauseDownload(item.id)}
@@ -1946,7 +2002,7 @@
              true total; otherwise counts + indeterminate bar. -->
         {#if item.namiPull}
           {@const nami = item.nami}
-          {@const stageKey = namiStageKey(nami?.stage ?? item.phase)}
+          {@const stageKey = namiStageKey(nami?.stage ?? item.phase, nami?.stageKey)}
           <div class="nami-live" role="status">
             <span class="nami-stage">
               {stageKey ? $t(stageKey) : (nami?.stage ?? item.phase)}
@@ -1987,6 +2043,11 @@
                 <span class="eta-pill">ETA {formatEta(item.etaSeconds)}</span>
               {/if}
             </div>
+            {#if item.status === "downloading" && nami}
+              <div class="nami-current" role="status">
+                {namiLiveSegments(nami).join(" · ")}
+              </div>
+            {/if}
             {#if nami?.currentFile && item.status === "downloading"}
               <div class="nami-current" title={nami.currentFile}>
                 {$t('nami.live_current_file', { file: nami.currentFile })}

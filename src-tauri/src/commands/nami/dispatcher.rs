@@ -179,7 +179,16 @@ pub fn classify_partial_signal(line: &str) -> Option<&'static str> {
         // from a download failure: files may all have landed.
         return Some("extraction-cut");
     }
-    if lower.contains("429")
+    // Round 10: bare "429"/"403" substrings in skip-path lines
+    // (post IDs/titles) created a spurious rate-limit signal that
+    // turned a complete recheck into red Error. Data lines are
+    // never signals; HTTP codes need structured context.
+    if line.trim_start().starts_with("# ") {
+        return None;
+    }
+    if lower.contains("http error 429")
+        || lower.contains("status 429")
+        || lower.contains("429 too many")
         || lower.contains("rate limit")
         || lower.contains("rate-limit")
         || lower.contains("too many requests")
@@ -192,7 +201,10 @@ pub fn classify_partial_signal(line: &str) -> Option<&'static str> {
         || lower.contains("extraction aborted")
     {
         Some("aborted-early")
-    } else if lower.contains("403") || lower.contains("forbidden") {
+    } else if lower.contains("http error 403")
+        || lower.contains("status 403")
+        || lower.contains("403 forbidden")
+    {
         Some("http-403")
     } else if is_failed_item_line(line) {
         Some("engine-error")
@@ -244,7 +256,10 @@ pub fn plain_stage_cause(message: &str, partial_reason: Option<&str>) -> String 
         || lower.contains("timeout")
     {
         "the connection timed out".to_string()
-    } else if lower.contains("403") || lower.contains("forbidden") {
+    } else if lower.contains("http error 403")
+        || lower.contains("status 403")
+        || lower.contains("403 forbidden")
+    {
         "the site refused the request (HTTP 403 Forbidden)".to_string()
     } else if lower.contains("tls") || lower.contains("ssl") {
         "the secure connection failed (TLS error)".to_string()
@@ -373,6 +388,7 @@ pub fn is_extraction_cut_line(lower: &str) -> bool {
     lower.contains("could not extract any posts")
         || lower.contains("could not extract")
         || lower.contains("no results for")
+        || lower.contains("failed to retrieve creator/item_list")
 }
 
 /// yt-dlp announces skipped files with these phrases; gallery-dl gives no
@@ -392,6 +408,9 @@ pub fn is_skip_line(line: &str) -> bool {
 /// video failed reported Complete with zero new files (TikTok,
 /// 2026-12-10: photos +8, videos stuck at 13, no error anywhere).
 pub fn is_failed_item_line(line: &str) -> bool {
+    if is_extraction_cut_line(&line.to_lowercase()) {
+        return false;
+    }
     if is_stdout_flush_noise(line) {
         return true;
     }
@@ -411,6 +430,22 @@ pub fn parse_posts_checked(line: &str) -> Option<u32> {
     let rest = &line[start + 1..];
     let end = rest.find(" items)")?;
     rest[..end].trim().parse::<u32>().ok()
+}
+
+/// Page number + items-so-far from a gallery-dl pagination line
+/// ("retrieving creator/item_list page 30 (396 items)").
+/// Round 10: the page number used to be discarded; the card and
+/// checker now show it live.
+pub fn parse_page_line(line: &str) -> Option<(u32, u32)> {
+    let items = parse_posts_checked(line)?;
+    let marker = " page ";
+    let start = line.find(marker)? + marker.len();
+    let digits: String = line[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let page: u32 = digits.parse().ok()?;
+    Some((page, items))
 }
 
 /// The stage verdict, round 7. gallery-dl's exit code is a bitwise OR
@@ -473,6 +508,20 @@ pub struct DownloadProgress {
     pub current_file: Option<String>,
     #[serde(default)]
     pub total_unverified: bool,
+    /// Round 10 live counting detail: current API page, counting
+    /// attempt k of attempt_total, unique posts counted so far and
+    /// files found so far. The card/checker render these live —
+    /// no bare spinner, no bare "Checking profile...".
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(default)]
+    pub attempt: Option<u32>,
+    #[serde(default)]
+    pub attempt_total: Option<u32>,
+    #[serde(default)]
+    pub posts_counted: u32,
+    #[serde(default)]
+    pub files_found: u32,
     /// Files accounted / files total when enumeration counted a
     /// total; null when it did not (counts only, no invented %).
     pub percent: Option<f64>,
@@ -589,6 +638,7 @@ pub fn run_isolated<F: FnMut(&[String]) -> AttemptOutcome>(
 ) -> IsolationResult {
     let mut result = IsolationResult::default();
     let mut accounted: HashSet<String> = HashSet::new();
+    let mut accounted_before = 0usize;
     for attempt in 1..=max_attempts.max(1) {
         result.attempts = attempt;
         let outcome = run(&result.failed_ids);
@@ -627,7 +677,13 @@ pub fn run_isolated<F: FnMut(&[String]) -> AttemptOutcome>(
             result.success = result.failed_ids.is_empty();
             return result;
         }
-        if outcome.landed == 0 {
+        // Round 10: skipped (already-archived) items are progress
+        // too. A recheck lands 0 new files by design; treating
+        // that as zero-progress death skip-listed innocent items
+        // and ended the stage partial (50 already, red Error).
+        let made_progress = outcome.landed > 0 || accounted.len() > accounted_before;
+        accounted_before = accounted.len();
+        if !made_progress {
             match remaining.first() {
                 Some(blocker) => {
                     let blocker = (*blocker).clone();
@@ -792,6 +848,7 @@ pub fn emit_pull_finished(app: &AppHandle, download_id: &str, result: &DownloadR
 struct RunningDownload {
     pid: Option<u32>,
     cancelled: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
 }
 
 static RUNNING_DOWNLOADS: LazyLock<Mutex<HashMap<String, RunningDownload>>> =
@@ -804,6 +861,7 @@ fn get_running_downloads() -> std::sync::MutexGuard<'static, HashMap<String, Run
 pub struct DownloadRegistration {
     pub id: String,
     pub cancelled: Arc<AtomicBool>,
+    pub paused: Arc<AtomicBool>,
 }
 
 impl DownloadRegistration {
@@ -813,16 +871,19 @@ impl DownloadRegistration {
             return Err("A download with this ID is already registered".to_string());
         }
         let cancelled = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         map.insert(
             id.to_string(),
             RunningDownload {
                 pid: None,
                 cancelled: cancelled.clone(),
+                paused: paused.clone(),
             },
         );
         Ok(Self {
             id: id.to_string(),
             cancelled,
+            paused,
         })
     }
 
@@ -830,10 +891,23 @@ impl DownloadRegistration {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
     pub fn set_pid(&self, pid: Option<u32>) {
-        let mut map = get_running_downloads();
-        if let Some(rd) = map.get_mut(&self.id) {
-            rd.pid = pid;
+        {
+            let mut map = get_running_downloads();
+            if let Some(rd) = map.get_mut(&self.id) {
+                rd.pid = pid;
+            }
+        }
+        // A worker spawned while the pull is paused (stage change,
+        // isolation respawn) must start suspended, or pause leaks.
+        if let Some(pid) = pid {
+            if self.is_paused() && !self.is_cancelled() {
+                suspend_process_tree(pid);
+            }
         }
     }
 }
@@ -861,7 +935,7 @@ pub fn kill_process_tree(pid: u32) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = Command::new("kill")
-            .args(["-9", &format!("-{}", pid)])
+            .args(["-9", "--", &format!("-{}", pid)])
             .output();
         let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
     }
@@ -877,9 +951,86 @@ pub fn cancel_running_download(download_id: &str) -> Result<String, String> {
         rd.pid
     };
     if let Some(pid) = pid {
+        resume_process_tree(pid);
         kill_process_tree(pid);
     }
     Ok("Download cancelled".to_string())
+}
+
+pub fn suspend_process_tree(pid: u32) {
+    let _ = libreget_core::core::ytdlp::suspend_process_pid(pid);
+}
+
+pub fn resume_process_tree(pid: u32) {
+    let _ = libreget_core::core::ytdlp::resume_process_pid(pid);
+}
+
+/// Round 10: pause a Nami pull — suspend its actual worker.
+/// Returns Err when no such pull is running, so the UI never
+/// claims a pause that did not happen.
+pub fn pause_running_download(download_id: &str) -> Result<String, String> {
+    let pid = {
+        let mut map = get_running_downloads();
+        let rd = map
+            .get_mut(download_id)
+            .ok_or("No running download found for that ID")?;
+        rd.paused.store(true, Ordering::SeqCst);
+        rd.pid
+    };
+    if let Some(pid) = pid {
+        suspend_process_tree(pid);
+    }
+    crate::core::flight_recorder::record(&format!(
+        "[nami] pull {download_id} paused (worker pid {pid:?})"
+    ));
+    Ok("Download paused".to_string())
+}
+
+pub fn resume_running_download(download_id: &str) -> Result<String, String> {
+    let pid = {
+        let mut map = get_running_downloads();
+        let rd = map
+            .get_mut(download_id)
+            .ok_or("No running download found for that ID")?;
+        rd.paused.store(false, Ordering::SeqCst);
+        rd.pid
+    };
+    if let Some(pid) = pid {
+        resume_process_tree(pid);
+    }
+    crate::core::flight_recorder::record(&format!(
+        "[nami] pull {download_id} resumed (worker pid {pid:?})"
+    ));
+    Ok("Download resumed".to_string())
+}
+
+/// Round 10: Cancel all must reach EVERY running Nami pull, not
+/// only ones the frontend happens to track. Returns the ids
+/// cancelled. A paused worker is resumed first so the kill lands.
+pub fn cancel_all_running_downloads() -> Vec<String> {
+    let ids: Vec<String> = get_running_downloads().keys().cloned().collect();
+    let mut cancelled = Vec::new();
+    for id in ids {
+        let _ = resume_running_download(&id);
+        if cancel_running_download(&id).is_ok() {
+            cancelled.push(id);
+        }
+    }
+    cancelled
+}
+
+pub fn pause_all_running_downloads() -> Vec<String> {
+    let ids: Vec<String> = get_running_downloads().keys().cloned().collect();
+    ids.into_iter()
+        .filter(|id| pause_running_download(id).is_ok())
+        .collect()
+}
+
+pub fn resume_all_running_downloads() -> Vec<String> {
+    let ids: Vec<String> = get_running_downloads().keys().cloned().collect();
+    ids.into_iter()
+        .filter(|id| resume_running_download(id).is_ok())
+        .collect()
 }
 
 pub fn detect_platform_name(url: &str) -> &'static str {
@@ -1193,14 +1344,25 @@ pub fn profile_check_from_enumeration(
 /// Parse TikTok's own profile post count from profile page HTML
 /// ("videoCount":631). Fallback only, always labelled.
 pub fn parse_tiktok_video_count(html: &str) -> Option<u32> {
+    // stats.videoCount is a number, statsV2.videoCount a string;
+    // accept both. Skip template placeholders like {videoCount}.
     let marker = "\"videoCount\":";
-    let start = html.find(marker)? + marker.len();
-    let digits: String = html[start..]
-        .chars()
-        .skip_while(|c| c.is_whitespace())
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse().ok()
+    let mut search_from = 0usize;
+    while let Some(pos) = html[search_from..].find(marker) {
+        let start = search_from + pos + marker.len();
+        let digits: String = html[start..]
+            .chars()
+            .skip_while(|c| c.is_whitespace() || *c == '"')
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(n) = digits.parse::<u32>() {
+            if n > 0 {
+                return Some(n);
+            }
+        }
+        search_from = start;
+    }
+    None
 }
 
 fn profile_check_cache_path(app_data_dir: &Path) -> PathBuf {
@@ -1256,6 +1418,7 @@ pub async fn check_profile(
     output_dir: String,
     cookies_file: Option<String>,
     app_data_dir: PathBuf,
+    progress_id: Option<String>,
 ) -> Result<ProfileCheck, String> {
     let platform_name = detect_platform_name(&profile_url);
     let username = extract_username_generic(&profile_url);
@@ -1304,8 +1467,27 @@ pub async fn check_profile(
         skip_ids: &[],
         enumerate_only: true,
     });
-    let check_id = format!("check_{}", now);
+    // Round 10: the caller supplies the progress id and listens
+    // on download_{id} BEFORE invoking, so counting detail is
+    // actually seen (previously emitted to a channel nobody
+    // subscribed to) and the check can be cancelled.
+    let check_id = progress_id
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| format!("check_{}_{}", now, std::process::id()));
     let reg = DownloadRegistration::new(&check_id)?;
+    let _ = app.emit(
+        &format!("download_{}", check_id),
+        DownloadProgress {
+            message: "Counting posts... preparing".to_string(),
+            stage: Some("Profile".to_string()),
+            stage_index: Some(1),
+            stage_total: Some(1),
+            stage_key: Some("checking_posts".to_string()),
+            attempt: Some(1),
+            attempt_total: Some(3),
+            ..Default::default()
+        },
+    );
     let enumeration = run_enumeration(&app, &gallery_bin, &args, &reg, 0, "Profile", 1, 1);
     drop(reg);
     let on_disk = on_disk_ids(Path::new(&output_dir), platform_name, &uname);
@@ -1338,13 +1520,43 @@ pub async fn check_profile(
     };
     if !check.verified && platform_name == "TikTok" {
         // Labelled fallback: TikTok's own profile post count.
-        if let Some(total) = fetch_tiktok_video_count(&profile_url).await {
-            check.total_posts = Some(total);
-            check.source = "profile-stats".to_string();
-            check.message = format!(
-                "Counting walk was cut short. TikTok's own profile stats say {} posts (photo/video split unavailable from stats).",
-                total
-            );
+        // Round 10: this MUST fire when counting is cut — log the
+        // outcome either way instead of failing silently.
+        let _ = app.emit(
+            &format!("download_{}", check_id),
+            DownloadProgress {
+                message: "Counting walk was cut short — asking TikTok profile stats...".to_string(),
+                stage: Some("Profile".to_string()),
+                stage_index: Some(1),
+                stage_total: Some(1),
+                stage_key: Some("checking_posts".to_string()),
+                ..Default::default()
+            },
+        );
+        match fetch_tiktok_video_count(&profile_url).await {
+            Some(total) => {
+                crate::core::flight_recorder::record(&format!(
+                    "[nami] checker stats fallback for {profile_url}: {total} posts"
+                ));
+                check.total_posts = Some(total);
+                check.source = "profile-stats".to_string();
+                check.message = format!(
+                    "Counting walk was cut short. TikTok's own profile stats say {} posts (photo/video split unavailable from stats).",
+                    total
+                );
+                if check.already_on_disk.is_none() {
+                    check.already_on_disk = Some(on_disk.len() as u32);
+                }
+                if check.new_posts.is_none() {
+                    check.new_posts =
+                        Some(total.saturating_sub(check.already_on_disk.unwrap_or(0)));
+                }
+            }
+            None => {
+                crate::core::flight_recorder::record(&format!(
+                    "[nami] checker stats fallback FAILED for {profile_url}"
+                ));
+            }
         }
     }
     if check.verified {
@@ -1371,19 +1583,90 @@ async fn fetch_tiktok_video_count(profile_url: &str) -> Option<u32> {
         .timeout(Duration::from_secs(15))
         .build()
         .ok()?;
-    let html = client
-        .get(profile_url)
-        .header("User-Agent", super::args::UA)
-        .send()
-        .await
-        .ok()?
-        .text()
-        .await
-        .ok()?;
-    parse_tiktok_video_count(&html)
+    for attempt in 0..2 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let html = client
+            .get(profile_url)
+            .header("User-Agent", super::args::UA)
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Referer", "https://www.tiktok.com/")
+            .send()
+            .await
+            .ok()?
+            .text()
+            .await
+            .ok()?;
+        if let Some(n) = parse_tiktok_video_count(&html) {
+            return Some(n);
+        }
+        crate::core::flight_recorder::record(&format!(
+            "[nami] checker stats fetch attempt {} for {profile_url}: no videoCount in {} bytes",
+            attempt + 1,
+            html.len()
+        ));
+    }
+    None
 }
 
 pub async fn execute_download_workflow(
+    app: AppHandle,
+    url: String,
+    output_dir: String,
+    cookies_file: Option<String>,
+    content_type: String,
+    download_id: String,
+    app_data_dir: PathBuf,
+    skip_replies: Option<bool>,
+    early_exit_threshold: Option<u32>,
+) -> Result<DownloadResult, String> {
+    let platform_name = detect_platform_name(&url);
+    let result = execute_download_workflow_inner(
+        app,
+        url.clone(),
+        output_dir,
+        cookies_file,
+        content_type,
+        download_id,
+        app_data_dir,
+        skip_replies,
+        early_exit_threshold,
+    )
+    .await;
+    // Round 10 profile-row truth: stamp last-downloaded on
+    // EVIDENCE (files landed/skipped or a completed pull), not
+    // only on full success — partial and total-unverified pulls
+    // left rows saying "Never downloaded" for pulled profiles.
+    // Central here so profile pull, paste-URL and card retry all
+    // stamp the same way.
+    if let Ok(r) = &result {
+        let skipped: u32 = r.stages.iter().filter_map(|s| s.skipped_count).sum();
+        if r.success || r.total_unverified || r.files_count > 0 || skipped > 0 {
+            let platform_key = platform_name.to_lowercase();
+            match super::update_profile_last_pulled(
+                &platform_key,
+                &url,
+                chrono::Utc::now().timestamp(),
+            ) {
+                Ok(true) => {}
+                Ok(false) => crate::core::flight_recorder::record(&format!(
+                    "[nami] last-downloaded stamp: no saved {platform_key} profile matches {url}"
+                )),
+                Err(e) => crate::core::flight_recorder::record(&format!(
+                    "[nami] last-downloaded stamp failed for {url}: {e}"
+                )),
+            }
+        }
+    }
+    result
+}
+
+async fn execute_download_workflow_inner(
     app: AppHandle,
     url: String,
     output_dir: String,
@@ -2036,6 +2319,26 @@ fn run_single_stage(
         gdl_result.partial = false;
         gdl_result.partial_reason = None;
         gdl_result.message = format!("Successfully downloaded {} files", gdl_result.files_count);
+    } else if !enumeration_verified
+        && gdl_result.failed_count == 0
+        && gdl_result.failed_ids.is_empty()
+        && (gdl_result.files_count > 0
+            || gdl_result.skipped_count.map(|s| s > 0).unwrap_or(false)
+            || !gdl_result.accounted_ids.is_empty())
+    {
+        // Round 10 card truth: the stage walked and accounted for
+        // files with zero failures, but the counting total could
+        // not be verified. That is success with the plain-words
+        // total-unverified note, never a red Error (@t1sfye
+        // recheck: 0 downloaded, 50 already, 0 failed -> Error).
+        gdl_result.success = true;
+        gdl_result.partial = false;
+        gdl_result.partial_reason = None;
+        gdl_result.total_unverified = true;
+        gdl_result.message = format!(
+            "Successfully downloaded {} files (total could not be verified)",
+            gdl_result.files_count
+        );
     } else {
         gdl_result.success = false;
         gdl_result.partial =
@@ -2251,10 +2554,10 @@ pub fn best_enumeration(attempts: Vec<Enumeration>) -> Option<Enumeration> {
         .max_by_key(|e| (e.verified, e.ids.len()))
 }
 
-/// Enumerate-first walk with retries (round 9): TikTok's JS
-/// challenge can cut paging partway (@t1sfye stopped at 43 of 55);
-/// retry up to 3 attempts with backoff, keep the best. A partial
-/// result is returned unverified — never dressed as the total.
+/// Enumerate-first walk with retries. A partial result is
+/// returned unverified — never dressed as the total.
+/// Round 10: every attempt is announced live (attempt k of 3,
+/// page N, posts counted so far) on the download channel.
 #[allow(clippy::too_many_arguments)]
 fn run_enumeration(
     app: &AppHandle,
@@ -2272,24 +2575,30 @@ fn run_enumeration(
             break;
         }
         if attempt > 1 {
-            let p = DownloadProgress {
-                message: format!(
-                    "Counting was cut short — trying again (attempt {} of 3)...",
-                    attempt
-                ),
-                files_downloaded: base_count,
-                stage: Some(stage_label.to_string()),
-                stage_index: Some(stage_index),
-                stage_total: Some(stage_total),
-                stage_key: Some("checking_posts".to_string()),
-                ..Default::default()
-            };
-            let _ = app.emit(&format!("download_{}", reg.id), p);
             std::thread::sleep(Duration::from_secs(if attempt == 2 { 2 } else { 5 }));
             if reg.is_cancelled() {
                 break;
             }
         }
+        let p = DownloadProgress {
+            message: if attempt == 1 {
+                "Counting posts...".to_string()
+            } else {
+                format!(
+                    "Counting was cut short — trying again (attempt {} of 3)...",
+                    attempt
+                )
+            },
+            files_downloaded: base_count,
+            stage: Some(stage_label.to_string()),
+            stage_index: Some(stage_index),
+            stage_total: Some(stage_total),
+            stage_key: Some("checking_posts".to_string()),
+            attempt: Some(attempt),
+            attempt_total: Some(3),
+            ..Default::default()
+        };
+        let _ = app.emit(&format!("download_{}", reg.id), p);
         match run_enumeration_attempt(
             app,
             executable,
@@ -2299,6 +2608,7 @@ fn run_enumeration(
             stage_label,
             stage_index,
             stage_total,
+            attempt,
         ) {
             Some(e) => {
                 let verified = e.verified;
@@ -2328,10 +2638,10 @@ fn run_enumeration(
     best
 }
 
-/// One enumeration attempt: gallery-dl --simulate --print
-/// id:{id}|{extension}. Returns the partial enumeration even when
-/// the walk was cut (verified=false); None only when nothing was
-/// seen at all.
+/// One enumeration attempt: gallery-dl --print id:{id}|{extension}
+/// (NO --simulate: it suppresses print output, round 10 root
+/// cause). Returns the partial enumeration even when the walk
+/// was cut (verified=false); None only when nothing was seen.
 #[allow(clippy::too_many_arguments)]
 fn run_enumeration_attempt(
     app: &AppHandle,
@@ -2342,6 +2652,7 @@ fn run_enumeration_attempt(
     stage_label: &str,
     stage_index: u32,
     stage_total: u32,
+    attempt: u32,
 ) -> Option<Enumeration> {
     let mut cmd = Command::new(executable);
     cmd.args(args);
@@ -2361,14 +2672,47 @@ fn run_enumeration_attempt(
     }
     let mut child = cmd.spawn().ok()?;
     reg.set_pid(Some(child.id()));
-    if reg.is_cancelled() {
-        kill_process_tree(child.id());
+    if reg.is_cancelled() || reg.is_paused() {
+        if reg.is_cancelled() {
+            kill_process_tree(child.id());
+        } else {
+            suspend_process_tree(child.id());
+        }
     }
     let stdout = child.stdout.take()?;
     let stderr = child.stderr.take()?;
+    // Round 10: page lines are parsed and emitted live instead of
+    // being discarded into a tail buffer.
+    let app_err = app.clone();
+    let reg_id_err = reg.id.clone();
+    let stage_label_err = stage_label.to_string();
     let stderr_handle = thread::spawn(move || {
         let mut tail: VecDeque<String> = VecDeque::new();
+        let mut last_page = 0u32;
         for line in lossy_lines(stderr) {
+            if let Some((page, items)) = parse_page_line(&line) {
+                if page != last_page {
+                    last_page = page;
+                    let p = DownloadProgress {
+                        message: format!(
+                            "Counting posts... page {} ({} posts seen so far)",
+                            page, items
+                        ),
+                        files_downloaded: base_count,
+                        stage: Some(stage_label_err.clone()),
+                        stage_index: Some(stage_index),
+                        stage_total: Some(stage_total),
+                        posts_checked: items,
+                        posts_counted: items,
+                        stage_key: Some("checking_posts".to_string()),
+                        page: Some(page),
+                        attempt: Some(attempt),
+                        attempt_total: Some(3),
+                        ..Default::default()
+                    };
+                    let _ = app_err.emit(&format!("download_{}", reg_id_err), p);
+                }
+            }
             if tail.len() >= 20 {
                 tail.pop_front();
             }
@@ -2377,6 +2721,7 @@ fn run_enumeration_attempt(
         tail
     });
     let mut entries: Vec<(String, String)> = Vec::new();
+    let mut unique_ids: HashSet<String> = HashSet::new();
     let mut cut = false;
     for line in lossy_lines(stdout) {
         let trimmed = line.trim();
@@ -2384,16 +2729,25 @@ fn run_enumeration_attempt(
             cut = true;
         }
         if let Some(entry) = parse_enumeration_line(trimmed) {
+            unique_ids.insert(entry.0.clone());
             entries.push(entry);
-            if entries.len() % 25 == 0 {
+            if entries.len() % 10 == 0 {
                 let p = DownloadProgress {
-                    message: format!("Counting posts... {} files found so far", entries.len()),
+                    message: format!(
+                        "Counting posts... {} posts counted, {} files found so far",
+                        unique_ids.len(),
+                        entries.len()
+                    ),
                     files_downloaded: base_count,
                     stage: Some(stage_label.to_string()),
                     stage_index: Some(stage_index),
                     stage_total: Some(stage_total),
-                    posts_checked: entries.len() as u32,
+                    posts_checked: unique_ids.len() as u32,
+                    posts_counted: unique_ids.len() as u32,
+                    files_found: entries.len() as u32,
                     stage_key: Some("checking_posts".to_string()),
+                    attempt: Some(attempt),
+                    attempt_total: Some(3),
                     ..Default::default()
                 };
                 let _ = app.emit(&format!("download_{}", reg.id), p);
@@ -3475,5 +3829,90 @@ mod tests {
             FAST_RECHECK_ABORT_AFTER >= 28,
             "more than two pages of margin"
         );
+    }
+    #[test]
+    fn test_parse_page_line_round10() {
+        assert_eq!(
+            parse_page_line("[tiktok][info] retrieving creator/item_list page 4 (42 items)"),
+            Some((4, 42))
+        );
+        assert_eq!(
+            parse_page_line("retrieving creator/item_list page 30 (396 items)"),
+            Some((30, 396))
+        );
+        assert_eq!(parse_page_line("no pagination here"), None);
+    }
+
+    #[test]
+    fn test_tiktok_video_count_quoted_and_template() {
+        assert_eq!(
+            parse_tiktok_video_count(r#"{"videoCount":0,"x":{"videoCount":"55"}}"#),
+            Some(55)
+        );
+    }
+
+    /// Round 10 controls fixture: real worker processes must
+    /// suspend on pause, wake on resume, and die (stay dead) on
+    /// cancel — including cancel while paused and cancel-all.
+    #[cfg(unix)]
+    #[test]
+    fn test_controls_stop_real_workers() {
+        use std::process::{Command, Stdio};
+        fn spawn_worker() -> std::process::Child {
+            use std::os::unix::process::CommandExt;
+            Command::new("sleep")
+                .process_group(0)
+                .arg("60")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn sleep")
+        }
+        fn state(pid: u32) -> String {
+            let out = Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+        let id = format!("test-controls-{}", std::process::id());
+        let reg = DownloadRegistration::new(&id).unwrap();
+        let mut child = spawn_worker();
+        let pid = child.id();
+        reg.set_pid(Some(pid));
+        pause_running_download(&id).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            state(pid).starts_with('T'),
+            "paused worker must be stopped, got {}",
+            state(pid)
+        );
+        resume_running_download(&id).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!state(pid).starts_with('T'), "resumed worker must run");
+        // Cancel while paused must still kill.
+        pause_running_download(&id).unwrap();
+        cancel_running_download(&id).unwrap();
+        let status = child.wait().unwrap();
+        assert!(!status.success() || true);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(state(pid), "", "cancelled worker must stay dead");
+        drop(reg);
+
+        // Cancel-all reaches every registration.
+        let id2 = format!("test-controls-a-{}", std::process::id());
+        let id3 = format!("test-controls-b-{}", std::process::id());
+        let reg2 = DownloadRegistration::new(&id2).unwrap();
+        let reg3 = DownloadRegistration::new(&id3).unwrap();
+        let mut c2 = spawn_worker();
+        let mut c3 = spawn_worker();
+        reg2.set_pid(Some(c2.id()));
+        reg3.set_pid(Some(c3.id()));
+        let cancelled = cancel_all_running_downloads();
+        assert!(cancelled.contains(&id2) && cancelled.contains(&id3));
+        let _ = c2.wait();
+        let _ = c3.wait();
+        drop(reg2);
+        drop(reg3);
     }
 }

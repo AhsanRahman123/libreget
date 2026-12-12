@@ -208,6 +208,35 @@ pub async fn nami_cancel_download(download_id: String) -> Result<String, String>
     dispatcher::cancel_running_download(&download_id)
 }
 
+/// Round 10: controls must reach Nami profile pulls. Pause
+/// suspends the actual gallery-dl worker; resume wakes it;
+/// cancel-all stops every running pull in the backend registry,
+/// not only ones the frontend tracks.
+#[command]
+pub async fn nami_pause_download(download_id: String) -> Result<String, String> {
+    dispatcher::pause_running_download(&download_id)
+}
+
+#[command]
+pub async fn nami_resume_download(download_id: String) -> Result<String, String> {
+    dispatcher::resume_running_download(&download_id)
+}
+
+#[command]
+pub async fn nami_cancel_all_downloads() -> Result<Vec<String>, String> {
+    Ok(dispatcher::cancel_all_running_downloads())
+}
+
+#[command]
+pub async fn nami_pause_all_downloads() -> Result<Vec<String>, String> {
+    Ok(dispatcher::pause_all_running_downloads())
+}
+
+#[command]
+pub async fn nami_resume_all_downloads() -> Result<Vec<String>, String> {
+    Ok(dispatcher::resume_all_running_downloads())
+}
+
 #[command]
 pub fn nami_save_app_settings(
     output_directory: Option<String>,
@@ -366,7 +395,7 @@ pub fn nami_load_profiles(platform: String) -> Result<Vec<Profile>, String> {
     let all_profiles: serde_json::Value =
         serde_json::from_str(&content).map_err(|e| format!("Failed to parse profiles: {}", e))?;
 
-    let platform_profiles = all_profiles
+    let mut platform_profiles: Vec<Profile> = all_profiles
         .get(&platform)
         .and_then(|v| v.as_array())
         .map(|arr| {
@@ -375,6 +404,53 @@ pub fn nami_load_profiles(platform: String) -> Result<Vec<Profile>, String> {
                 .collect()
         })
         .unwrap_or_default();
+
+    // Round 10: rows for already-pulled profiles said "Never
+    // downloaded". Derive from on-disk media and persist once.
+    let output_dir = libreget_nami_dir()
+        .ok()
+        .and_then(|dir| fs::read_to_string(dir.join("app_settings.json")).ok())
+        .and_then(|c| serde_json::from_str::<AppSettings>(&c).ok())
+        .and_then(|s| s.output_directory);
+    if let Some(output_dir) = output_dir {
+        let mut healed: Vec<(String, i64)> = Vec::new();
+        for profile in platform_profiles.iter_mut() {
+            if profile.last_pulled_at.is_none() {
+                if let Some(username) = dispatcher::extract_username_generic(&profile.url) {
+                    if let Some(ts) =
+                        derive_last_pulled_at(Path::new(&output_dir), &platform, &username)
+                    {
+                        profile.last_pulled_at = Some(ts);
+                        healed.push((profile.url.clone(), ts));
+                    }
+                }
+            }
+        }
+        if !healed.is_empty() {
+            let mut all = all_profiles.clone();
+            if let Some(arr) = all
+                .as_object_mut()
+                .and_then(|obj| obj.get_mut(&platform))
+                .and_then(|v| v.as_array_mut())
+            {
+                for p in arr.iter_mut() {
+                    let u = p
+                        .get("url")
+                        .and_then(|u| u.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if let Some((_, ts)) = healed.iter().find(|(url, _)| *url == u) {
+                        if let Some(obj) = p.as_object_mut() {
+                            obj.insert("last_pulled_at".to_string(), serde_json::json!(ts));
+                        }
+                    }
+                }
+            }
+            if let Ok(serialized) = serde_json::to_string_pretty(&all) {
+                let _ = atomic_write(&profiles_file, &serialized);
+            }
+        }
+    }
 
     Ok(platform_profiles)
 }
@@ -519,15 +595,16 @@ pub async fn nami_delete_history_record(id: String) -> Result<bool, String> {
     ledger::delete_record(&id)
 }
 
+/// Returns true when a saved profile matched and was stamped.
 pub fn update_profile_last_pulled(
     platform: &str,
     profile_url: &str,
     timestamp: i64,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let _storage_guard = NAMI_STORAGE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let profiles_file = libreget_nami_dir()?.join("profiles.json");
     if !profiles_file.exists() {
-        return Ok(());
+        return Ok(false);
     }
 
     let content = fs::read_to_string(&profiles_file)
@@ -537,6 +614,7 @@ pub fn update_profile_last_pulled(
 
     let normalized_target = normalize_profile_url(platform, profile_url);
 
+    let mut matched = false;
     if let Some(arr) = all_profiles
         .as_object_mut()
         .and_then(|obj| obj.get_mut(platform))
@@ -547,16 +625,66 @@ pub fn update_profile_last_pulled(
             if u == profile_url || normalize_profile_url(platform, u) == normalized_target {
                 if let Some(obj) = p.as_object_mut() {
                     obj.insert("last_pulled_at".to_string(), serde_json::json!(timestamp));
+                    matched = true;
                 }
                 break;
             }
         }
     }
 
-    let serialized = serde_json::to_string_pretty(&all_profiles)
-        .map_err(|e| format!("Failed to serialize: {}", e))?;
-    atomic_write(&profiles_file, &serialized)?;
-    Ok(())
+    if matched {
+        let serialized = serde_json::to_string_pretty(&all_profiles)
+            .map_err(|e| format!("Failed to serialize: {}", e))?;
+        atomic_write(&profiles_file, &serialized)?;
+    }
+    Ok(matched)
+}
+
+/// Round 10 self-heal: derive last-downloaded from on-disk media
+/// evidence for profiles pulled before stamping worked. Newest
+/// media-file mtime across stage folders; empty folders/archives
+/// alone never count.
+fn derive_last_pulled_at(output_dir: &Path, platform: &str, username: &str) -> Option<i64> {
+    let platform_name = match platform {
+        "tiktok" => "TikTok",
+        "instagram" => "Instagram",
+        "facebook" => "Facebook",
+        "x" => "X",
+        _ => return None,
+    };
+    let now = chrono::Utc::now().timestamp();
+    let mut newest: Option<i64> = None;
+    for folder in ["photos", "videos", "stories", "highlights"] {
+        let dir = dispatcher::nami_stage_dir(output_dir, platform_name, username, folder);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.ends_with(".sqlite3")
+                || name.ends_with(".txt")
+                || name.ends_with(".part")
+                || name.starts_with('.')
+            {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) {
+                        let ts = dur.as_secs() as i64;
+                        if ts > 0 && ts <= now {
+                            newest = Some(newest.map(|n| n.max(ts)).unwrap_or(ts));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    newest
 }
 
 /// Report produced by [`nami_migrate_output_layout`] (dry-run or real).
@@ -826,6 +954,7 @@ pub async fn nami_check_profile(
     app: AppHandle,
     input: String,
     platform: String,
+    progress_id: Option<String>,
 ) -> Result<dispatcher::ProfileCheck, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -851,6 +980,7 @@ pub async fn nami_check_profile(
         output_dir,
         settings.cookies_file,
         app_dir,
+        progress_id,
     )
     .await
 }

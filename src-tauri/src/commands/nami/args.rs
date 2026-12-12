@@ -50,7 +50,7 @@ pub struct GalleryDlArgsOptions<'a> {
     /// as a --filter exclusion so one poison item cannot kill the
     /// whole stage again on respawn (round 8).
     pub skip_ids: &'a [String],
-    /// Enumerate-first pass: --simulate + --print id lines, no
+    /// Enumerate-first pass: --print id lines (NO --simulate), no
     /// downloads, to learn the true posts/files total.
     pub enumerate_only: bool,
 }
@@ -129,9 +129,18 @@ pub fn build_gallery_dl_args(options: &GalleryDlArgsOptions) -> Vec<String> {
         );
     }
     if options.enumerate_only {
-        args.push("--simulate".to_string());
+        // Round 10 ROOT FIX: --print alone prints instead of
+        // downloading. Adding --simulate switches gallery-dl to a
+        // SimulationJob that never fires the print event, so every
+        // counting walk printed ZERO lines while paging the whole
+        // profile — enumeration always came back empty, the checker
+        // showed "not known", and pulls ended Error. Proven live
+        // 2026-12-12: same walk with --simulate printed 0 lines,
+        // without it printed 54 posts. Never re-add --simulate here.
         args.push("--print".to_string());
         args.push("id:{id}|{extension}".to_string());
+        // Existing files must not suppress print lines.
+        args.push("--no-skip".to_string());
     }
     if !options.skip_ids.is_empty() {
         let ids = options
@@ -773,7 +782,10 @@ mod tests {
             enumerate_only: true,
         };
         let args = build_gallery_dl_args(&opts);
-        assert!(args.contains(&"--simulate".to_string()));
+        // --simulate suppresses --print output entirely (round 10
+        // root cause): enumeration must never emit it.
+        assert!(!args.contains(&"--simulate".to_string()));
+        assert!(args.contains(&"--print".to_string()));
         assert!(args.contains(&"id:{id}|{extension}".to_string()));
     }
 

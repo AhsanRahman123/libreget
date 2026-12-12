@@ -5,6 +5,7 @@ import {
   mergeNamiPullInfo,
   monotonicPercent,
   namiFinalSummary,
+  namiLiveSegments,
   namiStageKey,
   normalizePercent,
   progressBarState,
@@ -276,5 +277,33 @@ describe("total_unverified (round 9: counting cut short, e.g. @t1sfye)", () => {
       filesFailed: 0,
       failedIds: [],
     });
+  });
+});
+
+describe("round 10 live counting detail", () => {
+  it("segments show attempt, page, counted, files found", () => {
+    const { info } = deriveNamiProgress(null, {
+      stage_key: "checking_posts",
+      page: 4,
+      attempt: 2,
+      attempt_total: 3,
+      posts_counted: 42,
+      files_found: 45,
+      message: "Counting posts... page 4 (42 posts seen so far)",
+    });
+    const seg = namiLiveSegments(info).join(" · ");
+    expect(seg).toContain("attempt 2 of 3");
+    expect(seg).toContain("page 4");
+    expect(seg).toContain("42 posts counted so far");
+    expect(seg).toContain("45 files found");
+    expect(namiStageKey(null, "checking_posts")).toBe("nami.stage_checking_profile");
+    expect(namiStageKey(null, "downloading_videos")).toBe("nami.stage_downloading_videos");
+  });
+
+  it("page resets on a new attempt", () => {
+    const first = deriveNamiProgress(null, { attempt: 1, attempt_total: 3, page: 9 });
+    const second = deriveNamiProgress(first.info, { attempt: 2, attempt_total: 3 });
+    expect(second.info.page).toBeNull();
+    expect(second.info.attempt).toBe(2);
   });
 });

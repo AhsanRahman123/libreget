@@ -1,4 +1,5 @@
 import {
+  cancelAllNamiDownloads,
   cancelDownload,
   generateDownloadId,
   listenToDownloadProgress,
@@ -14,6 +15,7 @@ import {
 import { parseProfileUrl } from "$lib/utils/nami_parser";
 import { dispatchMultiTierDownload } from "$lib/nami/dispatcher";
 import {
+  getDownloads,
   registerGenericDownload,
   upsertGenericProgress,
   markGenericComplete,
@@ -381,12 +383,19 @@ export async function stopDownload(targetId?: string): Promise<number[]> {
     const task = activeTasks.get(targetId);
     if (task) {
       markGenericComplete(task.queueId, false, "Download cancelled", undefined, task.info?.filesLanded, null, task.info);
-      try {
-        await cancelDownload(targetId);
-      } catch (error) {
-        console.error(`Failed to cancel download ${targetId}:`, error);
-      }
-      return [task.queueId];
+    }
+    // Round 10 root fix: ALWAYS call the backend, even when the
+    // pull is not in activeTasks (ProfileManager citizens never
+    // were). The old early return dismissed the card while the
+    // workers kept running.
+    try {
+      await cancelDownload(targetId);
+    } catch (error) {
+      console.error(`Failed to cancel download ${targetId}:`, error);
+    }
+    if (task) return [task.queueId];
+    for (const item of getDownloads().values()) {
+      if (item.kind === "generic" && item.externalKey === targetId) return [item.id];
     }
     return [];
   }
@@ -401,6 +410,23 @@ export async function stopDownload(targetId?: string): Promise<number[]> {
     } catch (error) {
       console.error(`Failed to cancel download ${id}:`, error);
     }
+  }
+  // Round 10: Cancel all must reach EVERY registered pull worker,
+  // including ProfileManager citizens absent from activeTasks.
+  try {
+    const cancelledKeys = await cancelAllNamiDownloads();
+    for (const item of getDownloads().values()) {
+      if (
+        item.kind === "generic" &&
+        item.externalKey &&
+        cancelledKeys.includes(item.externalKey) &&
+        !stopped.includes(item.id)
+      ) {
+        stopped.push(item.id);
+      }
+    }
+  } catch (error) {
+    console.error("Failed to cancel all Nami downloads:", error);
   }
   cancelling = false;
   return stopped;

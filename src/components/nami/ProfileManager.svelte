@@ -11,6 +11,7 @@
     listenToPullBatchProgress,
     checkProfile,
     clearProfileCheck,
+    cancelDownload,
     type Profile,
     type ProfileCheck,
     type PullResult,
@@ -33,6 +34,7 @@
   import { t } from '$lib/i18n';
   import {
     deriveNamiProgress,
+    namiLiveSegments,
     type NamiProgressPayload,
     type NamiPullInfo,
   } from '$lib/download-progress';
@@ -76,6 +78,9 @@
   /** Round 9 profile checker: count posts without downloading. */
   let checkInput = $state('');
   let checking = $state(false);
+  /** Round 10: live counting detail (page/attempt/counted), never a bare spinner. */
+  let checkLive = $state<NamiPullInfo | null>(null);
+  let checkProgressId = $state<string | null>(null);
   let checkResult = $state<ProfileCheck | null>(null);
   let checkError = $state('');
   /** Exact input/platform of the shown result, for Check again / Clear. */
@@ -158,8 +163,19 @@
     }
     checking = true;
     checkError = '';
+    checkLive = null;
+    const progressId = generateDownloadId();
+    checkProgressId = progressId;
+    let unlisten: (() => void) | undefined;
     try {
-      const res = await checkProfile(input, activePlatform);
+      unlisten = await listenToDownloadProgress(progressId, (p) => {
+        checkLive = deriveNamiProgress(checkLive, p).info;
+      });
+    } catch {
+      // Live detail is best-effort; the check itself still runs.
+    }
+    try {
+      const res = await checkProfile(input, activePlatform, progressId);
       checkResult = res;
       checkInputUsed = input;
       checkPlatformUsed = activePlatform;
@@ -168,7 +184,11 @@
       checkError = `${$t('nami.check_failed')} ${errorMessage(err, '')}`.trim();
       console.error(err);
     } finally {
+      try {
+        unlisten?.();
+      } catch {}
       checking = false;
+      checkProgressId = null;
     }
   }
 
@@ -282,10 +302,12 @@
         success: boolean,
         message: string,
         files: number,
-        opts?: { totalUnverified?: boolean; partial?: boolean },
+        opts?: { totalUnverified?: boolean; partial?: boolean; filesSkipped?: number; filesFailed?: number },
       ) {
         const finalInfo = deriveNamiProgress(info, {
           files_landed: files,
+          files_skipped: opts?.filesSkipped,
+          files_failed: opts?.filesFailed,
           total_unverified: opts?.totalUnverified,
           stage: 'finishing',
         }, { finished: true }).info;
@@ -365,6 +387,8 @@
       citizen.finish(res.success, res.message || '', res.files_downloaded, {
         totalUnverified: res.total_unverified,
         partial: isPartialResult(res),
+        filesSkipped: res.files_skipped,
+        filesFailed: res.files_failed,
       });
       if (res.total_unverified && !isPartialResult(res)) {
         delete lastPullResults[profile.url];
@@ -398,6 +422,8 @@
       } catch {}
       delete livePulls[profile.url];
       syncingProfileUrl = null;
+      // Row truth after EVERY outcome, not only success.
+      await loadPlatformProfiles();
     }
   }
 
@@ -591,7 +617,21 @@
     {#if checking}
       <div class="pm-check-status" role="status">
         <div class="spinner"></div>
-        <span>{$t('nami.check_counting')}</span>
+        <span>
+          {$t('nami.check_counting')}
+          {#if checkLive}
+            — {namiLiveSegments(checkLive).join(' · ')}
+          {/if}
+        </span>
+        {#if checkProgressId}
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost"
+            onclick={() => checkProgressId && cancelDownload(checkProgressId)}
+          >
+            {$t('common.cancel')}
+          </button>
+        {/if}
       </div>
     {:else if checkError}
       <div class="notice notice-danger" role="alert">

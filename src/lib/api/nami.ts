@@ -115,6 +115,13 @@ export interface DownloadProgress {
   percent?: number | null;
   /** Round 9: counting was cut short; totals must not be trusted/shown. */
   total_unverified?: boolean;
+  /** Round 10 live counting detail. */
+  stage_key?: string | null;
+  page?: number | null;
+  attempt?: number | null;
+  attempt_total?: number | null;
+  posts_counted?: number | null;
+  files_found?: number | null;
 }
 
 export interface AppSettings {
@@ -188,6 +195,27 @@ export async function runGalleryDlDownload(
 
 export async function cancelDownload(downloadId: string): Promise<string> {
   return await invoke<string>('nami_cancel_download', { downloadId });
+}
+
+/** Round 10: pause/resume/cancel-all that reach Nami pull workers. */
+export async function pauseNamiDownload(downloadId: string): Promise<string> {
+  return await invoke<string>('nami_pause_download', { downloadId });
+}
+
+export async function resumeNamiDownload(downloadId: string): Promise<string> {
+  return await invoke<string>('nami_resume_download', { downloadId });
+}
+
+export async function cancelAllNamiDownloads(): Promise<string[]> {
+  return await invoke<string[]>('nami_cancel_all_downloads');
+}
+
+export async function pauseAllNamiDownloads(): Promise<string[]> {
+  return await invoke<string[]>('nami_pause_all_downloads');
+}
+
+export async function resumeAllNamiDownloads(): Promise<string[]> {
+  return await invoke<string[]>('nami_resume_all_downloads');
 }
 
 /**
@@ -307,6 +335,8 @@ export interface PullResult {
   resume_recommended?: boolean;
   /** Round 9: see DownloadResult.total_unverified. */
   total_unverified?: boolean;
+  files_skipped?: number;
+  files_failed?: number;
 }
 
 export interface PullBatchProgress {
@@ -432,8 +462,16 @@ export interface ProfileCheck {
   message: string;
 }
 
-export async function checkProfile(input: string, platform: string): Promise<ProfileCheck> {
-  return await invoke<ProfileCheck>('nami_check_profile', { input, platform });
+export async function checkProfile(
+  input: string,
+  platform: string,
+  progressId?: string
+): Promise<ProfileCheck> {
+  return await invoke<ProfileCheck>('nami_check_profile', {
+    input,
+    platform,
+    progressId: progressId ?? null
+  });
 }
 
 /** Forget a stored check result (the Clear door of check/clear). */

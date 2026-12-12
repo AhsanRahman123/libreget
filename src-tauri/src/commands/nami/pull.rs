@@ -35,6 +35,12 @@ pub struct PullResult {
     /// Round 9: finished but total unverified — success with note.
     #[serde(default)]
     pub total_unverified: bool,
+    /// Round 10 final accounting: true skipped/failed totals, so
+    /// the card never keeps a throttled live value (50 vs 56).
+    #[serde(default)]
+    pub files_skipped: u32,
+    #[serde(default)]
+    pub files_failed: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -146,6 +152,12 @@ pub async fn pull_single_creator(
         resume_recommended,
         failed_ids: dl_result.failed_ids.clone(),
         total_unverified: dl_result.total_unverified,
+        files_skipped: dl_result
+            .stages
+            .iter()
+            .filter_map(|s| s.skipped_count)
+            .sum(),
+        files_failed: dl_result.failed_count,
     })
 }
 
@@ -262,6 +274,8 @@ pub async fn pull_all_creators(
                     resume_recommended: false,
                     failed_ids: Vec::new(),
                     total_unverified: false,
+                    files_skipped: 0,
+                    files_failed: 0,
                 });
             }
         }
@@ -300,6 +314,8 @@ mod tests {
             resume_recommended: partial,
             failed_ids: Vec::new(),
             total_unverified: false,
+            files_skipped: 0,
+            files_failed: 0,
         }
     }
 

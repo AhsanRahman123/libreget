@@ -117,6 +117,13 @@ export type NamiPullInfo = {
    * is complete-with-a-note, never Error.
    */
   totalUnverified: boolean;
+  /** Round 10 live counting detail. */
+  stageKey: string | null;
+  page: number | null;
+  attempt: number | null;
+  attemptTotal: number | null;
+  postsCounted: number;
+  filesFound: number;
 };
 
 /** Loose payload shape: new round-8 fields plus the legacy names. */
@@ -138,6 +145,12 @@ export type NamiProgressPayload = {
   percent?: number | null;
   message?: string | null;
   total_unverified?: boolean | null;
+  stage_key?: string | null;
+  page?: number | null;
+  attempt?: number | null;
+  attempt_total?: number | null;
+  posts_counted?: number | null;
+  files_found?: number | null;
 };
 
 function countOrNull(v: number | null | undefined): number | null {
@@ -201,7 +214,55 @@ export function mergeNamiPullInfo(
         ? payload.message.trim()
         : (prev?.message ?? null),
     totalUnverified,
+    stageKey: payload.stage_key ?? prev?.stageKey ?? null,
+    // Page resets when a new counting attempt starts.
+    page:
+      countOrNull(payload.attempt) !== null &&
+      countOrNull(payload.attempt) !== (prev?.attempt ?? null) &&
+      countOrNull(payload.page) === null
+        ? null
+        : (countOrNull(payload.page) ?? prev?.page ?? null),
+    attempt: countOrNull(payload.attempt) ?? prev?.attempt ?? null,
+    attemptTotal: countOrNull(payload.attempt_total) ?? prev?.attemptTotal ?? null,
+    postsCounted: Math.max(prev?.postsCounted ?? 0, countOrZero(payload.posts_counted)),
+    filesFound: Math.max(prev?.filesFound ?? 0, countOrZero(payload.files_found)),
   };
+}
+
+/**
+ * Round 10 live segments: what the app is doing right now, in
+ * plain words — stage, attempt, page, counted/checked, landed/
+ * skipped/failed, left (only with a verified total), current
+ * file, latest message. Shared by pull card and checker so no
+ * surface ever shows a bare spinner again.
+ */
+export function namiLiveSegments(info: NamiPullInfo | null | undefined): string[] {
+  if (!info) return [];
+  const seg: string[] = [];
+  if (info.stageIndex !== null && info.stageTotal !== null && info.stageTotal > 1) {
+    seg.push(`Stage ${info.stageIndex} of ${info.stageTotal}`);
+  }
+  if (info.attempt !== null && info.attemptTotal !== null && info.attemptTotal > 1) {
+    seg.push(`attempt ${info.attempt} of ${info.attemptTotal}`);
+  }
+  if (info.page !== null) seg.push(`page ${info.page}`);
+  const counted = Math.max(info.postsCounted, info.postsChecked);
+  if (info.postsTotal !== null) {
+    seg.push(`${counted} of ${info.postsTotal} posts checked`);
+    const left = Math.max(0, info.postsTotal - counted);
+    if (left > 0) seg.push(`${left} left`);
+  } else if (counted > 0) {
+    seg.push(`${counted} posts counted so far`);
+  }
+  if (info.filesFound > 0) seg.push(`${info.filesFound} files found`);
+  if (info.filesLanded > 0) seg.push(`${info.filesLanded} downloaded`);
+  if (info.filesSkipped > 0) seg.push(`${info.filesSkipped} already downloaded`);
+  if (info.filesFailed > 0) seg.push(`${info.filesFailed} failed`);
+  if (info.currentFile) seg.push(`Now: ${info.currentFile}`);
+  if (info.message && !seg.some((x) => info.message!.includes(x))) {
+    seg.push(info.message);
+  }
+  return seg;
 }
 
 export type NamiDerived = {
@@ -268,7 +329,27 @@ export function deriveNamiProgress(
  * "Downloading"). Returns an i18n key, or null when the raw stage
  * text itself should be shown (unknown stage — say what it is).
  */
-export function namiStageKey(stage: string | null | undefined): string | null {
+export function namiStageKey(
+  stage: string | null | undefined,
+  stageKey?: string | null,
+): string | null {
+  // Round 10: backend stage_key is authoritative; regex is fallback.
+  switch (stageKey) {
+    case "checking_posts":
+      return "nami.stage_checking_profile";
+    case "downloading_photos":
+      return "nami.stage_downloading_photos";
+    case "downloading_videos":
+      return "nami.stage_downloading_videos";
+    case "downloading_stories":
+      return "nami.stage_downloading_stories";
+    case "downloading_highlights":
+      return "nami.stage_downloading_highlights";
+    case "retrying_stage":
+      return "nami.stage_rechecking";
+    case "finishing":
+      return "nami.stage_finishing";
+  }
   if (!stage) return "nami.stage_checking_profile";
   const s = stage.toLowerCase();
   if (/recheck|skip|already|archive|existing/.test(s)) {
