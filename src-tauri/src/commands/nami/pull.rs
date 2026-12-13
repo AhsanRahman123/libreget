@@ -41,6 +41,30 @@ pub struct PullResult {
     pub files_skipped: u32,
     #[serde(default)]
     pub files_failed: u32,
+    // ── Round 11 frontend contract (camelCase, additive) ─────
+    /// "verified" | "failed" | "skipped_fast_recheck" |
+    /// "running" | "not_run". Counting-cut wording is allowed
+    /// ONLY when this is "failed".
+    #[serde(default = "dispatcher::counting_not_run", rename = "countingState")]
+    pub counting_state: String,
+    #[serde(default, rename = "postsTotal")]
+    pub posts_total: Option<u32>,
+    #[serde(default, rename = "filesTotal")]
+    pub files_total: Option<u32>,
+    /// Fast recheck: newest posts actually looked at.
+    #[serde(default, rename = "checkedNewest")]
+    pub checked_newest: Option<u32>,
+    #[serde(default, rename = "stoppedEarly")]
+    pub stopped_early: bool,
+    /// Media files on disk for this profile after the pull.
+    #[serde(default, rename = "totalOnDisk")]
+    pub total_on_disk: Option<u32>,
+    #[serde(default, rename = "filesDownloaded")]
+    pub files_downloaded_camel: u32,
+    #[serde(default, rename = "filesSkipped")]
+    pub files_skipped_camel: u32,
+    #[serde(default, rename = "filesFailed")]
+    pub files_failed_camel: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -158,6 +182,15 @@ pub async fn pull_single_creator(
             .filter_map(|s| s.skipped_count)
             .sum(),
         files_failed: dl_result.failed_count,
+        counting_state: dl_result.counting_state.clone(),
+        posts_total: dl_result.posts_total,
+        files_total: dl_result.files_total,
+        checked_newest: dl_result.checked_newest,
+        stopped_early: dl_result.stopped_early,
+        total_on_disk: dl_result.total_on_disk,
+        files_downloaded_camel: dl_result.files_count,
+        files_skipped_camel: dl_result.skipped_count.unwrap_or(0),
+        files_failed_camel: dl_result.failed_count,
     })
 }
 
@@ -276,6 +309,15 @@ pub async fn pull_all_creators(
                     total_unverified: false,
                     files_skipped: 0,
                     files_failed: 0,
+                    counting_state: dispatcher::counting_not_run(),
+                    posts_total: None,
+                    files_total: None,
+                    checked_newest: None,
+                    stopped_early: false,
+                    total_on_disk: None,
+                    files_downloaded_camel: 0,
+                    files_skipped_camel: 0,
+                    files_failed_camel: 0,
                 });
             }
         }
@@ -316,6 +358,15 @@ mod tests {
             total_unverified: false,
             files_skipped: 0,
             files_failed: 0,
+            counting_state: dispatcher::counting_not_run(),
+            posts_total: None,
+            files_total: None,
+            checked_newest: None,
+            stopped_early: false,
+            total_on_disk: None,
+            files_downloaded_camel: 0,
+            files_skipped_camel: 0,
+            files_failed_camel: 0,
         }
     }
 

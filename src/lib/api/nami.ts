@@ -89,6 +89,20 @@ export interface DownloadResult {
    * card is complete with a plain note — never red Error styling.
    */
   total_unverified?: boolean;
+  /** FIXED11 counting contract (all optional/defensive). */
+  countingState?: string | null;
+  counting_state?: string | null;
+  postsTotal?: number | null;
+  filesTotal?: number | null;
+  checkedNewest?: number | null;
+  checked_newest?: number | null;
+  stoppedEarly?: boolean | null;
+  stopped_early?: boolean | null;
+  totalOnDisk?: number | null;
+  total_on_disk?: number | null;
+  filesDownloaded?: number | null;
+  filesSkipped?: number | null;
+  filesFailed?: number | null;
 }
 
 export interface DownloadProgress {
@@ -122,6 +136,20 @@ export interface DownloadProgress {
   attempt_total?: number | null;
   posts_counted?: number | null;
   files_found?: number | null;
+  /** FIXED11 counting contract (all optional/defensive). */
+  countingState?: string | null;
+  counting_state?: string | null;
+  postsTotal?: number | null;
+  filesTotal?: number | null;
+  checkedNewest?: number | null;
+  checked_newest?: number | null;
+  stoppedEarly?: boolean | null;
+  stopped_early?: boolean | null;
+  totalOnDisk?: number | null;
+  total_on_disk?: number | null;
+  filesDownloaded?: number | null;
+  filesSkipped?: number | null;
+  filesFailed?: number | null;
 }
 
 export interface AppSettings {
@@ -337,6 +365,20 @@ export interface PullResult {
   total_unverified?: boolean;
   files_skipped?: number;
   files_failed?: number;
+  /** FIXED11 counting contract (all optional/defensive). */
+  countingState?: string | null;
+  counting_state?: string | null;
+  postsTotal?: number | null;
+  filesTotal?: number | null;
+  checkedNewest?: number | null;
+  checked_newest?: number | null;
+  stoppedEarly?: boolean | null;
+  stopped_early?: boolean | null;
+  totalOnDisk?: number | null;
+  total_on_disk?: number | null;
+  filesDownloaded?: number | null;
+  filesSkipped?: number | null;
+  filesFailed?: number | null;
 }
 
 export interface PullBatchProgress {

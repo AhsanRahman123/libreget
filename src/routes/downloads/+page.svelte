@@ -18,6 +18,10 @@
     markGenericPaused,
     markGenericCancelled,
     markGenericRestored,
+    markGenericResumed,
+    restoreClearedDownloads,
+    selectClearFinished,
+    type DownloadItem,
     type CourseDownloadItem,
     type GenericDownloadItem,
     type QueueKind,
@@ -26,7 +30,6 @@
   import { getDownloadStats } from "$lib/stores/download-stats.svelte";
   import {
     clearScopeForFilter,
-    countForClearScope,
     loadDownloadSortState,
     nextSortState,
     saveDownloadSortState,
@@ -38,6 +41,7 @@
   import UndoCancelBar from "$components/downloads/UndoCancelBar.svelte";
   import {
     progressBarState,
+    namiCountingWording,
     namiFinalSummary,
     namiLiveSegments,
     namiStageKey,
@@ -538,6 +542,7 @@
         return true;
       } catch (e: any) {
         setTelegramTransferPaused(tgKey, false);
+        markGenericResumed(id);
         if (!quiet) {
           const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
           showToast("error", msg);
@@ -548,11 +553,15 @@
     const item = getDownloads().get(id);
     if (item?.kind === "generic" && item.namiPull && item.externalKey) {
       // Round 10: pause the actual pull worker, not the queue.
+      // Optimistic: card says Paused in the same tick; a backend
+      // error puts it back to Downloading with a toast (truth, not
+      // a stuck label either way).
+      markGenericPaused(id);
       try {
         await pauseNamiDownload(item.externalKey);
-        markGenericPaused(id);
         return true;
       } catch (e: any) {
+        markGenericResumed(id);
         if (!quiet) {
           const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
           showToast("error", msg);
@@ -565,6 +574,7 @@
       await invoke("pause_download", { downloadId: id });
       return true;
     } catch (e: any) {
+      markGenericResumed(id);
       if (!quiet) {
         const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
         showToast("error", msg);
@@ -577,12 +587,14 @@
     const tgKey = telegramKeyFor(id);
     if (tgKey) {
       setTelegramTransferPaused(tgKey, false);
+      markGenericResumed(id);
       try {
         const ok = await telegramResumeTransfer(tgKey);
         if (!ok) throw new Error($t("common.error") as string);
         return true;
       } catch (e: any) {
         setTelegramTransferPaused(tgKey, true);
+        markGenericPaused(id);
         if (!quiet) {
           const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
           showToast("error", msg);
@@ -592,11 +604,16 @@
     }
     const item = getDownloads().get(id);
     if (item?.kind === "generic" && item.namiPull && item.externalKey) {
+      // FIXED11: card returns to Downloading in the same tick as
+      // the click (it used to stay Paused forever: the restore
+      // helper ignored paused cards and progress upserts keep a
+      // paused status). Backend error -> back to Paused + toast.
+      markGenericResumed(id);
       try {
         await resumeNamiDownload(item.externalKey);
-        markGenericRestored(id);
         return true;
       } catch (e: any) {
+        markGenericPaused(id);
         if (!quiet) {
           const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
           showToast("error", msg);
@@ -604,10 +621,12 @@
         return false;
       }
     }
+    markGenericResumed(id);
     try {
       await invoke("resume_download", { downloadId: id });
       return true;
     } catch (e: any) {
+      markGenericPaused(id);
       if (!quiet) {
         const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
         showToast("error", msg);
@@ -803,12 +822,18 @@
     }
   }
 
+  // FIXED11 clear-undo snapshot: the exact cards the trash removed,
+  // restorable until dismissed (two-way doors).
+  let clearedSnapshot = $state<DownloadItem[]>([]);
+
   async function clearFinished() {
-    // Section-wise clear (ITEM 13i): the scope follows the ACTIVE filter and
-    // the confirm dialog names the scope and the exact count from the
-    // current store list.
+    // Trash = clear FINISHED only (complete/failed/cancelled in the
+    // active section's scope). Active, paused and queued cards are
+    // never selected, History is never touched by this button, and
+    // the confirm names the exact count before anything happens.
     const scope = clearScopeForFilter(statusFilter);
-    const count = countForClearScope([...getDownloads().values()], scope);
+    const targets = selectClearFinished([...getDownloads().values()], scope);
+    const count = targets.length;
     if (count === 0) return;
     const confirmKey =
       scope === "failed"
@@ -817,20 +842,37 @@
           ? "downloads.clear_confirm_completed"
           : "downloads.clear_confirm_all";
     if (!confirm($t(confirmKey, { count }))) return;
+    // Remove locally first and snapshot the exact cards: the
+    // backend's post-clear queue sync would otherwise delete them
+    // before Undo could remember them. Tombstones in the store
+    // stop any lagging snapshot resurrecting them.
+    const removed = clearFinishedLocal(scope);
     try {
       await invoke("clear_finished_downloads", { scope });
     } catch (e: any) {
+      restoreClearedDownloads(removed);
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
       return;
     }
-    // The backend emits fresh queue state after clearing (the re-sync);
-    // mirror the SAME scope locally for items the queue does not track
-    // (courses) — never remove anything outside the scope.
-    clearFinishedLocal(scope);
+    clearedSnapshot = removed;
+  }
+
+  function undoClearFinished() {
+    if (clearedSnapshot.length === 0) return;
+    restoreClearedDownloads(clearedSnapshot);
+    clearedSnapshot = [];
   }
 
   async function pauseAll() {
+    const wasActiveItems = [...getDownloads().values()].filter(
+      (i) => i.status === "downloading" || i.status === "seeding",
+    );
+    const wasActive = wasActiveItems.map((i) => i.id);
+    const wasActiveGeneric = wasActiveItems
+      .filter((i) => i.kind === "generic" && !i.namiPull && i.platform !== "telegram")
+      .map((i) => i.id);
+    for (const id of wasActive) markGenericPaused(id);
     try {
       const keys = await pauseAllNamiDownloads();
       for (const item of getDownloads().values()) {
@@ -850,19 +892,25 @@
     try {
       await invoke("pause_all_downloads");
     } catch (e: any) {
+      for (const id of wasActiveGeneric) markGenericResumed(id);
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
     }
   }
 
   async function resumeAll() {
+    // Every paused card returns to Downloading in the same tick;
+    // a backend failure puts them back to Paused with a toast.
+    const wasPausedItems = [...getDownloads().values()].filter(
+      (i) => i.status === "paused",
+    );
+    const wasPaused = wasPausedItems.map((i) => i.id);
+    const wasPausedGeneric = wasPausedItems
+      .filter((i) => i.kind === "generic" && !i.namiPull && i.platform !== "telegram")
+      .map((i) => i.id);
+    for (const id of wasPaused) markGenericResumed(id);
     try {
-      const keys = await resumeAllNamiDownloads();
-      for (const item of getDownloads().values()) {
-        if (item.kind === "generic" && item.externalKey && keys.includes(item.externalKey)) {
-          markGenericRestored(item.id);
-        }
-      }
+      await resumeAllNamiDownloads();
     } catch {
       // No Nami pull paused.
     }
@@ -875,6 +923,7 @@
     try {
       await invoke("resume_all_downloads");
     } catch (e: any) {
+      for (const id of wasPausedGeneric) markGenericPaused(id);
       const msg = typeof e === "string" ? e : e.message ?? $t("common.error");
       showToast("error", msg);
     }
@@ -1326,6 +1375,13 @@
     <!-- Round 6 (item 4) + round 8 (finding 68): the shared Undo
          bar for the most recent cancel, wherever it was made. -->
     <UndoCancelBar onUndo={undoCancel} />
+    {#if clearedSnapshot.length > 0}
+      <div class="undo-bar" role="status">
+        <span class="undo-bar-text">Removed {clearedSnapshot.length} finished {clearedSnapshot.length === 1 ? 'download' : 'downloads'}. Active, paused, queued and History were not touched.</span>
+        <button type="button" class="bulk-btn" onclick={undoClearFinished}>{$t('downloads.undo')}</button>
+        <button type="button" class="undo-bar-close" aria-label={$t('downloads.cancel_all_keep')} onclick={() => (clearedSnapshot = [])}>×</button>
+      </div>
+    {/if}
 
     <div class="download-list">
       {#if showSection.active}
@@ -2043,9 +2099,9 @@
                 <span class="eta-pill">ETA {formatEta(item.etaSeconds)}</span>
               {/if}
             </div>
-            {#if item.status === "downloading" && nami}
+            {#if (item.status === "downloading" || item.status === "paused") && nami}
               <div class="nami-current" role="status">
-                {namiLiveSegments(nami).join(" · ")}
+                {item.status === "paused" ? "Paused — " : ""}{namiLiveSegments(nami).join(" · ")}
               </div>
             {/if}
             {#if nami?.currentFile && item.status === "downloading"}
@@ -2055,29 +2111,43 @@
             {/if}
             {#if item.status === "complete" || item.status === "error" || item.status === "cancelled"}
               {@const summary = namiFinalSummary(nami)}
+              {@const wording = namiCountingWording(nami, profileCheckPlatformLabel(item.platform) || platformLabel(item.platform))}
               {#if summary}
                 <div class="nami-final">
-                  {#if summary.postsTotal !== null}
-                    <span>{$t('nami.final_posts', { total: summary.postsTotal })}</span>
+                  {#if wording?.kind === "fast_recheck"}
+                    <!-- Fast recheck: say what happened; the early-stop
+                         count is NOT the already-downloaded total. -->
+                    <div class="nami-total-unverified" role="note">{wording.text}</div>
+                  {:else}
+                    {#if summary.postsTotal !== null}
+                      <span>{$t('nami.final_posts', { total: summary.postsTotal })}</span>
+                      <span class="stats-sep">&middot;</span>
+                    {:else if summary.postsChecked !== null}
+                      <span>{$t('nami.live_checked', { count: summary.postsChecked })}</span>
+                      <span class="stats-sep">&middot;</span>
+                    {/if}
+                    {#if summary.filesTotal !== null}
+                      <span>{summary.filesTotal} files in total</span>
+                      <span class="stats-sep">&middot;</span>
+                    {/if}
+                    <span>{$t('nami.live_landed', { count: summary.filesLanded })}</span>
                     <span class="stats-sep">&middot;</span>
-                  {:else if summary.postsChecked !== null}
-                    <span>{$t('nami.live_checked', { count: summary.postsChecked })}</span>
+                    <span>{$t('nami.live_skipped', { count: summary.filesSkipped })}</span>
                     <span class="stats-sep">&middot;</span>
-                  {/if}
-                  <span>{$t('nami.live_landed', { count: summary.filesLanded })}</span>
-                  <span class="stats-sep">&middot;</span>
-                  <span>{$t('nami.live_skipped', { count: summary.filesSkipped })}</span>
-                  <span class="stats-sep">&middot;</span>
-                  <span>{$t('nami.live_failed', { count: summary.filesFailed })}</span>
-                  {#if summary.failedIds.length > 0}
-                    <div class="nami-failed-ids" title={summary.failedIds.join(', ')}>
-                      {$t('nami.final_failed_ids', { ids: summary.failedIds.join(', ') })}
-                    </div>
-                  {/if}
-                  {#if summary.totalUnverified && item.status === "complete"}
-                    <div class="nami-total-unverified" role="note">
-                      {$t('nami.total_unverified_note', { platform: profileCheckPlatformLabel(item.platform) || platformLabel(item.platform) })}
-                    </div>
+                    <span>{$t('nami.live_failed', { count: summary.filesFailed })}</span>
+                    {#if summary.failedIds.length > 0}
+                      <div class="nami-failed-ids" title={summary.failedIds.join(', ')}>
+                        {$t('nami.final_failed_ids', { ids: summary.failedIds.join(', ') })}
+                      </div>
+                    {/if}
+                    {#if wording?.kind === "verified"}
+                      <div class="nami-total-unverified" role="note">{wording.text}</div>
+                    {:else if summary.showCountingCutNote && item.status === "complete"}
+                      <!-- Counting-cut note ONLY when counting failed. -->
+                      <div class="nami-total-unverified" role="note">
+                        {$t('nami.total_unverified_note', { platform: profileCheckPlatformLabel(item.platform) || platformLabel(item.platform) })}
+                      </div>
+                    {/if}
                   {/if}
                 </div>
               {/if}
@@ -3396,5 +3466,29 @@
   .progress-fill.indeterminate-static {
     width: 30% !important;
     opacity: 0.45;
+  }
+
+  .undo-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--fill-1);
+    box-shadow: inset 0 0 0 2px var(--accent, var(--content-border));
+  }
+  .undo-bar-text {
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+  }
+  .undo-bar-close {
+    margin-left: auto;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--text-md);
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 var(--space-1);
   }
 </style>

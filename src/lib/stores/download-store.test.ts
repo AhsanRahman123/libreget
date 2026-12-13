@@ -176,3 +176,111 @@ describe("undo-restored truth (round 7)", () => {
     store.removeDownload(id);
   });
 });
+
+describe("FIXED11 resume restores the live card", () => {
+  it("pause -> resume -> pause is two-way and progress flows after resume", () => {
+    const id = 930;
+    store.registerGenericDownload(id, "@tylee.2k — tiktok profile", "tiktok", null, "tylee.2k", "image", false, {
+      status: "downloading",
+      externalKey: "pull-930",
+      namiPull: true,
+    });
+    store.markGenericPaused(id);
+    expect(store.getDownloads().get(id)?.status).toBe("paused");
+    // Stale progress while paused must not flip the card back.
+    store.upsertGenericProgress(id, "@tylee.2k", "tiktok", 66, 0, 0, null, "videos", null, {
+      namiPull: true,
+      nami: undefined,
+    });
+    expect(store.getDownloads().get(id)?.status).toBe("paused");
+
+    store.markGenericResumed(id);
+    expect(store.getDownloads().get(id)?.status).toBe("downloading");
+
+    store.markGenericPaused(id);
+    expect(store.getDownloads().get(id)?.status).toBe("paused");
+    // The old resume path (markGenericRestored) also un-pauses now.
+    store.markGenericRestored(id);
+    expect(store.getDownloads().get(id)?.status).toBe("downloading");
+    store.removeDownload(id);
+  });
+
+  it("sync snapshot keeps externalKey and derives pull percent from files, not backend percent", () => {
+    const id = 931;
+    store.registerGenericDownload(id, "@rrr54964 — tiktok profile", "tiktok", null, null, "image", false, {
+      status: "paused",
+      externalKey: "pull-931",
+      namiPull: true,
+    });
+    store.syncQueueState([
+      {
+        ...queueItem(id),
+        status: { type: "Paused" as const },
+        percent: 66,
+        nami_pull: true,
+        countingState: "verified",
+        postsTotal: 138,
+        filesTotal: 140,
+        filesDownloaded: 2,
+      } as never,
+    ]);
+    const item = store.getDownloads().get(id);
+    expect(item?.status).toBe("paused");
+    expect(item?.percent).toBeCloseTo((2 / 140) * 100, 5);
+    expect(item?.kind === "generic" ? item.externalKey : null).toBe("pull-931");
+    store.markGenericResumed(id);
+    expect(store.getDownloads().get(id)?.status).toBe("downloading");
+    store.removeDownload(id);
+  });
+});
+
+describe("FIXED11 trash clears finished only, with Undo", () => {
+  it("selection never includes active, paused, queued or seeding", () => {
+    const items = [
+      { status: "downloading" as const },
+      { status: "paused" as const },
+      { status: "queued" as const },
+      { status: "seeding" as const },
+      { status: "complete" as const },
+      { status: "error" as const },
+      { status: "cancelled" as const },
+    ];
+    expect(store.selectClearFinished(items, "all").map((i) => i.status)).toEqual([
+      "complete",
+      "error",
+      "cancelled",
+    ]);
+    expect(store.selectClearFinished(items, "completed")).toHaveLength(1);
+    expect(store.selectClearFinished(items, "failed")).toHaveLength(1);
+  });
+
+  it("clear removes only finished, snapshot restores them, snapshot cannot resurrect before Undo", () => {
+    const mk = (id: number, status: string) =>
+      ({ ...queueItem(id), status: { type: status } }) as never;
+    store.syncQueueState([
+      mk(940, "Active"),
+      mk(941, "Paused"),
+      mk(942, "Queued"),
+      mk(943, "Complete"),
+      mk(944, "Error"),
+    ]);
+    const removed = store.clearFinished("all");
+    expect(removed.map((i) => i.id).sort()).toEqual([943, 944]);
+    expect([...store.getDownloads().keys()].sort()).toEqual([940, 941, 942]);
+
+    // A lagging backend snapshot still carrying the cleared cards
+    // must not bring them back before Undo is pressed.
+    store.syncQueueState([mk(940, "Active"), mk(941, "Paused"), mk(942, "Queued"), mk(943, "Complete"), mk(944, "Error")]);
+    expect(store.getDownloads().has(943)).toBe(false);
+    expect(store.getDownloads().has(944)).toBe(false);
+
+    expect(store.restoreClearedDownloads(removed)).toBe(2);
+    expect(store.getDownloads().get(943)?.status).toBe("complete");
+    expect(store.getDownloads().get(944)?.status).toBe("error");
+    // Restored cards survive a queue snapshot that no longer holds them.
+    store.syncQueueState([mk(940, "Active"), mk(941, "Paused"), mk(942, "Queued")]);
+    expect(store.getDownloads().has(943)).toBe(true);
+    store.removeDownload(943);
+    store.removeDownload(944);
+  });
+});

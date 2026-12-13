@@ -1,6 +1,7 @@
 import {
   mergeNamiPullInfo,
   monotonicPercent,
+  namiPercent,
   normalizePercent,
   type MaybePercent,
   type NamiProgressPayload,
@@ -143,6 +144,8 @@ const SPEED_HISTORY_MAX = 60;
 let downloads = $state(new Map<number, DownloadItem>());
 const speedHistory = new Map<number, SpeedPoint[]>();
 const suppressedGenericIds = new Set<number>();
+/** Ids the user removed/cleared: queue snapshots must not re-add them. */
+const userRemovedGenericIds = new Set<number>();
 let flushScheduled = false;
 
 function pushSpeedPoint(id: number, bps: number) {
@@ -302,24 +305,69 @@ export function markComplete(courseName: string, success: boolean, error?: strin
  * "completed" → complete only, "failed" → error only (cancelled is NOT
  * failed), "all" → complete + error + cancelled.
  */
-export function clearFinished(scope: "completed" | "failed" | "all" = "all") {
-  let changed = false;
+export type ClearFinishedScope = "completed" | "failed" | "all";
+
+/**
+ * FIXED11 clear scope: ONLY finished cards. Active, paused, queued
+ * and seeding are never in scope, whatever the filter says.
+ */
+export function isClearFinishedStatus(
+  status: DownloadStatus,
+  scope: ClearFinishedScope = "all",
+): boolean {
+  if (scope === "completed") return status === "complete";
+  if (scope === "failed") return status === "error";
+  return status === "complete" || status === "error" || status === "cancelled";
+}
+
+export function selectClearFinished<T extends { status: DownloadStatus }>(
+  items: readonly T[],
+  scope: ClearFinishedScope = "all",
+): T[] {
+  return items.filter((item) => isClearFinishedStatus(item.status, scope));
+}
+
+/**
+ * Remove the scoped finished cards locally and return them, so the
+ * caller can offer Undo (two-way doors: clear must be reversible).
+ */
+export function clearFinished(
+  scope: ClearFinishedScope = "all",
+): DownloadItem[] {
+  const removed: DownloadItem[] = [];
   for (const [id, item] of downloads) {
-    const inScope =
-      scope === "all"
-        ? item.status === "complete" || item.status === "error" || item.status === "cancelled"
-        : scope === "completed"
-          ? item.status === "complete"
-          : item.status === "error";
-    if (inScope) {
+    if (isClearFinishedStatus(item.status, scope)) {
       downloads.delete(id);
       clearSpeedHistory(id);
-      changed = true;
+      // Tombstone: a lagging queue snapshot must not resurrect a
+      // card the user just cleared (see syncQueueState).
+      if (item.kind === "generic") userRemovedGenericIds.add(id);
+      removed.push(item);
     }
   }
-  if (changed) {
-    flushNow();
+  if (removed.length > 0) flushNow();
+  return removed;
+}
+
+/**
+ * Undo a clear: put the exact cleared cards back. Restored generic
+ * cards are marked external so a queue snapshot that no longer
+ * holds them (the backend clear already ran) cannot wipe them.
+ */
+export function restoreClearedDownloads(items: readonly DownloadItem[]): number {
+  let restored = 0;
+  for (const item of items) {
+    if (downloads.has(item.id)) continue;
+    userRemovedGenericIds.delete(item.id);
+    suppressedGenericIds.delete(item.id);
+    downloads.set(
+      item.id,
+      item.kind === "generic" ? { ...item, external: true } : item,
+    );
+    restored++;
   }
+  if (restored > 0) flushNow();
+  return restored;
 }
 
 export function getFinishedCount(): number {
@@ -381,6 +429,22 @@ type QueueItemInfo = {
   current_file?: string | null;
   /** Round 9: counting was cut short; totals unverified. */
   total_unverified?: boolean | null;
+  /** FIXED11 counting contract (camelCase, all optional). */
+  countingState?: string | null;
+  counting_state?: string | null;
+  postsTotal?: number | null;
+  filesTotal?: number | null;
+  checkedNewest?: number | null;
+  checked_newest?: number | null;
+  stoppedEarly?: boolean | null;
+  stopped_early?: boolean | null;
+  totalOnDisk?: number | null;
+  total_on_disk?: number | null;
+  filesDownloaded?: number | null;
+  filesSkipped?: number | null;
+  filesFailed?: number | null;
+  external_key?: string | null;
+  externalKey?: string | null;
 };
 
 /** Extract Nami accounting from a queue item, if it carries any. */
@@ -400,11 +464,21 @@ function namiInfoFromQueueItem(
     current_file: qi.current_file,
     total_unverified: qi.total_unverified,
     percent: qi.percent,
+    countingState: qi.countingState ?? qi.counting_state,
+    postsTotal: qi.postsTotal,
+    filesTotal: qi.filesTotal,
+    checkedNewest: qi.checkedNewest ?? qi.checked_newest,
+    stoppedEarly: qi.stoppedEarly ?? qi.stopped_early,
+    totalOnDisk: qi.totalOnDisk ?? qi.total_on_disk,
+    filesDownloaded: qi.filesDownloaded,
+    filesSkipped: qi.filesSkipped,
+    filesFailed: qi.filesFailed,
   };
   const hasFlat = [
     qi.stage, qi.posts_total, qi.posts_checked, qi.files_total,
     qi.files_landed, qi.files_skipped, qi.files_failed, qi.current_file,
-    qi.total_unverified,
+    qi.total_unverified, qi.countingState, qi.counting_state,
+    qi.checkedNewest, qi.totalOnDisk,
   ].some((v) => v !== null && v !== undefined);
   if (!qi.nami && !hasFlat && !qi.nami_pull) return prev ?? null;
   return mergeNamiPullInfo(prev, { ...flat, ...(qi.nami ?? {}) });
@@ -465,6 +539,9 @@ export function syncQueueState(items: QueueItemInfo[]) {
   }
 
   for (const qi of items) {
+    // A card the user removed/cleared stays removed even if a
+    // lagging snapshot still carries it.
+    if (userRemovedGenericIds.has(qi.id)) continue;
     suppressedGenericIds.delete(qi.id);
     const existing = downloads.get(qi.id);
     const prevGeneric = existing?.kind === "generic" ? existing : undefined;
@@ -497,6 +574,8 @@ export function syncQueueState(items: QueueItemInfo[]) {
       ? (prevGeneric && isTerminalStatus(prevGeneric.status) ? prevGeneric.completedAt : lastUpdateAt)
       : undefined;
 
+    const namiInfo = namiInfoFromQueueItem(qi, prevGeneric?.nami);
+    const isNamiPull = qi.nami_pull ?? prevGeneric?.namiPull ?? !!namiInfo;
     downloads.set(qi.id, {
       kind: "generic",
       id: qi.id,
@@ -507,7 +586,12 @@ export function syncQueueState(items: QueueItemInfo[]) {
           ? prevGeneric.percent
           : dlStatus === "complete"
             ? 100
-            : monotonicPercent(prevGeneric?.percent ?? null, normalizePercent(qi.percent), {
+            : isNamiPull
+              ? // FIXED11: pull percent is files accounted / verified
+                // filesTotal only — never the backend percent (it was
+                // the posts-checked share: 66% at 2 of 140 files).
+                namiPercent(namiInfo)
+              : monotonicPercent(prevGeneric?.percent ?? null, normalizePercent(qi.percent), {
                 // Never walk backwards mid-run; a restored/retry item
                 // (was terminal, now running) starts fresh.
                 active:
@@ -548,8 +632,14 @@ export function syncQueueState(items: QueueItemInfo[]) {
       skipReason: qi.skip_reason ?? null,
       warning: qi.warning ?? null,
       originLabel: qi.origin_label ?? null,
-      namiPull: qi.nami_pull ?? prevGeneric?.namiPull ?? false,
-      nami: namiInfoFromQueueItem(qi, prevGeneric?.nami),
+      namiPull: isNamiPull,
+      nami: namiInfo,
+      // Preserve the citizen control key across snapshots: losing it
+      // routed Nami resume to the generic queue command, which
+      // cannot reach the pull worker.
+      externalKey:
+        qi.externalKey ?? qi.external_key ?? prevGeneric?.externalKey ?? null,
+      canPause: prevGeneric?.canPause,
     });
 
     if (dlStatus === "downloading" || dlStatus === "seeding") {
@@ -569,6 +659,7 @@ export function removeDownload(id: number) {
     clearSpeedHistory(id);
     if (item.kind === "generic") {
       suppressedGenericIds.add(id);
+      userRemovedGenericIds.add(id);
     }
     flushNow();
   }
@@ -613,9 +704,35 @@ export function markGenericCancelled(id: number) {
  * the authoritative sync + progress events then flow normally. Stale
  * events still cannot resurrect a card the user merely cancelled.
  */
+/**
+ * FIXED11 resume: a paused card returns to Downloading in the same
+ * tick as the click, keeping its counts and percent so live detail
+ * continues where it left off. (Root cause of the stuck-Paused
+ * card: resume called markGenericRestored, which only un-cancelled
+ * and silently ignored paused cards, while progress upserts keep a
+ * paused status — so nothing ever flipped the card back.)
+ */
+export function markGenericResumed(id: number) {
+  const item = downloads.get(id);
+  if (!item || item.kind !== "generic") return;
+  if (item.status !== "paused" && item.status !== "queued") return;
+  downloads.set(id, {
+    ...item,
+    status: "downloading",
+    error: undefined,
+    completedAt: undefined,
+    lastUpdateAt: Date.now(),
+  });
+  flushNow();
+}
+
 export function markGenericRestored(id: number) {
   const item = downloads.get(id);
   if (!item || item.kind !== "generic") return;
+  if (item.status === "paused") {
+    markGenericResumed(id);
+    return;
+  }
   if (item.status !== "cancelled") return;
   downloads.set(id, {
     ...item,
@@ -706,6 +823,7 @@ export function registerGenericDownload(
   // An explicit registration is a new citizen, not a stale event: it
   // clears any suppression left by an earlier removal of the same id.
   suppressedGenericIds.delete(id);
+  userRemovedGenericIds.delete(id);
   downloads.set(id, {
     kind: "generic",
     id,
@@ -746,7 +864,7 @@ export function upsertGenericProgress(
   extra?: GenericProgressExtra,
 ) {
   const now = Date.now();
-  if (suppressedGenericIds.has(id)) return;
+  if (suppressedGenericIds.has(id) || userRemovedGenericIds.has(id)) return;
   const existing = downloads.get(id);
   const prev = existing?.kind === "generic" ? existing : undefined;
 
@@ -780,9 +898,14 @@ export function upsertGenericProgress(
     id,
     name: title || prev?.name || "",
     platform: platform || prev?.platform || "",
-    percent: monotonicPercent(prev?.percent ?? null, normalizePercent(percent), {
-      active: resolvedStatus === "downloading" && !!prev && !isTerminalStatus(prev.status),
-    }),
+    percent:
+      extra?.nami || extra?.namiPull || prev?.namiPull
+        ? // Pull percent truth lives in namiPercent; a caller-supplied
+          // percent for a pull is never trusted (posts-checked share).
+          namiPercent(extra?.nami ?? prev?.nami)
+        : monotonicPercent(prev?.percent ?? null, normalizePercent(percent), {
+            active: resolvedStatus === "downloading" && !!prev && !isTerminalStatus(prev.status),
+          }),
     speed: effectiveSpeed,
     downloadedBytes,
     totalBytes: totalBytes ?? prev?.totalBytes ?? null,

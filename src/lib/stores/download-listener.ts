@@ -107,6 +107,19 @@ type QueueItemInfo = {
   files_failed?: number | null;
   failed_ids?: readonly (string | number)[] | null;
   current_file?: string | null;
+  countingState?: string | null;
+  counting_state?: string | null;
+  postsTotal?: number | null;
+  filesTotal?: number | null;
+  checkedNewest?: number | null;
+  checked_newest?: number | null;
+  stoppedEarly?: boolean | null;
+  stopped_early?: boolean | null;
+  totalOnDisk?: number | null;
+  total_on_disk?: number | null;
+  filesDownloaded?: number | null;
+  filesSkipped?: number | null;
+  filesFailed?: number | null;
 };
 
 export type BatchFileStatusPayload = {
@@ -153,6 +166,19 @@ type QueueItemProgressPayload = {
   current_file?: string | null;
   total_unverified?: boolean | null;
   file_count?: number | null;
+  countingState?: string | null;
+  counting_state?: string | null;
+  postsTotal?: number | null;
+  filesTotal?: number | null;
+  checkedNewest?: number | null;
+  checked_newest?: number | null;
+  stoppedEarly?: boolean | null;
+  stopped_early?: boolean | null;
+  totalOnDisk?: number | null;
+  total_on_disk?: number | null;
+  filesDownloaded?: number | null;
+  filesSkipped?: number | null;
+  filesFailed?: number | null;
 };
 
 type ConvertProgressPayload = {
@@ -381,11 +407,21 @@ export async function initDownloadListener(): Promise<() => void> {
         current_file: d.current_file,
         total_unverified: d.total_unverified,
         percent: d.percent,
+        countingState: d.countingState ?? d.counting_state,
+        postsTotal: d.postsTotal,
+        filesTotal: d.filesTotal,
+        checkedNewest: d.checkedNewest ?? d.checked_newest,
+        stoppedEarly: d.stoppedEarly ?? d.stopped_early,
+        totalOnDisk: d.totalOnDisk ?? d.total_on_disk,
+        filesDownloaded: d.filesDownloaded,
+        filesSkipped: d.filesSkipped,
+        filesFailed: d.filesFailed,
       };
       const hasNami =
         !!d.nami_pull ||
         !!d.nami ||
-        [d.stage, d.posts_total, d.posts_checked, d.files_total, d.files_landed]
+        [d.stage, d.posts_total, d.posts_checked, d.files_total, d.files_landed,
+         d.countingState, d.counting_state, d.checkedNewest, d.totalOnDisk]
           .some((v) => v !== null && v !== undefined);
       const prevNami = (() => {
         const item = getDownloads().get(d.id);

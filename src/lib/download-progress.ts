@@ -17,6 +17,26 @@
 export type MaybePercent = number | null;
 
 /**
+ * FIXED11 counting contract. "failed" is the ONLY state that may
+ * show the counting-cut note; "skipped_fast_recheck" means counting
+ * was skipped by design (newest posts already on disk, stopped
+ * early) and "verified" means the totals were counted in full.
+ */
+export type CountingState =
+  | "verified"
+  | "failed"
+  | "skipped_fast_recheck"
+  | "running"
+  | "not_run";
+
+export function normalizeCountingState(raw: unknown): CountingState | null {
+  return raw === "verified" || raw === "failed" ||
+    raw === "skipped_fast_recheck" || raw === "running" || raw === "not_run"
+    ? raw
+    : null;
+}
+
+/**
  * Normalise a raw percent from any payload: missing / null / NaN /
  * non-finite means "total not known" → null (indeterminate), never 0
  * dressed up as knowledge. Real numbers clamp to 0..100.
@@ -124,6 +144,13 @@ export type NamiPullInfo = {
   attemptTotal: number | null;
   postsCounted: number;
   filesFound: number;
+  /** FIXED11 counting contract (null = backend did not say). */
+  countingState: CountingState | null;
+  /** Fast recheck: newest posts checked before stopping early. */
+  checkedNewest: number | null;
+  stoppedEarly: boolean;
+  /** Files for this profile already on disk, when known. */
+  totalOnDisk: number | null;
 };
 
 /** Loose payload shape: new round-8 fields plus the legacy names. */
@@ -151,6 +178,20 @@ export type NamiProgressPayload = {
   attempt_total?: number | null;
   posts_counted?: number | null;
   files_found?: number | null;
+  /** FIXED11 contract, camelCase (snake_case aliases also read). */
+  countingState?: CountingState | string | null;
+  counting_state?: CountingState | string | null;
+  postsTotal?: number | null;
+  filesTotal?: number | null;
+  checkedNewest?: number | null;
+  checked_newest?: number | null;
+  stoppedEarly?: boolean | null;
+  stopped_early?: boolean | null;
+  totalOnDisk?: number | null;
+  total_on_disk?: number | null;
+  filesDownloaded?: number | null;
+  filesSkipped?: number | null;
+  filesFailed?: number | null;
 };
 
 function countOrNull(v: number | null | undefined): number | null {
@@ -172,38 +213,47 @@ export function mergeNamiPullInfo(
 ): NamiPullInfo {
   const landed = Math.max(
     prev?.filesLanded ?? 0,
-    countOrZero(payload.files_landed ?? payload.files_downloaded),
+    countOrZero(payload.files_landed ?? payload.files_downloaded ?? payload.filesDownloaded),
   );
   const skipped = Math.max(
     prev?.filesSkipped ?? 0,
-    countOrZero(payload.files_skipped ?? payload.skipped_count),
+    countOrZero(payload.files_skipped ?? payload.skipped_count ?? payload.filesSkipped),
   );
   const failedIds = payload.failed_ids
     ? payload.failed_ids.map((id) => String(id))
     : (prev?.failedIds ?? []);
   const failed = Math.max(
     prev?.filesFailed ?? 0,
-    countOrZero(payload.files_failed ?? payload.failed_count),
+    countOrZero(payload.files_failed ?? payload.failed_count ?? payload.filesFailed),
     failedIds.length,
   );
-  // Round 9 contradiction guard: once counting is known to have been
-  // cut short, any "total" seen so far was only the partial count
-  // (43 posts checked, then 56 files landed). Drop both totals so
-  // percent / posts-left / files-left go back to honestly unknown
-  // instead of contradicting the files on disk.
+  // FIXED11: an explicit countingState is authoritative. Only
+  // "failed" is unverified — a verified count or a by-design fast
+  // recheck must never inherit the old sticky total_unverified flag
+  // (that flag produced the false "cut the counting step" note on
+  // verified and fast-recheck cards). Without a countingState the
+  // legacy sticky flag still applies (round 9 contradiction guard:
+  // a cut-short count's "total" was only the partial count, so both
+  // totals drop rather than contradict the files on disk).
+  const countingState =
+    normalizeCountingState(payload.countingState ?? payload.counting_state) ??
+    prev?.countingState ??
+    null;
   const totalUnverified =
-    (prev?.totalUnverified ?? false) || payload.total_unverified === true;
+    countingState !== null
+      ? countingState === "failed"
+      : (prev?.totalUnverified ?? false) || payload.total_unverified === true;
   return {
     stage: payload.stage ?? prev?.stage ?? null,
     stageIndex: countOrNull(payload.stage_index) ?? prev?.stageIndex ?? null,
     stageTotal: countOrNull(payload.stage_total) ?? prev?.stageTotal ?? null,
     postsTotal: totalUnverified
       ? null
-      : (countOrNull(payload.posts_total) ?? prev?.postsTotal ?? null),
+      : (countOrNull(payload.posts_total ?? payload.postsTotal) ?? prev?.postsTotal ?? null),
     postsChecked: Math.max(prev?.postsChecked ?? 0, countOrZero(payload.posts_checked)),
     filesTotal: totalUnverified
       ? null
-      : (countOrNull(payload.files_total) ?? prev?.filesTotal ?? null),
+      : (countOrNull(payload.files_total ?? payload.filesTotal) ?? prev?.filesTotal ?? null),
     filesLanded: landed,
     filesSkipped: skipped,
     filesFailed: failed,
@@ -226,6 +276,18 @@ export function mergeNamiPullInfo(
     attemptTotal: countOrNull(payload.attempt_total) ?? prev?.attemptTotal ?? null,
     postsCounted: Math.max(prev?.postsCounted ?? 0, countOrZero(payload.posts_counted)),
     filesFound: Math.max(prev?.filesFound ?? 0, countOrZero(payload.files_found)),
+    countingState,
+    checkedNewest: (() => {
+      const n = countOrNull(payload.checkedNewest ?? payload.checked_newest);
+      return n === null ? (prev?.checkedNewest ?? null) : Math.max(prev?.checkedNewest ?? 0, n);
+    })(),
+    stoppedEarly:
+      (payload.stoppedEarly ?? payload.stopped_early) === true ||
+      (prev?.stoppedEarly ?? false),
+    totalOnDisk:
+      countOrNull(payload.totalOnDisk ?? payload.total_on_disk) ??
+      prev?.totalOnDisk ??
+      null,
   };
 }
 
@@ -246,12 +308,20 @@ export function namiLiveSegments(info: NamiPullInfo | null | undefined): string[
     seg.push(`attempt ${info.attempt} of ${info.attemptTotal}`);
   }
   if (info.page !== null) seg.push(`page ${info.page}`);
+  if (info.countingState === "running") {
+    const countedNow = Math.max(info.postsCounted, info.postsChecked);
+    seg.push(
+      countedNow > 0
+        ? `Counting posts: ${countedNow} counted so far`
+        : "Counting posts",
+    );
+  }
   const counted = Math.max(info.postsCounted, info.postsChecked);
-  if (info.postsTotal !== null) {
+  if (info.postsTotal !== null && info.countingState !== "running") {
     seg.push(`${counted} of ${info.postsTotal} posts checked`);
     const left = Math.max(0, info.postsTotal - counted);
     if (left > 0) seg.push(`${left} left`);
-  } else if (counted > 0) {
+  } else if (counted > 0 && info.countingState !== "running") {
     seg.push(`${counted} posts counted so far`);
   }
   if (info.filesFound > 0) seg.push(`${info.filesFound} files found`);
@@ -278,6 +348,20 @@ export type NamiDerived = {
 };
 
 /**
+ * The one honest pull percent: files accounted for (landed +
+ * already-downloaded + failed) over a filesTotal that verified
+ * counting produced. Null in every other case.
+ */
+export function namiPercent(info: NamiPullInfo | null | undefined): MaybePercent {
+  if (!info || info.totalUnverified) return null;
+  if (info.countingState !== null && info.countingState !== "verified") return null;
+  if (info.filesTotal === null || info.filesTotal <= 0) return null;
+  const accounted = info.filesLanded + info.filesSkipped + info.filesFailed;
+  const raw = (accounted / info.filesTotal) * 100;
+  return accounted >= info.filesTotal ? 100 : Math.min(99, Math.max(0, raw));
+}
+
+/**
  * Derive the honest percent for a Nami pull.
  *
  * The old formula divided files by posts-checked-so-far: two units in
@@ -297,14 +381,14 @@ export function deriveNamiProgress(
   const info = mergeNamiPullInfo(prev, payload);
   const filesAccounted = info.filesLanded + info.filesSkipped + info.filesFailed;
 
-  // A percent computed against an unverified total is invented —
-  // counts only until a recheck verifies the total.
-  let percent: MaybePercent = info.totalUnverified
-    ? null
-    : normalizePercent(payload.percent);
-  if (percent === null && info.filesTotal !== null && info.filesTotal > 0) {
-    percent = (filesAccounted / info.filesTotal) * 100;
-  }
+  // FIXED11 percent truth: accounted files / known filesTotal, and
+  // ONLY when that total comes from verified counting (legacy
+  // payloads without countingState keep the old filesTotal trust).
+  // The backend's own percent is never used for a pull — it was the
+  // posts-checked share (66% with 2 of 140 files landed). Unknown,
+  // running, failed or fast-recheck counting: no percent, counts
+  // only + indeterminate bar.
+  let percent: MaybePercent = namiPercent(info);
   if (percent !== null) {
     const allAccounted =
       info.filesTotal !== null && info.filesTotal > 0 && filesAccounted >= info.filesTotal;
@@ -387,6 +471,13 @@ export function namiFinalSummary(info: NamiPullInfo | null | undefined): {
   filesSkipped: number;
   filesFailed: number;
   failedIds: string[];
+  countingState: CountingState | null;
+  filesTotal: number | null;
+  checkedNewest: number | null;
+  stoppedEarly: boolean;
+  totalOnDisk: number | null;
+  /** True ONLY for failed counting (or the legacy unverified flag). */
+  showCountingCutNote: boolean;
 } | null {
   if (!info) return null;
   return {
@@ -397,5 +488,76 @@ export function namiFinalSummary(info: NamiPullInfo | null | undefined): {
     filesSkipped: info.filesSkipped,
     filesFailed: info.filesFailed,
     failedIds: info.failedIds,
+    countingState: info.countingState,
+    filesTotal: info.totalUnverified ? null : info.filesTotal,
+    checkedNewest: info.checkedNewest,
+    stoppedEarly: info.stoppedEarly,
+    totalOnDisk: info.totalOnDisk,
+    showCountingCutNote:
+      info.countingState === "failed" ||
+      (info.countingState === null && info.totalUnverified),
   };
+}
+
+export type NamiWording = {
+  kind: "counting_failed" | "fast_recheck" | "verified" | "counting_running";
+  text: string;
+};
+
+/**
+ * Plain-words counting line for a pull card (FIXED11 wording table).
+ * The counting-cut note exists ONLY for failed counting; a fast
+ * recheck says what it actually did (newest checked, stopped early,
+ * total on disk, new files) instead of dressing the early-stop
+ * count up as the already-downloaded total.
+ */
+export function namiCountingWording(
+  info: NamiPullInfo | null | undefined,
+  platformLabel = "The site",
+): NamiWording | null {
+  if (!info) return null;
+  switch (info.countingState) {
+    case "failed":
+      return {
+        kind: "counting_failed",
+        text: `Downloaded — ${platformLabel} cut the counting step, so the total could not be verified. Click Download again to recheck.`,
+      };
+    case "skipped_fast_recheck": {
+      const checked =
+        info.checkedNewest !== null
+          ? `Checked newest ${info.checkedNewest} posts`
+          : "Checked the newest posts";
+      const parts = [
+        `${checked} — all already downloaded${info.stoppedEarly ? ", stopped early" : ""}.`,
+      ];
+      if (info.totalOnDisk !== null) parts.push(`Total on disk: ${info.totalOnDisk}.`);
+      parts.push(info.filesLanded > 0 ? `${info.filesLanded} new.` : "0 new.");
+      return { kind: "fast_recheck", text: parts.join(" ") };
+    }
+    case "verified": {
+      const bits: string[] = [];
+      if (info.postsTotal !== null) bits.push(`${info.postsTotal} posts`);
+      if (info.filesTotal !== null) bits.push(`${info.filesTotal} files`);
+      if (bits.length === 0) return null;
+      return { kind: "verified", text: `Counting verified: ${bits.join(", ")}.` };
+    }
+    case "running": {
+      const counted = Math.max(info.postsCounted, info.postsChecked);
+      const page = info.page !== null ? `page ${info.page}, ` : "";
+      const countedText = counted > 0 ? `${counted} posts counted so far` : "counting posts";
+      return {
+        kind: "counting_running",
+        text: `Counting (${page}${countedText}) while files download: ${info.filesLanded} downloaded, ${info.filesSkipped} already downloaded, ${info.filesFailed} failed.`,
+      };
+    }
+    default:
+      // Legacy payload: only the old unverified flag may speak.
+      if (info.totalUnverified) {
+        return {
+          kind: "counting_failed",
+          text: `Downloaded — ${platformLabel} cut the counting step, so the total could not be verified. Click Download again to recheck.`,
+        };
+      }
+      return null;
+  }
 }

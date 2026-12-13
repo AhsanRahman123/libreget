@@ -35,6 +35,7 @@
   import {
     deriveNamiProgress,
     namiLiveSegments,
+    normalizeCountingState,
     type NamiProgressPayload,
     type NamiPullInfo,
   } from '$lib/download-progress';
@@ -255,6 +256,33 @@
     return `Downloaded ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
   }
 
+  // FIXED11: the counting-cut note exists ONLY when counting
+  // actually failed. An explicit countingState (verified /
+  // skipped_fast_recheck) overrides the legacy total_unverified
+  // flag, which produced false notes on verified/recheck cards.
+  function countingFailed(res: PullResult): boolean {
+    const state = normalizeCountingState(res.countingState ?? res.counting_state);
+    return state !== null ? state === 'failed' : !!res.total_unverified;
+  }
+
+  function finishOpts(res: PullResult) {
+    return {
+      totalUnverified: countingFailed(res),
+      partial: isPartialResult(res),
+      filesSkipped: res.files_skipped,
+      filesFailed: res.files_failed,
+      countingState: res.countingState ?? res.counting_state,
+      postsTotal: res.postsTotal,
+      filesTotal: res.filesTotal,
+      checkedNewest: res.checkedNewest ?? res.checked_newest,
+      stoppedEarly: res.stoppedEarly ?? res.stopped_early,
+      totalOnDisk: res.totalOnDisk ?? res.total_on_disk,
+      filesDownloaded: res.filesDownloaded,
+      filesSkippedContract: res.filesSkipped,
+      filesFailedContract: res.filesFailed,
+    };
+  }
+
   /**
    * Round 7: a profile pull is a citizen of Downloads, like every
    * other download — visible while checking/downloading with real
@@ -302,13 +330,22 @@
         success: boolean,
         message: string,
         files: number,
-        opts?: { totalUnverified?: boolean; partial?: boolean; filesSkipped?: number; filesFailed?: number },
+        opts?: { totalUnverified?: boolean; partial?: boolean; filesSkipped?: number; filesFailed?: number; countingState?: string | null; postsTotal?: number | null; filesTotal?: number | null; checkedNewest?: number | null; stoppedEarly?: boolean | null; totalOnDisk?: number | null; filesDownloaded?: number | null; filesSkippedContract?: number | null; filesFailedContract?: number | null },
       ) {
         const finalInfo = deriveNamiProgress(info, {
           files_landed: files,
           files_skipped: opts?.filesSkipped,
           files_failed: opts?.filesFailed,
           total_unverified: opts?.totalUnverified,
+          countingState: opts?.countingState,
+          postsTotal: opts?.postsTotal,
+          filesTotal: opts?.filesTotal,
+          checkedNewest: opts?.checkedNewest,
+          stoppedEarly: opts?.stoppedEarly,
+          totalOnDisk: opts?.totalOnDisk,
+          filesDownloaded: opts?.filesDownloaded,
+          filesSkipped: opts?.filesSkippedContract,
+          filesFailed: opts?.filesFailedContract,
           stage: 'finishing',
         }, { finished: true }).info;
         info = finalInfo;
@@ -363,7 +400,8 @@
             typeof p.posts_checked === 'number' && p.posts_checked > 0
               ? p.posts_checked
               : cur.postsChecked,
-          postsTotal: p.total_unverified
+          postsTotal: normalizeCountingState(p.countingState ?? p.counting_state) === 'failed' ||
+            (!p.countingState && !p.counting_state && p.total_unverified)
             ? null
             : typeof p.posts_total === 'number'
               ? p.posts_total
@@ -384,13 +422,8 @@
     }
     try {
       const res = await pullCreator(profile.url, activePlatform, 'all', undefined, downloadId);
-      citizen.finish(res.success, res.message || '', res.files_downloaded, {
-        totalUnverified: res.total_unverified,
-        partial: isPartialResult(res),
-        filesSkipped: res.files_skipped,
-        filesFailed: res.files_failed,
-      });
-      if (res.total_unverified && !isPartialResult(res)) {
+      citizen.finish(res.success, res.message || '', res.files_downloaded, finishOpts(res));
+      if (countingFailed(res) && !isPartialResult(res)) {
         delete lastPullResults[profile.url];
         syncFeedback = `Downloaded ${res.files_downloaded} new files from ${profile.username || profile.url}. ${$t('nami.total_unverified_note', { platform: profileCheckPlatformLabel(activePlatform) })}`;
         showToast('info', syncFeedback);
@@ -489,16 +522,16 @@
       batchSummary = summary;
       for (const res of summary.results) {
         if (isPartialResult(res)) lastPullResults[res.profile_url] = res;
-        if (res.total_unverified && !isPartialResult(res)) {
+        if (countingFailed(res) && !isPartialResult(res)) {
           // Counting was cut short but files landed: the card is
           // complete with the plain note, never red Error.
           citizensByProfile
             .get(res.profile_url)
-            ?.finish(true, '', res.files_downloaded, { totalUnverified: true });
+            ?.finish(true, '', res.files_downloaded, finishOpts(res));
         }
       }
       syncFeedback = `Batch download complete: ${summary.total_downloaded} files downloaded across ${summary.succeeded} creators`;
-      if (summary.results.some((r) => r.total_unverified && !isPartialResult(r))) {
+      if (summary.results.some((r) => countingFailed(r) && !isPartialResult(r))) {
         syncFeedback += `. ${$t('nami.total_unverified_note', { platform: profileCheckPlatformLabel(activePlatform) })}`;
       }
       showToast('success', syncFeedback);
@@ -936,7 +969,7 @@
             {#if anyStageAdvisesWait(res.stages)}
               <p class="pm-partial-note">{$t('nami.partial_wait_advised')}</p>
             {/if}
-            {#if res.total_unverified}
+            {#if countingFailed(res)}
               <p class="pm-partial-note">
                 {$t('nami.total_unverified_note', {
                   platform: profileCheckPlatformLabel(activePlatform),

@@ -341,13 +341,25 @@ export async function startDownload(
       files_failed: result.files_failed,
       failed_ids: result.failed_ids,
       total_unverified: result.total_unverified,
+      countingState: result.countingState ?? result.counting_state,
+      postsTotal: result.postsTotal,
+      filesTotal: result.filesTotal,
+      checkedNewest: result.checkedNewest ?? result.checked_newest,
+      stoppedEarly: result.stoppedEarly ?? result.stopped_early,
+      totalOnDisk: result.totalOnDisk ?? result.total_on_disk,
+      filesDownloaded: result.filesDownloaded,
+      filesSkipped: result.filesSkipped,
+      filesFailed: result.filesFailed,
       stage: "finishing",
     }, { finished: true }).info;
     task.info = finalInfo;
 
     if (result.cancelled) {
       markGenericComplete(qId, false, "Download cancelled", cleanOutputDir, result.files_count, null, finalInfo);
-    } else if (result.success || (result.total_unverified && !result.partial)) {
+    } else if (
+      result.success ||
+      (finalInfo.totalUnverified && !result.partial)
+    ) {
       // Round 9: files landed but counting was cut short — complete
       // with the plain total-unverified note, never red Error.
       markGenericComplete(qId, true, undefined, cleanOutputDir, result.files_count, null, finalInfo);
@@ -476,11 +488,22 @@ async function restartProfilePull(params: ProfilePullRetryParams): Promise<void>
     const res = await pullCreator(params.url, params.platform, "all", undefined, downloadId);
     const finalInfo = deriveNamiProgress(info, {
       files_landed: res.files_downloaded,
+      files_skipped: res.files_skipped,
+      files_failed: res.files_failed,
       total_unverified: res.total_unverified,
+      countingState: res.countingState ?? res.counting_state,
+      postsTotal: res.postsTotal,
+      filesTotal: res.filesTotal,
+      checkedNewest: res.checkedNewest ?? res.checked_newest,
+      stoppedEarly: res.stoppedEarly ?? res.stopped_early,
+      totalOnDisk: res.totalOnDisk ?? res.total_on_disk,
+      filesDownloaded: res.filesDownloaded,
+      filesSkipped: res.filesSkipped,
+      filesFailed: res.filesFailed,
       stage: "finishing",
     }, { finished: true }).info;
     info = finalInfo;
-    if (res.success || (res.total_unverified && !res.partial)) {
+    if (res.success || (finalInfo.totalUnverified && !res.partial)) {
       // Round 9: downloaded, counting cut short — complete + note.
       markGenericComplete(qId, true, undefined, undefined, res.files_downloaded, null, finalInfo);
     } else if ((res.message || "").toLowerCase().includes("cancelled")) {

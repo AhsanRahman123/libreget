@@ -4,8 +4,10 @@ import {
   deriveNamiProgress,
   mergeNamiPullInfo,
   monotonicPercent,
+  namiCountingWording,
   namiFinalSummary,
   namiLiveSegments,
+  namiPercent,
   namiStageKey,
   normalizePercent,
   progressBarState,
@@ -134,11 +136,11 @@ describe("deriveNamiProgress (honest counts, no invented denominator)", () => {
     expect(done.filesLeft).toBe(0);
   });
 
-  it("backend percent is honoured but never pinned at 99+ while unfinished", () => {
+  it("backend percent is never trusted for a pull (FIXED11: it was the posts-checked share)", () => {
     const d = deriveNamiProgress(null, { percent: 99.9, files_landed: 10 });
-    expect(d.percent).toBe(99);
+    expect(d.percent).toBeNull();
     const fin = deriveNamiProgress(null, { percent: 100, files_landed: 10 }, { finished: true });
-    expect(fin.percent).toBe(100);
+    expect(fin.percent).toBeNull();
   });
 
   it("counts never rewind on a stale event; totals are kept once known", () => {
@@ -213,6 +215,12 @@ describe("namiFinalSummary", () => {
       filesSkipped: 5,
       filesFailed: 2,
       failedIds: ["111", "222"],
+      countingState: null,
+      filesTotal: null,
+      checkedNewest: null,
+      stoppedEarly: false,
+      totalOnDisk: null,
+      showCountingCutNote: false,
     });
     expect(namiFinalSummary(null)).toBeNull();
   });
@@ -276,6 +284,12 @@ describe("total_unverified (round 9: counting cut short, e.g. @t1sfye)", () => {
       filesSkipped: 0,
       filesFailed: 0,
       failedIds: [],
+      countingState: null,
+      filesTotal: null,
+      checkedNewest: null,
+      stoppedEarly: false,
+      totalOnDisk: null,
+      showCountingCutNote: true,
     });
   });
 });
@@ -305,5 +319,110 @@ describe("round 10 live counting detail", () => {
     const second = deriveNamiProgress(first.info, { attempt: 2, attempt_total: 3 });
     expect(second.info.page).toBeNull();
     expect(second.info.attempt).toBe(2);
+  });
+});
+
+describe("FIXED11 percent truth", () => {
+  it("2 of 140 files reads ~1%, never the 66% posts-checked share", () => {
+    const d = deriveNamiProgress(null, {
+      countingState: "verified",
+      postsTotal: 138,
+      filesTotal: 140,
+      filesDownloaded: 2,
+      percent: 66,
+    });
+    expect(d.percent).toBeCloseTo((2 / 140) * 100, 5);
+    expect(progressBarState(d.percent, "downloading").kind).toBe("determinate");
+  });
+
+  it("accounted = landed + already + failed", () => {
+    const d = deriveNamiProgress(null, {
+      countingState: "verified",
+      filesTotal: 140,
+      filesDownloaded: 100,
+      filesSkipped: 30,
+      filesFailed: 10,
+    });
+    expect(d.percent).toBe(100);
+    expect(d.filesLeft).toBe(0);
+  });
+
+  it("unknown / running / failed / fast-recheck counting: no percent", () => {
+    for (const countingState of ["running", "failed", "skipped_fast_recheck", "not_run"]) {
+      const d = deriveNamiProgress(null, {
+        countingState,
+        filesTotal: 140,
+        filesDownloaded: 70,
+        percent: 50,
+      });
+      expect(d.percent, countingState).toBeNull();
+      expect(progressBarState(d.percent, "downloading")).toEqual({ kind: "indeterminate" });
+    }
+    expect(deriveNamiProgress(null, { filesDownloaded: 70, percent: 50 }).percent).toBeNull();
+    expect(namiPercent(null)).toBeNull();
+  });
+});
+
+describe("FIXED11 counting wording table", () => {
+  const wording = (payload: Parameters<typeof deriveNamiProgress>[1]) =>
+    namiCountingWording(deriveNamiProgress(null, payload).info, "TikTok");
+
+  it("cut note ONLY when counting failed", () => {
+    expect(wording({ countingState: "failed", total_unverified: true })?.kind).toBe("counting_failed");
+    // Legacy flag alone still speaks (old backend).
+    expect(wording({ total_unverified: true })?.kind).toBe("counting_failed");
+    // Explicit verified / fast-recheck overrides the legacy flag.
+    expect(wording({ countingState: "verified", total_unverified: true, postsTotal: 198, filesTotal: 198 })?.kind).toBe("verified");
+    expect(wording({ countingState: "skipped_fast_recheck", total_unverified: true })?.kind).toBe("fast_recheck");
+    expect(wording({ countingState: "not_run" })).toBeNull();
+    expect(wording({})).toBeNull();
+  });
+
+  it("verified shows posts/files totals, no cut note", () => {
+    const w = wording({ countingState: "verified", postsTotal: 198, filesTotal: 198, total_unverified: true });
+    expect(w?.text).toBe("Counting verified: 198 posts, 198 files.");
+    expect(w?.text).not.toContain("cut the counting");
+    const { info } = deriveNamiProgress(null, { countingState: "verified", postsTotal: 198, total_unverified: true });
+    expect(info.totalUnverified).toBe(false);
+    expect(info.postsTotal).toBe(198);
+    expect(namiFinalSummary(info)?.showCountingCutNote).toBe(false);
+  });
+
+  it("fast recheck: newest checked, stopped early, total on disk, 0 new", () => {
+    const w = wording({
+      countingState: "skipped_fast_recheck",
+      checkedNewest: 31,
+      stoppedEarly: true,
+      totalOnDisk: 198,
+      filesDownloaded: 0,
+      total_unverified: true,
+    });
+    expect(w?.text).toBe(
+      "Checked newest 31 posts — all already downloaded, stopped early. Total on disk: 198. 0 new.",
+    );
+  });
+
+  it("fast recheck falls back gracefully without optional fields", () => {
+    expect(wording({ countingState: "skipped_fast_recheck" })?.text).toBe(
+      "Checked the newest posts — all already downloaded. 0 new.",
+    );
+    expect(
+      wording({ countingState: "skipped_fast_recheck", checkedNewest: 5, filesDownloaded: 2 })?.text,
+    ).toContain("2 new.");
+  });
+
+  it("counting + downloading overlap shows both", () => {
+    const { info } = deriveNamiProgress(null, {
+      countingState: "running",
+      page: 4,
+      posts_counted: 92,
+      filesDownloaded: 12,
+      filesSkipped: 3,
+    });
+    const seg = namiLiveSegments(info).join(" · ");
+    expect(seg).toContain("Counting posts: 92 counted so far");
+    expect(seg).toContain("page 4");
+    expect(seg).toContain("12 downloaded");
+    expect(namiCountingWording(info)?.text).toContain("while files download");
   });
 });

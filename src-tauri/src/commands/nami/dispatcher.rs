@@ -102,8 +102,123 @@ pub struct DownloadResult {
     /// Round 9: downloads finished but the total is unverified
     /// (enumeration cut). Success with a plain-words note, never
     /// a red Error for a complete download (@t1sfye, 2026-12-12).
+    /// Round 11: true ONLY when counting_state == "failed".
     #[serde(default)]
     pub total_unverified: bool,
+    // ── Round 11 frontend contract (camelCase, additive; the
+    // snake_case fields above stay for existing readers) ──────
+    /// "verified" | "failed" | "skipped_fast_recheck" |
+    /// "running" | "not_run". The card may claim counting was
+    /// cut ONLY when this is "failed" (FIXED10 recheck falsely
+    /// claimed a cut when counting was skipped by design).
+    #[serde(default = "counting_not_run", rename = "countingState")]
+    pub counting_state: String,
+    /// Profile totals, present only when counting verified.
+    #[serde(default, rename = "postsTotal")]
+    pub posts_total_camel: Option<u32>,
+    #[serde(default, rename = "filesTotal")]
+    pub files_total_camel: Option<u32>,
+    /// Fast recheck only: newest posts actually looked at before
+    /// the early stop. Never the profile total.
+    #[serde(default, rename = "checkedNewest")]
+    pub checked_newest: Option<u32>,
+    /// Fast recheck stopped early on already-downloaded posts.
+    #[serde(default, rename = "stoppedEarly")]
+    pub stopped_early: bool,
+    /// Media files on disk for this profile after the pull.
+    #[serde(default, rename = "totalOnDisk")]
+    pub total_on_disk: Option<u32>,
+    #[serde(default, rename = "filesDownloaded")]
+    pub files_downloaded_camel: u32,
+    #[serde(default, rename = "filesSkipped")]
+    pub files_skipped_camel: u32,
+    #[serde(default, rename = "filesFailed")]
+    pub files_failed_camel: u32,
+    /// Internal: this stage's walk reached the end of the
+    /// profile (clean engine exit), so its accounted items can
+    /// verify the total when enumeration could not.
+    #[serde(skip)]
+    pub walk_completed: bool,
+}
+
+pub fn counting_not_run() -> String {
+    "not_run".to_string()
+}
+
+pub const COUNTING_VERIFIED: &str = "verified";
+pub const COUNTING_FAILED: &str = "failed";
+pub const COUNTING_SKIPPED_FAST_RECHECK: &str = "skipped_fast_recheck";
+pub const COUNTING_RUNNING: &str = "running";
+pub const COUNTING_NOT_RUN: &str = "not_run";
+
+/// Round 11 counting truth table. `derived_verified` means the
+/// download walks themselves reached the end of the profile with
+/// zero failures, so the total is known from accounted items
+/// even when the parallel counting walk was cut or abandoned.
+/// A partial enumeration is NEVER verified.
+pub fn resolve_counting_state(
+    fast_recheck: bool,
+    counting_ran: bool,
+    enumeration_verified: bool,
+    derived_verified: bool,
+    cancelled: bool,
+) -> &'static str {
+    if fast_recheck {
+        return COUNTING_SKIPPED_FAST_RECHECK;
+    }
+    if enumeration_verified || derived_verified {
+        return COUNTING_VERIFIED;
+    }
+    if !counting_ran {
+        return COUNTING_NOT_RUN;
+    }
+    if cancelled {
+        // Counting neither verified nor failed on its own; the
+        // pull was cancelled. Never claim a cut for this.
+        return COUNTING_NOT_RUN;
+    }
+    COUNTING_FAILED
+}
+
+/// The counting-cut note, selected ONLY for a failed counting
+/// walk. Verified / skipped / not-run pulls get no such note.
+pub fn counting_cut_note(counting_state: &str) -> Option<&'static str> {
+    if counting_state == COUNTING_FAILED {
+        Some("\nDownloaded — the site cut the counting step, so the total could not be verified. Click Download again to recheck.")
+    } else {
+        None
+    }
+}
+
+/// Fast-recheck final accounting: checked-newest is what was
+/// looked at, total on disk is what the profile holds. The two
+/// must never be conflated (FIXED10: "31 already downloaded"
+/// presented as the total of a 56-file profile).
+pub fn fast_recheck_summary(
+    checked_newest: u32,
+    files_downloaded: u32,
+    total_on_disk: u32,
+    stopped_early: bool,
+) -> String {
+    if files_downloaded > 0 {
+        format!(
+            "Downloaded {} new file{}. Checked the newest {} posts; {} files on disk for this profile.",
+            files_downloaded,
+            if files_downloaded == 1 { "" } else { "s" },
+            checked_newest,
+            total_on_disk
+        )
+    } else if stopped_early {
+        format!(
+            "Already up to date. Checked the newest {} posts — all already downloaded, so the recheck stopped early. {} files on disk for this profile.",
+            checked_newest, total_on_disk
+        )
+    } else {
+        format!(
+            "Already up to date. Checked {} posts — all already downloaded. {} files on disk for this profile.",
+            checked_newest, total_on_disk
+        )
+    }
 }
 
 impl DownloadResult {
@@ -125,6 +240,37 @@ impl DownloadResult {
             failed_count: 0,
             posts_checked: 0,
             total_unverified: false,
+            counting_state: counting_not_run(),
+            posts_total_camel: None,
+            files_total_camel: None,
+            checked_newest: None,
+            stopped_early: false,
+            total_on_disk: None,
+            files_downloaded_camel: files_count,
+            files_skipped_camel: 0,
+            files_failed_camel: 0,
+            walk_completed: false,
+        }
+    }
+
+    /// Round 11: mirror the snake_case accounting into the
+    /// camelCase contract fields. Call before a result leaves
+    /// the workflow / is emitted to the card.
+    pub fn sync_contract_fields(&mut self) {
+        self.posts_total_camel = self.posts_total;
+        self.files_total_camel = self.files_total;
+        self.files_downloaded_camel = self.files_count;
+        self.files_skipped_camel = self.skipped_count.unwrap_or(0);
+        self.files_failed_camel = self.failed_count.max(self.failed_ids.len() as u32);
+        // total_unverified is the legacy spelling of a failed
+        // counting walk; keep the two in lockstep once the
+        // counting state is known.
+        if self.counting_state == COUNTING_FAILED {
+            self.total_unverified = true;
+        } else if self.counting_state == COUNTING_VERIFIED
+            || self.counting_state == COUNTING_SKIPPED_FAST_RECHECK
+        {
+            self.total_unverified = false;
         }
     }
 }
@@ -483,7 +629,7 @@ pub fn classify_engine_result(
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct DownloadProgress {
     pub message: String,
     pub files_downloaded: u32,
@@ -529,6 +675,68 @@ pub struct DownloadProgress {
     /// across stages; percent uses same-stage quantities).
     #[serde(skip)]
     pub stage_landed: u32,
+    // ── Round 11 frontend contract (camelCase, additive) ─────
+    /// See DownloadResult.counting_state. Every progress event
+    /// carries counting progress AND files landing together:
+    /// counting runs in parallel with downloading, never before.
+    #[serde(default = "counting_not_run", rename = "countingState")]
+    pub counting_state: String,
+    #[serde(default, rename = "postsTotal")]
+    pub posts_total_camel: Option<u32>,
+    #[serde(default, rename = "filesTotal")]
+    pub files_total_camel: Option<u32>,
+    #[serde(default, rename = "checkedNewest")]
+    pub checked_newest: Option<u32>,
+    #[serde(default, rename = "stoppedEarly")]
+    pub stopped_early: bool,
+    #[serde(default, rename = "totalOnDisk")]
+    pub total_on_disk: Option<u32>,
+    #[serde(default, rename = "filesDownloaded")]
+    pub files_downloaded_camel: u32,
+    #[serde(default, rename = "filesSkipped")]
+    pub files_skipped_camel: u32,
+    #[serde(default, rename = "filesFailed")]
+    pub files_failed_camel: u32,
+}
+
+impl Default for DownloadProgress {
+    fn default() -> Self {
+        Self {
+            message: String::new(),
+            files_downloaded: 0,
+            stage: None,
+            stage_index: None,
+            stage_total: None,
+            posts_checked: 0,
+            skipped_count: 0,
+            failed_count: 0,
+            stage_key: None,
+            posts_total: None,
+            files_total: None,
+            files_landed: 0,
+            files_skipped: 0,
+            files_failed: 0,
+            failed_ids: Vec::new(),
+            current_file: None,
+            total_unverified: false,
+            page: None,
+            attempt: None,
+            attempt_total: None,
+            posts_counted: 0,
+            files_found: 0,
+            percent: None,
+            stage_landed: 0,
+            counting_state: counting_not_run(),
+            posts_total_camel: None,
+            files_total_camel: None,
+            checked_newest: None,
+            stopped_early: false,
+            total_on_disk: None,
+            files_downloaded_camel: 0,
+            files_skipped_camel: 0,
+            files_failed_camel: 0,
+        }
+    }
 }
 
 impl DownloadProgress {
@@ -548,6 +756,243 @@ impl DownloadProgress {
             let accounted = self.stage_landed + self.files_skipped + self.files_failed;
             (accounted as f64 / total as f64 * 100.0).clamp(0.0, 100.0)
         });
+        // Round 11 camelCase mirrors.
+        self.posts_total_camel = self.posts_total;
+        self.files_total_camel = self.files_total;
+        self.files_downloaded_camel = self.files_downloaded;
+        self.files_skipped_camel = self.files_skipped;
+        self.files_failed_camel = self.files_failed;
+        if self.counting_state == COUNTING_FAILED {
+            self.total_unverified = true;
+        } else if self.counting_state == COUNTING_VERIFIED
+            || self.counting_state == COUNTING_SKIPPED_FAST_RECHECK
+        {
+            self.total_unverified = false;
+        }
+    }
+
+    /// Merge the parallel counting walk's live snapshot into a
+    /// download progress event (round 11: one event carries
+    /// files landing AND counting progress). Stage totals come
+    /// from the verified split when known; a partial counting
+    /// walk contributes counted-so-far only, never a total.
+    pub fn apply_counting(&mut self, snap: &CountingSnapshot) {
+        self.counting_state = snap.state.clone();
+        self.page = snap.page;
+        self.attempt = snap.attempt;
+        self.attempt_total = snap.attempt_total;
+        self.posts_counted = snap.posts_counted;
+        self.files_found = snap.files_found;
+        if snap.state == COUNTING_VERIFIED {
+            let (posts, files) = match self.stage_key.as_deref() {
+                Some("downloading_photos") => (
+                    snap.photo_posts.or(snap.posts_total),
+                    snap.photo_files.or(snap.files_total),
+                ),
+                Some("downloading_videos") => (
+                    snap.video_posts.or(snap.posts_total),
+                    snap.video_files.or(snap.files_total),
+                ),
+                _ => (snap.posts_total, snap.files_total),
+            };
+            if posts.is_some() {
+                self.posts_total = posts;
+            }
+            if files.is_some() {
+                self.files_total = files;
+            }
+        }
+    }
+}
+
+/// Live snapshot of the parallel counting (enumeration) walk.
+#[derive(Debug, Clone)]
+pub struct CountingSnapshot {
+    pub state: String,
+    pub page: Option<u32>,
+    pub attempt: Option<u32>,
+    pub attempt_total: Option<u32>,
+    pub posts_counted: u32,
+    pub files_found: u32,
+    /// Verified profile totals only; None while running/failed.
+    pub posts_total: Option<u32>,
+    pub files_total: Option<u32>,
+    pub photo_posts: Option<u32>,
+    pub photo_files: Option<u32>,
+    pub video_posts: Option<u32>,
+    pub video_files: Option<u32>,
+}
+
+impl CountingSnapshot {
+    pub fn new(state: &str) -> Self {
+        Self {
+            state: state.to_string(),
+            page: None,
+            attempt: None,
+            attempt_total: None,
+            posts_counted: 0,
+            files_found: 0,
+            posts_total: None,
+            files_total: None,
+            photo_posts: None,
+            photo_files: None,
+            video_posts: None,
+            video_files: None,
+        }
+    }
+
+    /// Publish a verified enumeration's totals.
+    pub fn set_verified(&mut self, e: &Enumeration) {
+        self.state = COUNTING_VERIFIED.to_string();
+        self.posts_counted = e.posts_total;
+        self.files_found = e.files_total;
+        self.posts_total = Some(e.posts_total);
+        self.files_total = Some(e.files_total);
+        self.photo_posts = Some(e.photo_ids.len() as u32);
+        self.photo_files = Some(e.photo_files);
+        self.video_posts = Some(e.video_ids.len() as u32);
+        self.video_files = Some(e.video_files);
+    }
+}
+
+/// Live snapshot of the download stages, so counting events can
+/// carry files-landing numbers too.
+#[derive(Debug, Clone, Default)]
+pub struct DownloadSnapshot {
+    pub files_downloaded: u32,
+    /// Stage-local landed (percent uses same-stage quantities).
+    pub stage_landed: u32,
+    pub skipped_count: u32,
+    pub failed_count: u32,
+    pub posts_checked: u32,
+    pub stage: Option<String>,
+    pub stage_index: Option<u32>,
+    pub stage_total: Option<u32>,
+    pub stage_key: Option<String>,
+    pub checked_newest: Option<u32>,
+}
+
+/// Round 11 parallel pull state, shared between the counting
+/// thread and the download stages. Design choice: downloads
+/// start immediately; enumeration runs concurrently in its own
+/// registered worker (pause/resume/cancel reach it through the
+/// same registry). Two gallery-dl processes paging one profile
+/// raise challenge risk versus one, so counting failure is
+/// non-fatal by construction: if the download walks reach the
+/// end of the profile cleanly, the total is derived from
+/// accounted items and counting is abandoned/verified from
+/// that. Counting can therefore never gate or fail a download.
+pub struct SharedPullState {
+    counting: Mutex<CountingSnapshot>,
+    download: Mutex<DownloadSnapshot>,
+    enumeration: Mutex<Option<Enumeration>>,
+    pub abandoned: AtomicBool,
+    enumeration_pid: Mutex<Option<u32>>,
+}
+
+impl SharedPullState {
+    pub fn new(counting_state: &str) -> Self {
+        Self {
+            counting: Mutex::new(CountingSnapshot::new(counting_state)),
+            download: Mutex::new(DownloadSnapshot::default()),
+            enumeration: Mutex::new(None),
+            abandoned: AtomicBool::new(false),
+            enumeration_pid: Mutex::new(None),
+        }
+    }
+
+    pub fn counting(&self) -> CountingSnapshot {
+        self.counting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn update_counting<F: FnOnce(&mut CountingSnapshot)>(&self, f: F) {
+        let mut snap = self.counting.lock().unwrap_or_else(|p| p.into_inner());
+        f(&mut snap);
+    }
+
+    pub fn download(&self) -> DownloadSnapshot {
+        self.download
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn update_download<F: FnOnce(&mut DownloadSnapshot)>(&self, f: F) {
+        let mut snap = self.download.lock().unwrap_or_else(|p| p.into_inner());
+        f(&mut snap);
+    }
+
+    /// Latest merged enumeration (partial while counting runs,
+    /// verified when a walk completes). The isolation loop reads
+    /// stage ids from here at respawn time.
+    pub fn set_enumeration(&self, e: Enumeration) {
+        *self.enumeration.lock().unwrap_or_else(|p| p.into_inner()) = Some(e);
+    }
+
+    pub fn enumeration(&self) -> Option<Enumeration> {
+        self.enumeration
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn enumeration_ids_for(&self, content_type: &str) -> Vec<String> {
+        self.enumeration()
+            .map(|e| e.stage_view(content_type).ids)
+            .unwrap_or_default()
+    }
+
+    pub fn set_enumeration_pid(&self, pid: Option<u32>) {
+        *self
+            .enumeration_pid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = pid;
+    }
+
+    /// Downloads finished and verified the total themselves:
+    /// stop the counting worker instead of making the card wait
+    /// for a walk whose answer is no longer needed. Resume
+    /// first so the kill lands even while paused.
+    pub fn abandon_enumeration(&self) {
+        self.abandoned.store(true, Ordering::SeqCst);
+        let pid = *self
+            .enumeration_pid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(pid) = pid {
+            resume_process_tree(pid);
+            kill_process_tree(pid);
+        }
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::SeqCst)
+    }
+
+    /// One merged progress event: download numbers + counting
+    /// progress, whichever side emitted it.
+    pub fn progress(&self, message: String) -> DownloadProgress {
+        let dl = self.download();
+        let mut p = DownloadProgress {
+            message,
+            files_downloaded: dl.files_downloaded,
+            stage: dl.stage.clone(),
+            stage_index: dl.stage_index,
+            stage_total: dl.stage_total,
+            posts_checked: dl.posts_checked,
+            skipped_count: dl.skipped_count,
+            failed_count: dl.failed_count,
+            stage_key: dl.stage_key.clone(),
+            checked_newest: dl.checked_newest,
+            stage_landed: dl.stage_landed,
+            ..Default::default()
+        };
+        p.apply_counting(&self.counting());
+        p.finish_counts();
+        p
     }
 }
 
@@ -634,6 +1079,21 @@ pub struct IsolationResult {
 pub fn run_isolated<F: FnMut(&[String]) -> AttemptOutcome>(
     enumerated_ids: &[String],
     max_attempts: u32,
+    run: F,
+) -> IsolationResult {
+    let ids = enumerated_ids.to_vec();
+    run_isolated_dynamic(move || ids.clone(), max_attempts, run)
+}
+
+/// Round 11: enumerated ids are fetched fresh at every respawn
+/// decision, because counting now runs in parallel with
+/// downloading and its ids may only arrive after the first
+/// attempt has already landed files (or died on a poison item).
+/// `ids_fn` may briefly wait for counting when invoked on a
+/// zero-progress death with no ids yet.
+pub fn run_isolated_dynamic<G: FnMut() -> Vec<String>, F: FnMut(&[String]) -> AttemptOutcome>(
+    mut ids_fn: G,
+    max_attempts: u32,
     mut run: F,
 ) -> IsolationResult {
     let mut result = IsolationResult::default();
@@ -668,6 +1128,7 @@ pub fn run_isolated<F: FnMut(&[String]) -> AttemptOutcome>(
         if outcome.rate_limited {
             return result;
         }
+        let enumerated_ids = ids_fn();
         let remaining: Vec<&String> = enumerated_ids
             .iter()
             .filter(|id| !accounted.contains(*id) && !result.failed_ids.contains(id))
@@ -829,6 +1290,7 @@ pub fn emit_pull_finished(app: &AppHandle, download_id: &str, result: &DownloadR
     let mut p = DownloadProgress {
         message: result.message.clone(),
         files_downloaded: result.files_count,
+        skipped_count: result.skipped_count.unwrap_or(0),
         stage_key: Some("finishing".to_string()),
         failed_ids: result.failed_ids.clone(),
         failed_count: result.failed_count,
@@ -836,6 +1298,11 @@ pub fn emit_pull_finished(app: &AppHandle, download_id: &str, result: &DownloadR
         files_total: result.files_total,
         total_unverified: result.total_unverified,
         stage_landed: result.files_count,
+        // Round 11 contract: final card state in one event.
+        counting_state: result.counting_state.clone(),
+        checked_newest: result.checked_newest,
+        stopped_early: result.stopped_early,
+        total_on_disk: result.total_on_disk,
         ..Default::default()
     };
     p.finish_counts();
@@ -846,7 +1313,10 @@ pub fn emit_pull_finished(app: &AppHandle, download_id: &str, result: &DownloadR
 }
 
 struct RunningDownload {
-    pid: Option<u32>,
+    /// Round 11: a pull can have TWO live workers at once (the
+    /// parallel counting walk + the download stage). Pause,
+    /// resume and cancel must reach every one of them.
+    pids: HashSet<u32>,
     cancelled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 }
@@ -862,6 +1332,9 @@ pub struct DownloadRegistration {
     pub id: String,
     pub cancelled: Arc<AtomicBool>,
     pub paused: Arc<AtomicBool>,
+    /// Only the owner removes the registry entry on drop;
+    /// worker handles (counting thread) share the flags.
+    owner: bool,
 }
 
 impl DownloadRegistration {
@@ -875,7 +1348,7 @@ impl DownloadRegistration {
         map.insert(
             id.to_string(),
             RunningDownload {
-                pid: None,
+                pids: HashSet::new(),
                 cancelled: cancelled.clone(),
                 paused: paused.clone(),
             },
@@ -884,7 +1357,19 @@ impl DownloadRegistration {
             id: id.to_string(),
             cancelled,
             paused,
+            owner: true,
         })
+    }
+
+    /// Handle for a parallel worker thread (round 11 counting
+    /// walk): same id/flags, does not own the registry entry.
+    pub fn worker_handle(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            cancelled: self.cancelled.clone(),
+            paused: self.paused.clone(),
+            owner: false,
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -895,18 +1380,38 @@ impl DownloadRegistration {
         self.paused.load(Ordering::SeqCst)
     }
 
-    pub fn set_pid(&self, pid: Option<u32>) {
+    /// Register a live worker pid. A worker spawned while the
+    /// pull is paused (stage change, isolation respawn, counting
+    /// retry) must start suspended, or pause leaks.
+    pub fn add_pid(&self, pid: u32) {
         {
             let mut map = get_running_downloads();
             if let Some(rd) = map.get_mut(&self.id) {
-                rd.pid = pid;
+                rd.pids.insert(pid);
             }
         }
-        // A worker spawned while the pull is paused (stage change,
-        // isolation respawn) must start suspended, or pause leaks.
-        if let Some(pid) = pid {
-            if self.is_paused() && !self.is_cancelled() {
-                suspend_process_tree(pid);
+        if self.is_paused() && !self.is_cancelled() {
+            suspend_process_tree(pid);
+        }
+    }
+
+    pub fn remove_pid(&self, pid: u32) {
+        let mut map = get_running_downloads();
+        if let Some(rd) = map.get_mut(&self.id) {
+            rd.pids.remove(&pid);
+        }
+    }
+
+    /// Compatibility shim: Some(pid) registers that worker;
+    /// None clears all (legacy single-worker call sites).
+    pub fn set_pid(&self, pid: Option<u32>) {
+        match pid {
+            Some(pid) => self.add_pid(pid),
+            None => {
+                let mut map = get_running_downloads();
+                if let Some(rd) = map.get_mut(&self.id) {
+                    rd.pids.clear();
+                }
             }
         }
     }
@@ -914,11 +1419,17 @@ impl DownloadRegistration {
 
 impl Drop for DownloadRegistration {
     fn drop(&mut self) {
-        let pid = get_running_downloads()
+        if !self.owner {
+            return;
+        }
+        let pids = get_running_downloads()
             .remove(&self.id)
-            .and_then(|rd| rd.pid);
-        if let (Some(pid), true) = (pid, thread::panicking()) {
-            kill_process_tree(pid);
+            .map(|rd| rd.pids)
+            .unwrap_or_default();
+        if thread::panicking() {
+            for pid in pids {
+                kill_process_tree(pid);
+            }
         }
     }
 }
@@ -942,15 +1453,17 @@ pub fn kill_process_tree(pid: u32) {
 }
 
 pub fn cancel_running_download(download_id: &str) -> Result<String, String> {
-    let pid = {
+    let pids = {
         let mut map = get_running_downloads();
         let rd = map
             .get_mut(download_id)
             .ok_or("No running download found for that ID")?;
         rd.cancelled.store(true, Ordering::SeqCst);
-        rd.pid
+        rd.pids.clone()
     };
-    if let Some(pid) = pid {
+    // Round 11: kill EVERY worker (counting + download). A
+    // paused worker is resumed first so the kill lands.
+    for pid in pids {
         resume_process_tree(pid);
         kill_process_tree(pid);
     }
@@ -969,37 +1482,37 @@ pub fn resume_process_tree(pid: u32) {
 /// Returns Err when no such pull is running, so the UI never
 /// claims a pause that did not happen.
 pub fn pause_running_download(download_id: &str) -> Result<String, String> {
-    let pid = {
+    let pids = {
         let mut map = get_running_downloads();
         let rd = map
             .get_mut(download_id)
             .ok_or("No running download found for that ID")?;
         rd.paused.store(true, Ordering::SeqCst);
-        rd.pid
+        rd.pids.clone()
     };
-    if let Some(pid) = pid {
-        suspend_process_tree(pid);
+    for pid in &pids {
+        suspend_process_tree(*pid);
     }
     crate::core::flight_recorder::record(&format!(
-        "[nami] pull {download_id} paused (worker pid {pid:?})"
+        "[nami] pull {download_id} paused (worker pids {pids:?})"
     ));
     Ok("Download paused".to_string())
 }
 
 pub fn resume_running_download(download_id: &str) -> Result<String, String> {
-    let pid = {
+    let pids = {
         let mut map = get_running_downloads();
         let rd = map
             .get_mut(download_id)
             .ok_or("No running download found for that ID")?;
         rd.paused.store(false, Ordering::SeqCst);
-        rd.pid
+        rd.pids.clone()
     };
-    if let Some(pid) = pid {
-        resume_process_tree(pid);
+    for pid in &pids {
+        resume_process_tree(*pid);
     }
     crate::core::flight_recorder::record(&format!(
-        "[nami] pull {download_id} resumed (worker pid {pid:?})"
+        "[nami] pull {download_id} resumed (worker pids {pids:?})"
     ));
     Ok("Download resumed".to_string())
 }
@@ -1485,10 +1998,44 @@ pub async fn check_profile(
             stage_key: Some("checking_posts".to_string()),
             attempt: Some(1),
             attempt_total: Some(3),
+            counting_state: COUNTING_RUNNING.to_string(),
             ..Default::default()
         },
     );
-    let enumeration = run_enumeration(&app, &gallery_bin, &args, &reg, 0, "Profile", 1, 1);
+    let enumeration = run_enumeration(&app, &gallery_bin, &args, &reg, 0, "Profile", 1, 1, None);
+    // Final counting state for the checker card (additive).
+    {
+        let verified = enumeration.as_ref().map(|e| e.verified).unwrap_or(false);
+        let mut p = DownloadProgress {
+            message: if verified {
+                "Counting complete".to_string()
+            } else {
+                "Counting was cut short".to_string()
+            },
+            stage: Some("Profile".to_string()),
+            stage_index: Some(1),
+            stage_total: Some(1),
+            stage_key: Some("checking_posts".to_string()),
+            counting_state: if verified {
+                COUNTING_VERIFIED.to_string()
+            } else {
+                COUNTING_FAILED.to_string()
+            },
+            posts_counted: enumeration.as_ref().map(|e| e.posts_total).unwrap_or(0),
+            files_found: enumeration.as_ref().map(|e| e.files_total).unwrap_or(0),
+            posts_total: enumeration
+                .as_ref()
+                .filter(|e| e.verified)
+                .map(|e| e.posts_total),
+            files_total: enumeration
+                .as_ref()
+                .filter(|e| e.verified)
+                .map(|e| e.files_total),
+            ..Default::default()
+        };
+        p.finish_counts();
+        let _ = app.emit(&format!("download_{}", check_id), p);
+    }
     drop(reg);
     let on_disk = on_disk_ids(Path::new(&output_dir), platform_name, &uname);
     let mut check = match &enumeration {
@@ -1612,6 +2159,70 @@ async fn fetch_tiktok_video_count(profile_url: &str) -> Option<u32> {
         ));
     }
     None
+}
+
+/// Round 11 parallel coordinator: counting runs on its own
+/// thread while downloads run immediately on the calling
+/// thread — counting never gates downloading. When downloads
+/// finish first and have verified the total themselves
+/// (`derive_verified`), counting is abandoned (worker killed)
+/// instead of making the card wait; otherwise the coordinator
+/// waits for counting to resolve so the final summary is
+/// truthful. Returns (downloads, enumeration, abandoned).
+pub fn run_with_parallel_counting<C, D, R, A>(
+    counting: Option<C>,
+    downloads: D,
+    derive_verified: impl Fn(&R) -> bool,
+    abandon: A,
+) -> (R, Option<Enumeration>, bool)
+where
+    C: FnOnce() -> Option<Enumeration> + Send,
+    D: FnOnce() -> R,
+    A: FnOnce(),
+{
+    let Some(counting) = counting else {
+        return (downloads(), None, false);
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<Option<Enumeration>>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let result = counting();
+            let _ = tx.send(result);
+        });
+        let result = downloads();
+        match rx.try_recv() {
+            Ok(enumeration) => (result, enumeration, false),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if derive_verified(&result) {
+                    abandon();
+                    let enumeration = rx.recv().ok().flatten();
+                    (result, enumeration, true)
+                } else {
+                    let enumeration = rx.recv().ok().flatten();
+                    (result, enumeration, false)
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => (result, None, false),
+        }
+    })
+}
+
+/// Media files on disk for a profile: (total, photo files,
+/// video files) across the stage folders. Archives/partials
+/// excluded by stage_dir_snapshot.
+pub fn profile_media_on_disk(
+    output_dir: &Path,
+    platform_name: &str,
+    username: &str,
+) -> (u32, u32, u32) {
+    let count = |folder: &str| {
+        stage_dir_snapshot(&nami_stage_dir(output_dir, platform_name, username, folder)).len()
+            as u32
+    };
+    let photos = count("photos");
+    let videos = count("videos");
+    let total = photos + videos + count("stories") + count("highlights");
+    (total, photos, videos)
 }
 
 pub async fn execute_download_workflow(
@@ -1748,17 +2359,17 @@ async fn execute_download_workflow_inner(
     }
 
     let stage_total = sub_types.len() as u32;
-    let mut total_files = 0u32;
-    let mut failures: Vec<String> = Vec::new();
-    let mut stage_results: Vec<StageResult> = Vec::new();
-    let mut any_total_unverified = false;
-    let mut total_posts_checked = 0u32;
 
     // Round 9 one-walk: a photos+videos pull enumerates ONCE
     // (id|extension split) instead of a counting walk per stage.
     // The download walks remain per stage — gallery-dl must page
     // the profile to reach items, and each stage owns its folder
     // and archive; merging those would break incremental archives.
+    // Round 11: that one counting walk runs IN PARALLEL with the
+    // download stages instead of gating them (FIXED10: minutes
+    // in Stage 1 counting before any file landed on a fresh
+    // profile). Downloads start immediately; counting progress
+    // and files landing ride the same progress events.
     let username_for_state =
         extract_username_generic(&url).unwrap_or_else(|| "unknown_user".to_string());
     let state_key = profile_state_key(platform_name, &username_for_state);
@@ -1788,16 +2399,23 @@ async fn execute_download_workflow_inner(
             platform_name, username_for_state, FAST_RECHECK_ABORT_AFTER
         ));
     }
-    let shared_enumeration: Option<Enumeration> =
-        if !fast_recheck && sub_types.contains(&"photos") && sub_types.contains(&"videos") {
-            let dest = nami_stage_dir(
-                Path::new(&output_dir),
-                platform_name,
-                &username_for_state,
-                "photos",
-            );
-            let _ = fs::create_dir_all(&dest);
-            let args = build_gallery_dl_args(&GalleryDlArgsOptions {
+
+    // Counting plan: one shared walk for photos+videos, a
+    // stage-scoped walk for a single-stage pull, none for a
+    // fast recheck (counting skipped by design, totals already
+    // verified — never reported as cut).
+    let counting_plan: Option<(Vec<String>, &'static str)> = if fast_recheck {
+        None
+    } else if sub_types.contains(&"photos") && sub_types.contains(&"videos") {
+        let dest = nami_stage_dir(
+            Path::new(&output_dir),
+            platform_name,
+            &username_for_state,
+            "photos",
+        );
+        let _ = fs::create_dir_all(&dest);
+        Some((
+            build_gallery_dl_args(&GalleryDlArgsOptions {
                 dest_dir: &dest,
                 content_type: "all",
                 platform: platform_name,
@@ -1811,227 +2429,501 @@ async fn execute_download_workflow_inner(
                 abort_after_duplicates: None,
                 skip_ids: &[],
                 enumerate_only: true,
-            });
-            let p = DownloadProgress {
-                message: "Counting posts...".to_string(),
-                stage_key: Some("checking_posts".to_string()),
-                stage_total: Some(stage_total),
-                ..Default::default()
-            };
-            let _ = app.emit(&format!("download_{}", download_id), p);
-            run_enumeration(
-                &app,
-                &gallery_bin,
-                &args,
-                &reg,
-                0,
-                "Profile",
-                1,
-                stage_total,
-            )
-        } else {
-            None
-        };
-
-    for (idx, sub_type) in sub_types.into_iter().enumerate() {
-        if reg.is_cancelled() {
-            let mut r =
-                DownloadResult::new(false, "Download cancelled".to_string(), total_files, true);
-            r.stages = stage_results;
-            return Ok(r);
-        }
-
-        let stage_index = idx as u32 + 1;
-        let stage_label = match sub_type {
-            "photos" => "Photos",
-            "videos" => "Videos",
-            "stories" => "Stories",
-            "highlights" => "Highlights",
-            _ => "Media",
-        };
-
-        let _ = app.emit(
-            &format!("download_{}", download_id),
-            DownloadProgress {
-                message: format!("Checking {} posts...", stage_label),
-                files_downloaded: total_files,
-                stage: Some(stage_label.to_string()),
-                stage_index: Some(stage_index),
-                stage_total: Some(stage_total),
-                stage_key: Some("checking_posts".to_string()),
-                ..Default::default()
-            },
-        );
-
-        match run_single_stage(
-            &app,
-            &gallery_bin,
-            yt_bin.as_deref(),
-            &url,
-            &output_dir,
-            active_cookie_str.as_deref(),
-            active_browser_arg.as_deref(),
-            sub_type,
-            &reg,
+            }),
+            "Profile",
+        ))
+    } else if sub_types.len() == 1 {
+        let only = sub_types[0];
+        let dest = nami_stage_dir(
+            Path::new(&output_dir),
             platform_name,
-            total_files,
-            stage_index,
-            stage_total,
-            skip_replies,
-            early_exit_threshold,
-            shared_enumeration.as_ref().map(|e| e.stage_view(sub_type)),
-            fast_recheck,
-        ) {
-            Ok(result) => {
-                total_files += result.files_count;
-                any_total_unverified |= result.total_unverified;
-                total_posts_checked = total_posts_checked.max(result.posts_checked);
-                stage_results.extend(result.stages.iter().cloned());
-                if result.cancelled || reg.is_cancelled() {
-                    let mut r = DownloadResult::new(
-                        false,
-                        "Download cancelled".to_string(),
-                        total_files,
-                        true,
-                    );
-                    r.stages = stage_results;
-                    return Ok(r);
-                }
-                if !result.success {
-                    failures.push(stage_failure_line(
-                        sub_type,
-                        &result.message,
-                        result.partial_reason.as_deref(),
-                    ));
-                }
-            }
-            Err(e) => {
-                if reg.is_cancelled() {
-                    let mut r = DownloadResult::new(
-                        false,
-                        "Download cancelled".to_string(),
-                        total_files,
-                        true,
-                    );
-                    r.stages = stage_results;
-                    return Ok(r);
-                }
-                failures.push(stage_failure_line(sub_type, &e, Some("engine-error")));
-                let username =
-                    extract_username_generic(&url).unwrap_or_else(|| "unknown_user".to_string());
-                stage_results.push(StageResult {
-                    stage: sub_type.to_string(),
-                    status: StageStatus::Failed,
-                    files_downloaded: 0,
-                    skipped_count: None,
-                    partial_reason: Some("engine-error".to_string()),
-                    output_folder: nami_stage_dir(
-                        Path::new(&output_dir),
-                        platform_name,
-                        &username,
-                        stage_media_folder(sub_type),
-                    )
-                    .to_string_lossy()
-                    .to_string(),
-                    resume_recommended: true,
-                    posts_total: None,
-                    files_total: None,
-                    failed_count: 0,
-                    failed_ids: Vec::new(),
-                    total_unverified: false,
-                });
-            }
-        }
+            &username_for_state,
+            stage_media_folder(only),
+        );
+        let _ = fs::create_dir_all(&dest);
+        Some((
+            build_gallery_dl_args(&GalleryDlArgsOptions {
+                dest_dir: &dest,
+                content_type: only,
+                platform: platform_name,
+                clean_url: &url,
+                username: &username_for_state,
+                cookie_path: active_cookie_str.as_deref(),
+                browser_cookie_arg: active_browser_arg.as_deref(),
+                custom_ua: None,
+                proxy: None,
+                skip_replies,
+                abort_after_duplicates: None,
+                skip_ids: &[],
+                enumerate_only: true,
+            }),
+            match only {
+                "photos" => "Photos",
+                "videos" => "Videos",
+                "stories" => "Stories",
+                "highlights" => "Highlights",
+                _ => "Media",
+            },
+        ))
+    } else {
+        None
+    };
+    let counting_ran = counting_plan.is_some();
+    let shared = Arc::new(SharedPullState::new(if fast_recheck {
+        COUNTING_SKIPPED_FAST_RECHECK
+    } else if counting_ran {
+        COUNTING_RUNNING
+    } else {
+        COUNTING_NOT_RUN
+    }));
+    shared.update_download(|snap| {
+        snap.stage_total = Some(stage_total);
+        snap.stage_index = Some(1);
+    });
+    let _ = app.emit(
+        &format!("download_{}", download_id),
+        shared.progress(if fast_recheck {
+            "Checking newest posts...".to_string()
+        } else if counting_ran {
+            "Downloading — counting posts in parallel...".to_string()
+        } else {
+            "Downloading...".to_string()
+        }),
+    );
+
+    struct DownloadsOutcome {
+        total_files: u32,
+        failures: Vec<String>,
+        stage_results: Vec<StageResult>,
+        stage_accounted: Vec<(String, Vec<String>)>,
+        total_posts_checked: u32,
+        cancelled: bool,
+        skipped_total: u32,
+        failed_ids: Vec<String>,
+        failed_count: u32,
+        accounted_ids: Vec<String>,
+        checked_newest: Option<u32>,
+        stopped_early: bool,
+        all_walk_completed: bool,
     }
 
-    if reg.is_cancelled() {
-        let mut r = DownloadResult::new(false, "Download cancelled".to_string(), total_files, true);
-        r.stages = stage_results;
-        return Ok(r);
+    let counting_shared = shared.clone();
+    let counting_reg = reg.worker_handle();
+    let counting_app = app.clone();
+    let counting_gallery_bin = gallery_bin.clone();
+    let counting_closure = counting_plan.map(|(args, label)| {
+        move || {
+            run_enumeration(
+                &counting_app,
+                &counting_gallery_bin,
+                &args,
+                &counting_reg,
+                0,
+                label,
+                1,
+                stage_total,
+                Some(&counting_shared),
+            )
+        }
+    });
+
+    let downloads_shared = shared.clone();
+    let app_dl = app.clone();
+    let download_id_dl = download_id.clone();
+    let output_dir_dl = output_dir.clone();
+    let downloads_closure = move || {
+        let mut out = DownloadsOutcome {
+            total_files: 0,
+            failures: Vec::new(),
+            stage_results: Vec::new(),
+            stage_accounted: Vec::new(),
+            total_posts_checked: 0,
+            cancelled: false,
+            skipped_total: 0,
+            failed_ids: Vec::new(),
+            failed_count: 0,
+            accounted_ids: Vec::new(),
+            checked_newest: None,
+            stopped_early: false,
+            all_walk_completed: true,
+        };
+        for (idx, sub_type) in sub_types.into_iter().enumerate() {
+            if reg.is_cancelled() {
+                out.cancelled = true;
+                break;
+            }
+            let stage_index = idx as u32 + 1;
+            let stage_label = match sub_type {
+                "photos" => "Photos",
+                "videos" => "Videos",
+                "stories" => "Stories",
+                "highlights" => "Highlights",
+                _ => "Media",
+            };
+            downloads_shared.update_download(|snap| {
+                snap.stage = Some(stage_label.to_string());
+                snap.stage_index = Some(stage_index);
+                snap.stage_total = Some(stage_total);
+                snap.stage_key = Some(stage_key_for(sub_type).to_string());
+                snap.files_downloaded = out.total_files;
+            });
+            let _ = app_dl.emit(
+                &format!("download_{}", download_id_dl),
+                downloads_shared.progress(format!("Downloading {}...", stage_label)),
+            );
+            match run_single_stage(
+                &app_dl,
+                &gallery_bin,
+                yt_bin.as_deref(),
+                &url,
+                &output_dir_dl,
+                active_cookie_str.as_deref(),
+                active_browser_arg.as_deref(),
+                sub_type,
+                &reg,
+                platform_name,
+                out.total_files,
+                stage_index,
+                stage_total,
+                skip_replies,
+                early_exit_threshold,
+                Some(downloads_shared.clone()),
+                fast_recheck,
+            ) {
+                Ok(result) => {
+                    out.total_files += result.files_count;
+                    out.total_posts_checked = out.total_posts_checked.max(result.posts_checked);
+                    out.skipped_total += result.skipped_count.unwrap_or(0);
+                    out.failed_count = out
+                        .failed_count
+                        .max(result.failed_count.max(result.failed_ids.len() as u32));
+                    for id in &result.failed_ids {
+                        if !out.failed_ids.contains(id) {
+                            out.failed_ids.push(id.clone());
+                        }
+                    }
+                    for id in &result.accounted_ids {
+                        if !out.accounted_ids.contains(id) {
+                            out.accounted_ids.push(id.clone());
+                        }
+                    }
+                    out.stage_accounted
+                        .push((sub_type.to_string(), result.accounted_ids.clone()));
+                    out.checked_newest = match (out.checked_newest, result.checked_newest) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
+                    out.stopped_early |= result.stopped_early;
+                    out.all_walk_completed &= result.walk_completed;
+                    out.stage_results.extend(result.stages.iter().cloned());
+                    if result.cancelled || reg.is_cancelled() {
+                        out.cancelled = true;
+                        break;
+                    }
+                    if !result.success {
+                        out.failures.push(stage_failure_line(
+                            sub_type,
+                            &result.message,
+                            result.partial_reason.as_deref(),
+                        ));
+                    }
+                }
+                Err(e) => {
+                    out.all_walk_completed = false;
+                    if reg.is_cancelled() {
+                        out.cancelled = true;
+                        break;
+                    }
+                    out.failures
+                        .push(stage_failure_line(sub_type, &e, Some("engine-error")));
+                    let username = extract_username_generic(&url)
+                        .unwrap_or_else(|| "unknown_user".to_string());
+                    out.stage_results.push(StageResult {
+                        stage: sub_type.to_string(),
+                        status: StageStatus::Failed,
+                        files_downloaded: 0,
+                        skipped_count: None,
+                        partial_reason: Some("engine-error".to_string()),
+                        output_folder: nami_stage_dir(
+                            Path::new(&output_dir_dl),
+                            platform_name,
+                            &username,
+                            stage_media_folder(sub_type),
+                        )
+                        .to_string_lossy()
+                        .to_string(),
+                        resume_recommended: true,
+                        posts_total: None,
+                        files_total: None,
+                        failed_count: 0,
+                        failed_ids: Vec::new(),
+                        total_unverified: false,
+                    });
+                }
+            }
+        }
+        if reg.is_cancelled() {
+            out.cancelled = true;
+        }
+        out
+    };
+
+    let abandon_shared = shared.clone();
+    let (dl, enumeration, counting_abandoned) = run_with_parallel_counting(
+        counting_closure,
+        downloads_closure,
+        |out: &DownloadsOutcome| {
+            // Downloads verified the total themselves: every
+            // stage walk reached the end, zero failures. The
+            // counting walk's answer is no longer needed.
+            counting_ran
+                && !out.cancelled
+                && out.all_walk_completed
+                && out.failed_count == 0
+                && out.failures.is_empty()
+        },
+        move || abandon_shared.abandon_enumeration(),
+    );
+    if counting_abandoned {
+        crate::core::flight_recorder::record(
+            "[nami] counting abandoned: download walks completed, total derived from accounted items",
+        );
+    }
+
+    // ── Resolve counting truth ───────────────────────────────
+    let enumeration_verified = enumeration.as_ref().map(|e| e.verified).unwrap_or(false);
+    let derived_verified = counting_ran
+        && !dl.cancelled
+        && dl.all_walk_completed
+        && dl.failed_count == 0
+        && dl.failures.is_empty();
+    let counting_state = resolve_counting_state(
+        fast_recheck,
+        counting_ran,
+        enumeration_verified,
+        derived_verified,
+        dl.cancelled,
+    );
+    let (total_on_disk, photo_files_on_disk, video_files_on_disk) =
+        profile_media_on_disk(Path::new(&output_dir), platform_name, &username_for_state);
+    let (posts_total, files_total) = if enumeration_verified {
+        let e = enumeration.as_ref().unwrap();
+        (Some(e.posts_total), Some(e.files_total))
+    } else if derived_verified {
+        (
+            Some(dl.accounted_ids.len() as u32),
+            Some(dl.total_files + dl.skipped_total),
+        )
+    } else if fast_recheck && dl.total_files == 0 {
+        // Known verified totals from the earlier full pull.
+        (
+            profile_state.as_ref().and_then(|s| s.posts_total),
+            match (
+                profile_state.as_ref().and_then(|s| s.photo_files),
+                profile_state.as_ref().and_then(|s| s.video_files),
+            ) {
+                (Some(p), Some(v)) => Some(p + v),
+                _ => None,
+            },
+        )
+    } else {
+        (None, None)
+    };
+    if derived_verified && !enumeration_verified {
+        crate::core::flight_recorder::record(&format!(
+            "[nami] total verified from download walks: {:?} posts, {:?} files",
+            posts_total, files_total
+        ));
+    }
+    shared.update_counting(|snap| {
+        snap.state = counting_state.to_string();
+        if counting_state == COUNTING_VERIFIED {
+            snap.posts_total = posts_total;
+            snap.files_total = files_total;
+            if let Some(e) = enumeration.as_ref().filter(|e| e.verified) {
+                snap.set_verified(e);
+            }
+        }
+    });
+
+    // Patch stage rows with resolved counting truth.
+    let mut stage_results = dl.stage_results.clone();
+    for stage in stage_results.iter_mut() {
+        stage.total_unverified = counting_state == COUNTING_FAILED;
+        if enumeration_verified {
+            let view = enumeration.as_ref().unwrap().stage_view(&stage.stage);
+            stage.posts_total = view.posts_total;
+            stage.files_total = view.files_total;
+        } else if derived_verified {
+            if let Some((_, accounted)) = dl
+                .stage_accounted
+                .iter()
+                .find(|(name, _)| name == &stage.stage)
+            {
+                stage.posts_total = Some(accounted.len() as u32);
+            }
+            stage.files_total = Some(stage.files_downloaded + stage.skipped_count.unwrap_or(0));
+        }
     }
 
     let any_partial = stage_results
         .iter()
         .any(|s| s.status == StageStatus::Partial);
     let accounting: Vec<String> = stage_results.iter().map(stage_accounting_line).collect();
-    if failures.is_empty() && !any_partial {
-        // Round 9: a finished download whose counting walk was cut
-        // is a SUCCESS with a plain-words note, never a red Error
-        // (@t1sfye: all 56 files landed, card said Error).
-        let unverified_note = if any_total_unverified {
-            "\nDownloaded — the site cut the counting step, so the total could not be verified. Click Download again to recheck."
-        } else {
-            ""
-        };
-        let mut r = DownloadResult::new(
+    let checked_newest = if fast_recheck {
+        Some(
+            dl.checked_newest
+                .unwrap_or(dl.skipped_total + dl.total_files),
+        )
+    } else {
+        None
+    };
+
+    let mut result = if dl.cancelled {
+        DownloadResult::new(
+            false,
+            "Download cancelled".to_string(),
+            dl.total_files,
             true,
+        )
+    } else if dl.failures.is_empty() && !any_partial {
+        // A finished download whose counting walk was cut is a
+        // SUCCESS with a plain-words note, never a red Error
+        // (@t1sfye: all 56 files landed, card said Error). The
+        // cut note appears ONLY when counting_state == "failed"
+        // — a fast recheck skipped counting by design and must
+        // never claim it was cut (FIXED10 recheck wording bug).
+        let message = if fast_recheck {
+            format!(
+                "{}\n{}",
+                fast_recheck_summary(
+                    checked_newest.unwrap_or(0),
+                    dl.total_files,
+                    total_on_disk,
+                    dl.stopped_early,
+                ),
+                accounting.join("\n")
+            )
+        } else {
             format!(
                 "Download completed successfully. {} files downloaded.{}\n{}",
-                total_files,
-                unverified_note,
+                dl.total_files,
+                counting_cut_note(counting_state).unwrap_or(""),
                 accounting.join("\n")
-            ),
-            total_files,
-            false,
-        );
-        r.stages = stage_results;
-        r.total_unverified = any_total_unverified;
-        r.posts_checked = total_posts_checked;
-        if let Some(e) = &shared_enumeration {
-            if e.verified {
-                r.posts_total = Some(e.posts_total);
-                r.files_total = Some(e.files_total);
-            }
-        }
-        if !any_total_unverified {
-            // Verified complete: future rechecks may stop early.
-            save_profile_state(
-                &app_data_dir,
-                &state_key,
-                ProfileState {
-                    verified_complete: true,
-                    posts_total: shared_enumeration
-                        .as_ref()
-                        .filter(|e| e.verified)
-                        .map(|e| e.posts_total)
-                        .or_else(|| profile_state.as_ref().and_then(|s| s.posts_total)),
-                    photo_files: shared_enumeration
-                        .as_ref()
-                        .filter(|e| e.verified)
-                        .map(|e| e.photo_files),
-                    video_files: shared_enumeration
-                        .as_ref()
-                        .filter(|e| e.verified)
-                        .map(|e| e.video_files),
-                    updated_at: chrono::Utc::now().timestamp(),
-                },
-            );
-        }
-        Ok(r)
-    } else if total_files > 0 || any_partial {
+            )
+        };
+        DownloadResult::new(true, message, dl.total_files, false)
+    } else if dl.total_files > 0 || any_partial {
         // Partial success must be reported as partial: a failed stage used to
         // be masked as full success whenever any earlier stage got files.
-        let mut all_failures = failures.clone();
+        let mut all_failures = dl.failures.clone();
         all_failures.extend(accounting.iter().cloned());
         let mut r = DownloadResult::new(
             false,
-            incomplete_result_message(total_files, &all_failures),
-            total_files,
+            format!(
+                "{}{}",
+                incomplete_result_message(dl.total_files, &all_failures),
+                counting_cut_note(counting_state).unwrap_or("")
+            ),
+            dl.total_files,
             false,
         );
         r.partial = true;
-        r.total_unverified = any_total_unverified;
-        r.posts_checked = total_posts_checked;
-        r.stages = stage_results;
-        Ok(r)
+        r
     } else {
-        let mut r = DownloadResult::new(false, failures.join("\n"), total_files, false);
+        let mut r = DownloadResult::new(
+            false,
+            format!(
+                "{}{}",
+                dl.failures.join("\n"),
+                counting_cut_note(counting_state).unwrap_or("")
+            ),
+            dl.total_files,
+            false,
+        );
         r.partial = any_partial;
-        r.total_unverified = any_total_unverified;
-        r.posts_checked = total_posts_checked;
-        r.stages = stage_results;
-        Ok(r)
+        r
+    };
+
+    result.stages = stage_results;
+    result.posts_checked = dl.total_posts_checked;
+    result.posts_total = posts_total;
+    result.files_total = files_total;
+    result.counting_state = counting_state.to_string();
+    result.checked_newest = checked_newest;
+    result.stopped_early = dl.stopped_early;
+    result.total_on_disk = Some(total_on_disk);
+    result.skipped_count = if dl.skipped_total > 0 {
+        Some(dl.skipped_total)
+    } else {
+        None
+    };
+    result.failed_ids = dl.failed_ids.clone();
+    result.failed_count = dl.failed_count;
+    result.accounted_ids = dl.accounted_ids.clone();
+    result.walk_completed = dl.all_walk_completed;
+    result.sync_contract_fields();
+
+    if result.success && counting_state == COUNTING_VERIFIED {
+        // Verified complete: future rechecks may stop early.
+        save_profile_state(
+            &app_data_dir,
+            &state_key,
+            ProfileState {
+                verified_complete: true,
+                posts_total,
+                photo_files: enumeration
+                    .as_ref()
+                    .filter(|e| e.verified)
+                    .map(|e| e.photo_files)
+                    .or(Some(photo_files_on_disk)),
+                video_files: enumeration
+                    .as_ref()
+                    .filter(|e| e.verified)
+                    .map(|e| e.video_files)
+                    .or(Some(video_files_on_disk)),
+                updated_at: chrono::Utc::now().timestamp(),
+            },
+        );
+    } else if result.success && fast_recheck {
+        // Still verified complete; refresh totals from disk truth.
+        save_profile_state(
+            &app_data_dir,
+            &state_key,
+            ProfileState {
+                verified_complete: true,
+                posts_total: Some(
+                    on_disk_ids(Path::new(&output_dir), platform_name, &username_for_state).len()
+                        as u32,
+                ),
+                photo_files: Some(photo_files_on_disk),
+                video_files: Some(video_files_on_disk),
+                updated_at: chrono::Utc::now().timestamp(),
+            },
+        );
     }
+
+    // Final merged progress event for the card.
+    shared.update_download(|snap| {
+        snap.files_downloaded = result.files_count;
+        snap.skipped_count = dl.skipped_total;
+        snap.failed_count = dl.failed_count;
+        snap.stage_key = Some("finishing".to_string());
+        snap.checked_newest = checked_newest;
+    });
+    let mut finish_progress = shared.progress(result.message.clone());
+    finish_progress.checked_newest = checked_newest;
+    finish_progress.stopped_early = dl.stopped_early;
+    finish_progress.total_on_disk = Some(total_on_disk);
+    finish_progress.posts_total = posts_total;
+    finish_progress.files_total = files_total;
+    finish_progress.finish_counts();
+    if result.success {
+        finish_progress.percent = Some(100.0);
+    }
+    let _ = app.emit(&format!("download_{}", download_id), finish_progress);
+
+    Ok(result)
 }
 
 pub fn stage_media_folder(content_type: &str) -> &'static str {
@@ -2097,7 +2989,7 @@ fn run_single_stage(
     stage_total: u32,
     skip_replies: Option<bool>,
     early_exit_threshold: Option<u32>,
-    shared_stage_enumeration: Option<StageEnumeration>,
+    shared: Option<Arc<SharedPullState>>,
     fast_recheck: bool,
 ) -> Result<DownloadResult, String> {
     if reg.is_cancelled() {
@@ -2163,38 +3055,25 @@ fn run_single_stage(
         })
     };
 
-    // ── Enumerate first (round 8): true posts/files total before
-    // downloading, so percent = files accounted / files total.
-    // Round 9: the workflow's ONE shared enumeration is reused
-    // here; a fast recheck skips counting entirely (totals are
-    // already verified); a cut walk yields partial ids with NO
-    // total — counts-only, total unverified, never a guess.
-    let stage_enumeration: Option<StageEnumeration> = if fast_recheck {
-        None
-    } else if let Some(shared) = shared_stage_enumeration {
-        Some(shared)
-    } else {
-        run_enumeration(
-            app,
-            gallery_bin,
-            &make_gdl_args(&[], true),
-            reg,
-            base_count,
-            media_type_name,
-            stage_index,
-            stage_total,
-        )
-        .map(|e| e.stage_view(content_type))
-    };
-    let enumeration_verified = fast_recheck
-        || stage_enumeration
+    // ── Round 11: NO enumerate-first. Counting runs in
+    // parallel on its own thread (workflow-owned); this stage
+    // starts downloading immediately and reads counting totals
+    // / enumerated ids from the shared state as they arrive.
+    // A fast recheck skips counting entirely (totals already
+    // verified). Stage totals known right now (counting may
+    // have finished during an earlier stage):
+    let stage_totals_now = |shared: &Option<Arc<SharedPullState>>| {
+        shared
             .as_ref()
-            .map(|e| e.verified)
-            .unwrap_or(false);
-    let (enumerated_ids, posts_total, files_total) = match stage_enumeration {
-        Some(e) => (e.ids, e.posts_total, e.files_total),
-        None => (Vec::new(), None, None),
+            .and_then(|s| s.enumeration())
+            .filter(|e| e.verified)
+            .map(|e| {
+                let view = e.stage_view(content_type);
+                (view.posts_total, view.files_total)
+            })
+            .unwrap_or((None, None))
     };
+    let (posts_total, files_total) = stage_totals_now(&shared);
     if reg.is_cancelled() {
         return Ok(DownloadResult::new(
             false,
@@ -2205,97 +3084,151 @@ fn run_single_stage(
     }
 
     // ── Isolation loop: respawn-and-skip around poison items.
+    // Enumerated ids are fetched at each respawn decision: the
+    // parallel counting walk may deliver them after attempt 1.
+    // If a zero-progress death happens before counting has
+    // produced ids, wait briefly for counting (bounded, cancel-
+    // aware) rather than giving up on naming the blocker; this
+    // wait only ever happens on the death path, never before
+    // the first download.
     let mut merged: Option<DownloadResult> = None;
     let mut attempt_no = 0u32;
-    let isolation = run_isolated(&enumerated_ids, 20, |skip_ids| {
-        attempt_no += 1;
-        if attempt_no > 1 {
-            let mut p = DownloadProgress {
-                message: format!(
-                    "The {} stage stopped on an item — continuing around it (attempt {})...",
-                    media_type_name, attempt_no
-                ),
-                files_downloaded: base_count + merged.as_ref().map(|m| m.files_count).unwrap_or(0),
-                stage: Some(media_type_name.to_string()),
-                stage_index: Some(stage_index),
-                stage_total: Some(stage_total),
-                stage_key: Some("retrying_stage".to_string()),
+    let ids_shared = shared.clone();
+    let ids_content_type = content_type.to_string();
+    let mut ids_waited = false;
+    let isolation = run_isolated_dynamic(
+        || {
+            let ids = ids_shared
+                .as_ref()
+                .map(|s| s.enumeration_ids_for(&ids_content_type))
+                .unwrap_or_default();
+            if !ids.is_empty() || ids_waited || fast_recheck {
+                return ids;
+            }
+            let Some(shared) = &ids_shared else {
+                return ids;
+            };
+            if shared.counting().state != COUNTING_RUNNING {
+                return ids;
+            }
+            ids_waited = true;
+            for _ in 0..150 {
+                if reg.is_cancelled() || shared.is_abandoned() {
+                    break;
+                }
+                let ids = shared.enumeration_ids_for(&ids_content_type);
+                if !ids.is_empty() {
+                    return ids;
+                }
+                if shared.counting().state != COUNTING_RUNNING {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            shared.enumeration_ids_for(&ids_content_type)
+        },
+        20,
+        |skip_ids| {
+            attempt_no += 1;
+            if attempt_no > 1 {
+                let mut p = DownloadProgress {
+                    message: format!(
+                        "The {} stage stopped on an item — continuing around it (attempt {})...",
+                        media_type_name, attempt_no
+                    ),
+                    files_downloaded: base_count
+                        + merged.as_ref().map(|m| m.files_count).unwrap_or(0),
+                    stage: Some(media_type_name.to_string()),
+                    stage_index: Some(stage_index),
+                    stage_total: Some(stage_total),
+                    stage_key: Some("retrying_stage".to_string()),
+                    posts_total,
+                    files_total,
+                    failed_ids: skip_ids.to_vec(),
+                    stage_landed: merged.as_ref().map(|m| m.files_count).unwrap_or(0),
+                    ..Default::default()
+                };
+                if let Some(shared) = &shared {
+                    p.apply_counting(&shared.counting());
+                }
+                p.finish_counts();
+                let _ = app.emit(&format!("download_{}", reg.id), p);
+            }
+            let args = make_gdl_args(skip_ids, false);
+            let ctx = StageProgressCtx {
                 posts_total,
                 files_total,
                 failed_ids: skip_ids.to_vec(),
-                stage_landed: merged.as_ref().map(|m| m.files_count).unwrap_or(0),
-                ..Default::default()
+                stage_key: stage_key_for(content_type).to_string(),
+                landed_before: merged.as_ref().map(|m| m.files_count).unwrap_or(0),
+                fast_recheck,
+                shared: shared.clone(),
             };
-            p.finish_counts();
-            let _ = app.emit(&format!("download_{}", reg.id), p);
-        }
-        let args = make_gdl_args(skip_ids, false);
-        let ctx = StageProgressCtx {
-            posts_total,
-            files_total,
-            failed_ids: skip_ids.to_vec(),
-            stage_key: stage_key_for(content_type).to_string(),
-            landed_before: merged.as_ref().map(|m| m.files_count).unwrap_or(0),
-            fast_recheck,
-        };
-        match run_process_stream(
-            app,
-            gallery_bin,
-            &args,
-            reg,
-            base_count,
-            media_type_name,
-            stage_index,
-            stage_total,
-            target_context.clone(),
-            &ctx,
-        ) {
-            Ok(result) => {
-                sync_cross_engine_archives(&final_dest);
-                let outcome = AttemptOutcome {
-                    landed: result.files_count,
-                    accounted_ids: result.accounted_ids.clone(),
-                    failed_ids: result.failed_ids.clone(),
-                    success: result.success,
-                    cancelled: result.cancelled,
-                    rate_limited: result.partial_reason.as_deref() == Some("rate-limit"),
-                };
-                match &mut merged {
-                    None => merged = Some(result),
-                    Some(m) => {
-                        m.files_count += result.files_count;
-                        m.skipped_count = match (m.skipped_count, result.skipped_count) {
-                            (Some(a), Some(b)) => Some(a.max(b)),
-                            (Some(a), None) => Some(a),
-                            (None, b) => b,
-                        };
-                        m.failed_count = m.failed_count.max(result.failed_count);
-                        m.posts_checked = m.posts_checked.max(result.posts_checked);
-                        m.total_unverified |= result.total_unverified;
-                        m.success = result.success;
-                        m.cancelled = result.cancelled;
-                        m.partial = result.partial;
-                        if result.partial_reason.is_some() {
-                            m.partial_reason = result.partial_reason.clone();
-                        }
-                        m.message = result.message.clone();
-                        for id in &result.accounted_ids {
-                            if !m.accounted_ids.contains(id) {
-                                m.accounted_ids.push(id.clone());
+            match run_process_stream(
+                app,
+                gallery_bin,
+                &args,
+                reg,
+                base_count,
+                media_type_name,
+                stage_index,
+                stage_total,
+                target_context.clone(),
+                &ctx,
+            ) {
+                Ok(result) => {
+                    sync_cross_engine_archives(&final_dest);
+                    let outcome = AttemptOutcome {
+                        landed: result.files_count,
+                        accounted_ids: result.accounted_ids.clone(),
+                        failed_ids: result.failed_ids.clone(),
+                        success: result.success,
+                        cancelled: result.cancelled,
+                        rate_limited: result.partial_reason.as_deref() == Some("rate-limit"),
+                    };
+                    match &mut merged {
+                        None => merged = Some(result),
+                        Some(m) => {
+                            m.files_count += result.files_count;
+                            m.skipped_count = match (m.skipped_count, result.skipped_count) {
+                                (Some(a), Some(b)) => Some(a.max(b)),
+                                (Some(a), None) => Some(a),
+                                (None, b) => b,
+                            };
+                            m.failed_count = m.failed_count.max(result.failed_count);
+                            m.posts_checked = m.posts_checked.max(result.posts_checked);
+                            m.total_unverified |= result.total_unverified;
+                            m.walk_completed = result.walk_completed;
+                            m.stopped_early |= result.stopped_early;
+                            m.checked_newest = match (m.checked_newest, result.checked_newest) {
+                                (Some(a), Some(b)) => Some(a.max(b)),
+                                (a, b) => a.or(b),
+                            };
+                            m.success = result.success;
+                            m.cancelled = result.cancelled;
+                            m.partial = result.partial;
+                            if result.partial_reason.is_some() {
+                                m.partial_reason = result.partial_reason.clone();
+                            }
+                            m.message = result.message.clone();
+                            for id in &result.accounted_ids {
+                                if !m.accounted_ids.contains(id) {
+                                    m.accounted_ids.push(id.clone());
+                                }
                             }
                         }
                     }
+                    outcome
                 }
-                outcome
+                Err(e) => {
+                    crate::core::flight_recorder::record(&format!(
+                        "[nami] stage attempt failed to run: {e}"
+                    ));
+                    AttemptOutcome::default()
+                }
             }
-            Err(e) => {
-                crate::core::flight_recorder::record(&format!(
-                    "[nami] stage attempt failed to run: {e}"
-                ));
-                AttemptOutcome::default()
-            }
-        }
-    });
+        },
+    );
 
     let mut gdl_result = merged.unwrap_or_else(|| {
         DownloadResult::new(false, "Download engine did not run".to_string(), 0, false)
@@ -2305,11 +3238,26 @@ fn run_single_stage(
     gdl_result.failed_count = gdl_result
         .failed_count
         .max(isolation.failed_ids.len() as u32);
+    // Stage totals from counting if it has verified by now;
+    // otherwise provisional — the workflow patches stage totals
+    // and total_unverified once counting resolves.
+    let (posts_total, files_total) = stage_totals_now(&shared);
+    let enumeration_verified = fast_recheck || posts_total.is_some();
     gdl_result.posts_total = posts_total;
     gdl_result.files_total = files_total;
-    gdl_result.enumerated_ids = enumerated_ids.to_vec();
-    if !enumeration_verified {
+    gdl_result.enumerated_ids = shared
+        .as_ref()
+        .map(|s| s.enumeration_ids_for(content_type))
+        .unwrap_or_default();
+    if !enumeration_verified && !fast_recheck {
         gdl_result.total_unverified = true;
+    }
+    if fast_recheck {
+        gdl_result.counting_state = COUNTING_SKIPPED_FAST_RECHECK.to_string();
+        gdl_result.total_unverified = false;
+        if gdl_result.checked_newest.is_none() {
+            gdl_result.checked_newest = Some(gdl_result.accounted_ids.len() as u32);
+        }
     }
     if isolation.cancelled || reg.is_cancelled() {
         gdl_result.cancelled = true;
@@ -2374,6 +3322,7 @@ fn run_single_stage(
                 stage_key: stage_key_for(content_type).to_string(),
                 landed_before: gdl_result.files_count,
                 fast_recheck: false,
+                shared: shared.clone(),
             };
             if let Ok(yt_result) = run_process_stream(
                 app,
@@ -2394,6 +3343,7 @@ fn run_single_stage(
                 merged_yt.posts_total = posts_total;
                 merged_yt.files_total = files_total;
                 merged_yt.total_unverified = gdl_result.total_unverified;
+                merged_yt.walk_completed = merged_yt.walk_completed && merged_yt.success;
                 merged_yt.skipped_count = match (gdl_result.skipped_count, merged_yt.skipped_count)
                 {
                     (Some(a), Some(b)) => Some(a + b),
@@ -2414,6 +3364,7 @@ fn run_single_stage(
     }
 
     let mut result = gdl_result;
+    result.sync_contract_fields();
     result.stages = vec![stage_result_from_process(
         content_type,
         &result,
@@ -2437,6 +3388,9 @@ pub struct Enumeration {
     pub video_ids: Vec<String>,
     pub video_files: u32,
     pub other_files: u32,
+    /// Raw (id, extension) entries, kept so cut attempts can be
+    /// merged without losing per-post file counts (carousels).
+    pub entries: Vec<(String, String)>,
 }
 
 impl Enumeration {
@@ -2542,7 +3496,53 @@ pub fn enumeration_from_entries(entries: &[(String, String)], verified: bool) ->
         }
     }
     e.posts_total = e.ids.len() as u32;
+    e.entries = entries.to_vec();
     e
+}
+
+/// Round 11 enumeration challenge resume. gallery-dl has no
+/// seekable resume for TikTok paging: checked against gallery-dl
+/// 1.32.22's tiktok extractor — `--post-range` / `tiktok-range`
+/// only filters the generated URL list AFTER the pagination
+/// cursor has walked from page 1, so a resumed walk would
+/// re-page the same pages and hit the same JS challenge. The
+/// honest resume is therefore: retry the walk within the
+/// attempt budget, keep every partial, and MERGE them deduped
+/// (per post+extension, the largest file count any attempt saw,
+/// so photo carousels keep their file counts). The merged
+/// result is verified ONLY when one attempt's walk actually
+/// completed; a merged partial is never presented as the total.
+pub fn merge_enumerations(attempts: &[Enumeration]) -> Option<Enumeration> {
+    // A completed walk is the whole truth; merging stale partial
+    // ids into it could only resurrect deleted posts.
+    if let Some(verified) = attempts.iter().find(|e| e.verified) {
+        return Some(verified.clone());
+    }
+    let mut best_counts: HashMap<(String, String), u32> = HashMap::new();
+    let mut order: Vec<(String, String)> = Vec::new();
+    for attempt in attempts {
+        let mut counts: HashMap<(String, String), u32> = HashMap::new();
+        for entry in &attempt.entries {
+            *counts.entry(entry.clone()).or_insert(0) += 1;
+        }
+        for (key, count) in counts {
+            let slot = best_counts.entry(key.clone()).or_insert_with(|| {
+                order.push(key.clone());
+                0
+            });
+            *slot = (*slot).max(count);
+        }
+    }
+    if order.is_empty() {
+        return None;
+    }
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for key in order {
+        for _ in 0..best_counts[&key] {
+            entries.push(key.clone());
+        }
+    }
+    Some(enumeration_from_entries(&entries, false))
 }
 
 /// Pick the best enumeration attempt: a verified walk always wins;
@@ -2554,10 +3554,17 @@ pub fn best_enumeration(attempts: Vec<Enumeration>) -> Option<Enumeration> {
         .max_by_key(|e| (e.verified, e.ids.len()))
 }
 
-/// Enumerate-first walk with retries. A partial result is
-/// returned unverified — never dressed as the total.
+/// Counting walk with retries. A partial result is returned
+/// unverified — never dressed as the total.
 /// Round 10: every attempt is announced live (attempt k of 3,
 /// page N, posts counted so far) on the download channel.
+/// Round 11: in a pull this runs on its own thread IN PARALLEL
+/// with the download stages (shared = Some): every event it
+/// emits is merged with the download snapshot, cut attempts are
+/// merged deduped (see merge_enumerations), and the walk stops
+/// promptly when abandoned (downloads verified the total
+/// themselves) or cancelled. The profile checker passes
+/// shared = None and keeps its exact standalone behaviour.
 #[allow(clippy::too_many_arguments)]
 fn run_enumeration(
     app: &AppHandle,
@@ -2568,20 +3575,57 @@ fn run_enumeration(
     stage_label: &str,
     stage_index: u32,
     stage_total: u32,
+    shared: Option<&Arc<SharedPullState>>,
 ) -> Option<Enumeration> {
+    let abandoned =
+        |shared: Option<&Arc<SharedPullState>>| shared.map(|s| s.is_abandoned()).unwrap_or(false);
+    let emit_counting = |message: String, attempt: u32| {
+        if let Some(shared) = shared {
+            shared.update_counting(|snap| {
+                if snap.state != COUNTING_VERIFIED {
+                    snap.state = COUNTING_RUNNING.to_string();
+                }
+                snap.attempt = Some(attempt);
+                snap.attempt_total = Some(3);
+            });
+            let _ = app.emit(&format!("download_{}", reg.id), shared.progress(message));
+        } else {
+            let mut p = DownloadProgress {
+                message,
+                files_downloaded: base_count,
+                stage: Some(stage_label.to_string()),
+                stage_index: Some(stage_index),
+                stage_total: Some(stage_total),
+                stage_key: Some("checking_posts".to_string()),
+                attempt: Some(attempt),
+                attempt_total: Some(3),
+                counting_state: COUNTING_RUNNING.to_string(),
+                ..Default::default()
+            };
+            p.finish_counts();
+            let _ = app.emit(&format!("download_{}", reg.id), p);
+        }
+    };
     let mut attempts: Vec<Enumeration> = Vec::new();
     for attempt in 1..=3u32 {
-        if reg.is_cancelled() {
+        if reg.is_cancelled() || abandoned(shared) {
             break;
         }
         if attempt > 1 {
-            std::thread::sleep(Duration::from_secs(if attempt == 2 { 2 } else { 5 }));
-            if reg.is_cancelled() {
+            // Interruptible backoff: cancel/abandon must not wait
+            // out the sleep (the card would hang on a dead walk).
+            let wait = Duration::from_secs(if attempt == 2 { 2 } else { 5 });
+            let mut slept = Duration::ZERO;
+            while slept < wait && !reg.is_cancelled() && !abandoned(shared) {
+                std::thread::sleep(Duration::from_millis(100));
+                slept += Duration::from_millis(100);
+            }
+            if reg.is_cancelled() || abandoned(shared) {
                 break;
             }
         }
-        let p = DownloadProgress {
-            message: if attempt == 1 {
+        emit_counting(
+            if attempt == 1 {
                 "Counting posts...".to_string()
             } else {
                 format!(
@@ -2589,16 +3633,15 @@ fn run_enumeration(
                     attempt
                 )
             },
-            files_downloaded: base_count,
-            stage: Some(stage_label.to_string()),
-            stage_index: Some(stage_index),
-            stage_total: Some(stage_total),
-            stage_key: Some("checking_posts".to_string()),
-            attempt: Some(attempt),
-            attempt_total: Some(3),
-            ..Default::default()
-        };
-        let _ = app.emit(&format!("download_{}", reg.id), p);
+            attempt,
+        );
+        // Counts already merged from earlier cut attempts: the
+        // live counted-so-far never goes backwards on a retry.
+        let merged_before = merge_enumerations(&attempts);
+        let (before_posts, before_files) = merged_before
+            .as_ref()
+            .map(|e| (e.posts_total, e.files_total))
+            .unwrap_or((0, 0));
         match run_enumeration_attempt(
             app,
             executable,
@@ -2609,10 +3652,26 @@ fn run_enumeration(
             stage_index,
             stage_total,
             attempt,
+            shared,
+            before_posts,
+            before_files,
         ) {
             Some(e) => {
                 let verified = e.verified;
                 attempts.push(e);
+                if let Some(shared) = shared {
+                    if let Some(merged) = merge_enumerations(&attempts) {
+                        if merged.verified {
+                            shared.update_counting(|snap| snap.set_verified(&merged));
+                        } else {
+                            shared.update_counting(|snap| {
+                                snap.posts_counted = snap.posts_counted.max(merged.posts_total);
+                                snap.files_found = snap.files_found.max(merged.files_total);
+                            });
+                        }
+                        shared.set_enumeration(merged);
+                    }
+                }
                 if verified {
                     break;
                 }
@@ -2620,7 +3679,7 @@ fn run_enumeration(
             None => continue,
         }
     }
-    let best = best_enumeration(attempts);
+    let best = merge_enumerations(&attempts);
     match &best {
         Some(e) if e.verified => crate::core::flight_recorder::record(&format!(
             "[nami] enumeration {}: {} posts, {} files (verified)",
@@ -2634,6 +3693,23 @@ fn run_enumeration(
             "[nami] enumeration {} unavailable; counts-only progress",
             stage_label
         )),
+    }
+    if let Some(shared) = shared {
+        if !abandoned(Some(shared)) && !reg.is_cancelled() {
+            match &best {
+                Some(e) if e.verified => {
+                    shared.update_counting(|snap| snap.set_verified(e));
+                }
+                _ => {
+                    // Counting exhausted its attempts without
+                    // verifying. The workflow may still upgrade
+                    // this to verified from the download walks.
+                    shared.update_counting(|snap| {
+                        snap.state = COUNTING_FAILED.to_string();
+                    });
+                }
+            }
+        }
     }
     best
 }
@@ -2653,6 +3729,9 @@ fn run_enumeration_attempt(
     stage_index: u32,
     stage_total: u32,
     attempt: u32,
+    shared: Option<&Arc<SharedPullState>>,
+    before_posts: u32,
+    before_files: u32,
 ) -> Option<Enumeration> {
     let mut cmd = Command::new(executable);
     cmd.args(args);
@@ -2671,21 +3750,23 @@ fn run_enumeration_attempt(
         cmd.process_group(0);
     }
     let mut child = cmd.spawn().ok()?;
-    reg.set_pid(Some(child.id()));
-    if reg.is_cancelled() || reg.is_paused() {
-        if reg.is_cancelled() {
-            kill_process_tree(child.id());
-        } else {
-            suspend_process_tree(child.id());
-        }
+    let pid = child.id();
+    reg.add_pid(pid);
+    if let Some(shared) = shared {
+        shared.set_enumeration_pid(Some(pid));
+    }
+    if reg.is_cancelled() || shared.map(|s| s.is_abandoned()).unwrap_or(false) {
+        kill_process_tree(pid);
     }
     let stdout = child.stdout.take()?;
     let stderr = child.stderr.take()?;
     // Round 10: page lines are parsed and emitted live instead of
-    // being discarded into a tail buffer.
+    // being discarded into a tail buffer. Round 11: merged with
+    // the download snapshot when counting runs in parallel.
     let app_err = app.clone();
     let reg_id_err = reg.id.clone();
     let stage_label_err = stage_label.to_string();
+    let shared_err = shared.cloned();
     let stderr_handle = thread::spawn(move || {
         let mut tail: VecDeque<String> = VecDeque::new();
         let mut last_page = 0u32;
@@ -2693,24 +3774,53 @@ fn run_enumeration_attempt(
             if let Some((page, items)) = parse_page_line(&line) {
                 if page != last_page {
                     last_page = page;
-                    let p = DownloadProgress {
-                        message: format!(
-                            "Counting posts... page {} ({} posts seen so far)",
-                            page, items
-                        ),
-                        files_downloaded: base_count,
-                        stage: Some(stage_label_err.clone()),
-                        stage_index: Some(stage_index),
-                        stage_total: Some(stage_total),
-                        posts_checked: items,
-                        posts_counted: items,
-                        stage_key: Some("checking_posts".to_string()),
-                        page: Some(page),
-                        attempt: Some(attempt),
-                        attempt_total: Some(3),
-                        ..Default::default()
-                    };
-                    let _ = app_err.emit(&format!("download_{}", reg_id_err), p);
+                    let counted = items.max(before_posts);
+                    if let Some(shared) = &shared_err {
+                        shared.update_counting(|snap| {
+                            snap.state = COUNTING_RUNNING.to_string();
+                            snap.page = Some(page);
+                            snap.attempt = Some(attempt);
+                            snap.attempt_total = Some(3);
+                            snap.posts_counted = snap.posts_counted.max(counted);
+                        });
+                        let landed = shared.download().files_downloaded;
+                        let message = if landed > 0 {
+                            format!(
+                                "Downloading — counting in parallel: page {} ({} posts counted so far)",
+                                page, counted
+                            )
+                        } else {
+                            format!(
+                                "Counting posts... page {} ({} posts seen so far)",
+                                page, counted
+                            )
+                        };
+                        let _ = app_err.emit(
+                            &format!("download_{}", reg_id_err),
+                            shared.progress(message),
+                        );
+                    } else {
+                        let mut p = DownloadProgress {
+                            message: format!(
+                                "Counting posts... page {} ({} posts seen so far)",
+                                page, items
+                            ),
+                            files_downloaded: base_count,
+                            stage: Some(stage_label_err.clone()),
+                            stage_index: Some(stage_index),
+                            stage_total: Some(stage_total),
+                            posts_checked: items,
+                            posts_counted: items,
+                            stage_key: Some("checking_posts".to_string()),
+                            page: Some(page),
+                            attempt: Some(attempt),
+                            attempt_total: Some(3),
+                            counting_state: COUNTING_RUNNING.to_string(),
+                            ..Default::default()
+                        };
+                        p.finish_counts();
+                        let _ = app_err.emit(&format!("download_{}", reg_id_err), p);
+                    }
                 }
             }
             if tail.len() >= 20 {
@@ -2732,30 +3842,54 @@ fn run_enumeration_attempt(
             unique_ids.insert(entry.0.clone());
             entries.push(entry);
             if entries.len() % 10 == 0 {
-                let p = DownloadProgress {
-                    message: format!(
-                        "Counting posts... {} posts counted, {} files found so far",
-                        unique_ids.len(),
-                        entries.len()
-                    ),
-                    files_downloaded: base_count,
-                    stage: Some(stage_label.to_string()),
-                    stage_index: Some(stage_index),
-                    stage_total: Some(stage_total),
-                    posts_checked: unique_ids.len() as u32,
-                    posts_counted: unique_ids.len() as u32,
-                    files_found: entries.len() as u32,
-                    stage_key: Some("checking_posts".to_string()),
-                    attempt: Some(attempt),
-                    attempt_total: Some(3),
-                    ..Default::default()
-                };
-                let _ = app.emit(&format!("download_{}", reg.id), p);
+                let counted = (unique_ids.len() as u32).max(before_posts);
+                let found = (entries.len() as u32).max(before_files);
+                if let Some(shared) = shared {
+                    shared.update_counting(|snap| {
+                        snap.state = COUNTING_RUNNING.to_string();
+                        snap.attempt = Some(attempt);
+                        snap.attempt_total = Some(3);
+                        snap.posts_counted = snap.posts_counted.max(counted);
+                        snap.files_found = snap.files_found.max(found);
+                    });
+                    let _ = app.emit(
+                        &format!("download_{}", reg.id),
+                        shared.progress(format!(
+                            "Counting posts... {} posts counted, {} files found so far",
+                            counted, found
+                        )),
+                    );
+                } else {
+                    let mut p = DownloadProgress {
+                        message: format!(
+                            "Counting posts... {} posts counted, {} files found so far",
+                            unique_ids.len(),
+                            entries.len()
+                        ),
+                        files_downloaded: base_count,
+                        stage: Some(stage_label.to_string()),
+                        stage_index: Some(stage_index),
+                        stage_total: Some(stage_total),
+                        posts_checked: unique_ids.len() as u32,
+                        posts_counted: unique_ids.len() as u32,
+                        files_found: entries.len() as u32,
+                        stage_key: Some("checking_posts".to_string()),
+                        attempt: Some(attempt),
+                        attempt_total: Some(3),
+                        counting_state: COUNTING_RUNNING.to_string(),
+                        ..Default::default()
+                    };
+                    p.finish_counts();
+                    let _ = app.emit(&format!("download_{}", reg.id), p);
+                }
             }
         }
     }
     let status = child.wait().ok()?;
-    reg.set_pid(None);
+    reg.remove_pid(pid);
+    if let Some(shared) = shared {
+        shared.set_enumeration_pid(None);
+    }
     let tail = stderr_handle.join().unwrap_or_default();
     if tail
         .iter()
@@ -2794,6 +3928,10 @@ pub struct StageProgressCtx {
     /// Round 9 fast recheck: an aborted-early stop after a full
     /// run of archived posts is the EXPECTED ending, not partial.
     pub fast_recheck: bool,
+    /// Round 11 parallel counting state: download events merge
+    /// the counting snapshot, and publish their own numbers for
+    /// counting events to carry.
+    pub shared: Option<Arc<SharedPullState>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2836,7 +3974,7 @@ fn run_process_stream(
         .spawn()
         .map_err(|e| format!("Failed to start engine {}: {}", executable.display(), e))?;
     let pid = child.id();
-    reg.set_pid(Some(pid));
+    reg.add_pid(pid);
     if reg.is_cancelled() {
         kill_process_tree(pid);
     }
@@ -2861,6 +3999,7 @@ fn run_process_stream(
         let failed_items = failed_items.clone();
         let posts_checked = posts_checked.clone();
         let current_file = current_file.clone();
+        let accounted_ids = accounted_ids.clone();
         move |message: String| -> DownloadProgress {
             let landed_stage = emit_ctx.landed_before + files_downloaded.load(Ordering::SeqCst);
             let mut failed_ids = emit_ctx.failed_ids.clone();
@@ -2884,6 +4023,33 @@ fn run_process_stream(
                 stage_landed: landed_stage,
                 ..Default::default()
             };
+            if emit_ctx.fast_recheck {
+                // Checked-newest = posts actually looked at
+                // (accounted ids), never the profile total.
+                let checked = accounted_ids
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .len() as u32;
+                p.checked_newest = Some(checked);
+                p.counting_state = COUNTING_SKIPPED_FAST_RECHECK.to_string();
+            }
+            if let Some(shared) = &emit_ctx.shared {
+                // Publish download numbers for counting events,
+                // merge counting progress into this event.
+                shared.update_download(|snap| {
+                    snap.files_downloaded = p.files_downloaded;
+                    snap.stage_landed = p.stage_landed;
+                    snap.skipped_count = p.skipped_count;
+                    snap.failed_count = p.failed_count;
+                    snap.posts_checked = p.posts_checked;
+                    snap.stage = p.stage.clone();
+                    snap.stage_index = p.stage_index;
+                    snap.stage_total = p.stage_total;
+                    snap.stage_key = p.stage_key.clone();
+                    snap.checked_newest = p.checked_newest;
+                });
+                p.apply_counting(&shared.counting());
+            }
             p.finish_counts();
             p
         }
@@ -3118,7 +4284,7 @@ fn run_process_stream(
     let status = child
         .wait()
         .map_err(|e| format!("Engine process failed: {}", e))?;
-    reg.set_pid(None);
+    reg.remove_pid(pid);
     let _ = stdout_handle.join();
     let _ = stderr_handle.join();
 
@@ -3167,6 +4333,7 @@ fn run_process_stream(
         ));
     }
 
+    let signal_for_finish = signal.clone();
     let finish = |mut r: DownloadResult| -> DownloadResult {
         r.skipped_count = skipped_count;
         r.accounted_ids = accounted.clone();
@@ -3179,6 +4346,12 @@ fn run_process_stream(
             .max(accounted.len() as u32);
         r.posts_total = ctx.posts_total;
         r.files_total = ctx.files_total;
+        if ctx.fast_recheck {
+            r.counting_state = COUNTING_SKIPPED_FAST_RECHECK.to_string();
+            r.checked_newest = Some(accounted.len() as u32);
+            r.stopped_early = signal_for_finish.as_deref() == Some("aborted-early");
+        }
+        r.sync_contract_fields();
         r
     };
 
@@ -3208,19 +4381,26 @@ fn run_process_stream(
             final_count,
             false,
         );
+        // A fast recheck deliberately does not walk the whole
+        // profile; it must not claim walk completion.
+        r.walk_completed = false;
         return Ok(finish(r));
     }
     if signal.as_deref() == Some("extraction-cut") && failed == 0 && accounted_files > 0 {
+        // Round 11 wording: this stage's walk was cut. Whether
+        // COUNTING failed is decided at workflow level (parallel
+        // enumeration / derived total) — never claimed here.
         let mut r = DownloadResult::new(
             true,
             format!(
-                "Downloaded {} files — the site cut the counting step, so the total could not be verified",
+                "Downloaded {} files — the site cut this stage's walk short",
                 final_count
             ),
             final_count,
             false,
         );
         r.total_unverified = true;
+        r.walk_completed = false;
         return Ok(finish(r));
     }
     let verdict = classify_engine_result(status.success(), failed, signal.as_deref(), final_count);
@@ -3230,16 +4410,22 @@ fn run_process_stream(
     };
 
     match verdict {
-        EngineVerdict::Complete => Ok(finish(DownloadResult::new(
-            true,
-            if final_count == 0 {
-                "Already up to date (no new files)".to_string()
-            } else {
-                format!("Successfully downloaded {} files", final_count)
-            },
-            final_count,
-            false,
-        ))),
+        EngineVerdict::Complete => {
+            let mut r = DownloadResult::new(
+                true,
+                if final_count == 0 {
+                    "Already up to date (no new files)".to_string()
+                } else {
+                    format!("Successfully downloaded {} files", final_count)
+                },
+                final_count,
+                false,
+            );
+            // Clean exit, zero failed items: the walk reached
+            // the end of the profile.
+            r.walk_completed = true;
+            Ok(finish(r))
+        }
         EngineVerdict::Partial => {
             let err_msg = err_tail_text();
             let cause = if signal.as_deref() == Some("aborted-early") {
@@ -3855,6 +5041,231 @@ mod tests {
     /// suspend on pause, wake on resume, and die (stay dead) on
     /// cancel — including cancel while paused and cancel-all.
     #[cfg(unix)]
+    // ── Round 11 fixtures ────────────────────────────────────
+    #[test]
+    fn test_round11_downloads_land_before_counting_completes() {
+        use std::sync::mpsc;
+        // Slow counting walk (blocked until abandoned) must not
+        // gate downloads: files land first, then counting is
+        // abandoned because downloads verified the total.
+        let events: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let counting_events = events.clone();
+        let counting = move || {
+            counting_events.lock().unwrap().push("counting-start");
+            let _ = release_rx.recv(); // slow walk
+            counting_events.lock().unwrap().push("counting-done");
+            None
+        };
+        let download_events = events.clone();
+        let downloads = move || {
+            download_events.lock().unwrap().push("landed:1");
+            download_events.lock().unwrap().push("landed:2");
+            true // walks completed cleanly
+        };
+        let abandon_events = events.clone();
+        let (derived, enumeration, abandoned) = run_with_parallel_counting(
+            Some(counting),
+            downloads,
+            |complete: &bool| *complete,
+            move || {
+                abandon_events.lock().unwrap().push("abandon-counting");
+                let _ = release_tx.send(());
+            },
+        );
+        assert!(derived && abandoned && enumeration.is_none());
+        let events = events.lock().unwrap().clone();
+        let landed_pos = events.iter().position(|e| *e == "landed:2").unwrap();
+        let counting_done_pos = events.iter().position(|e| *e == "counting-done").unwrap();
+        assert!(
+            landed_pos < counting_done_pos,
+            "files must land before counting completes: {events:?}"
+        );
+
+        // Downloads incomplete: coordinator waits for counting
+        // and returns its verified result.
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let counting = move || {
+            let _ = release_rx.recv();
+            Some(enumeration_from_entries(
+                &[("7000000000000000001".to_string(), "mp4".to_string())],
+                true,
+            ))
+        };
+        let downloads = move || {
+            let _ = release_tx.send(());
+            false // not derivable
+        };
+        let (_derived, enumeration, abandoned) = run_with_parallel_counting(
+            Some(counting),
+            downloads,
+            |complete: &bool| *complete,
+            || panic!("must not abandon when downloads cannot verify"),
+        );
+        assert!(!abandoned);
+        assert!(enumeration.map(|e| e.verified).unwrap_or(false));
+    }
+
+    #[test]
+    fn test_round11_enumeration_merge_challenge_resume() {
+        // Attempt 1 cut at page 10 (127 posts), attempt 2 cut
+        // earlier (42) but saw one post attempt 1 missed
+        // (ordering shift), plus a 3-file carousel.
+        let mut entries1: Vec<(String, String)> = (0..127)
+            .map(|i| (format!("7000000000000000{:03}", i), "mp4".into()))
+            .collect();
+        for _ in 0..3 {
+            entries1.push(("8000000000000000001".into(), "jpg".into()));
+        }
+        let attempt1 = enumeration_from_entries(&entries1, false);
+        let mut entries2: Vec<(String, String)> = (0..42)
+            .map(|i| (format!("7000000000000000{:03}", i), "mp4".into()))
+            .collect();
+        entries2.push(("9000000000000000001".into(), "mp4".into()));
+        for _ in 0..2 {
+            entries2.push(("8000000000000000001".into(), "jpg".into()));
+        }
+        let attempt2 = enumeration_from_entries(&entries2, false);
+
+        let merged = merge_enumerations(&[attempt1.clone(), attempt2]).unwrap();
+        assert!(!merged.verified, "merged partial is never the total");
+        assert_eq!(merged.posts_total, 129, "127 + carousel + shifted post");
+        assert_eq!(merged.photo_files, 3, "carousel keeps max file count");
+        assert_eq!(merged.stage_view("videos").posts_total, None);
+
+        // A completed walk wins alone; stale partial ids are not
+        // merged into a verified total.
+        let full = enumeration_from_entries(&entries1[..55], true);
+        let merged = merge_enumerations(&[attempt1, full]).unwrap();
+        assert!(merged.verified && merged.posts_total == 55);
+        assert!(merge_enumerations(&[]).is_none());
+    }
+
+    #[test]
+    fn test_round11_counting_state_truth_table() {
+        // (fast_recheck, counting_ran, enum_verified, derived, cancelled)
+        assert_eq!(
+            resolve_counting_state(true, false, false, false, false),
+            "skipped_fast_recheck"
+        );
+        assert_eq!(
+            resolve_counting_state(false, true, true, false, false),
+            "verified"
+        );
+        assert_eq!(
+            resolve_counting_state(false, true, false, true, false),
+            "verified",
+            "download walks verified the total"
+        );
+        assert_eq!(
+            resolve_counting_state(false, true, false, false, false),
+            "failed"
+        );
+        assert_eq!(
+            resolve_counting_state(false, false, false, false, false),
+            "not_run"
+        );
+        assert_eq!(
+            resolve_counting_state(false, true, false, false, true),
+            "not_run",
+            "cancelled counting is not a cut"
+        );
+        // The cut note exists ONLY for failed counting.
+        assert!(counting_cut_note("failed").is_some());
+        for state in ["verified", "skipped_fast_recheck", "running", "not_run"] {
+            assert!(counting_cut_note(state).is_none(), "{state}");
+        }
+    }
+
+    #[test]
+    fn test_round11_fast_recheck_summary_and_contract_fields() {
+        // The FIXED10 @t1sfye shape: checked newest 31, 56 on disk.
+        let summary = fast_recheck_summary(31, 0, 56, true);
+        assert!(summary.contains("newest 31 posts"), "{summary}");
+        assert!(summary.contains("stopped early"), "{summary}");
+        assert!(summary.contains("56 files on disk"), "{summary}");
+        assert!(!summary.contains("cut"), "{summary}");
+        assert!(!summary.contains("31 already"), "{summary}");
+
+        let mut r = DownloadResult::new(true, summary, 0, false);
+        r.counting_state = COUNTING_SKIPPED_FAST_RECHECK.to_string();
+        r.checked_newest = Some(31);
+        r.stopped_early = true;
+        r.total_on_disk = Some(56);
+        r.posts_total = Some(55);
+        r.files_total = Some(56);
+        r.skipped_count = Some(31);
+        r.sync_contract_fields();
+        assert!(!r.total_unverified, "skipped counting is not unverified");
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["countingState"], "skipped_fast_recheck");
+        assert_eq!(json["postsTotal"], 55);
+        assert_eq!(json["filesTotal"], 56);
+        assert_eq!(json["checkedNewest"], 31);
+        assert_eq!(json["stoppedEarly"], true);
+        assert_eq!(json["totalOnDisk"], 56);
+        assert_eq!(json["filesDownloaded"], 0);
+        assert_eq!(json["filesSkipped"], 31);
+        assert_eq!(json["filesFailed"], 0);
+    }
+
+    #[test]
+    fn test_round11_progress_event_carries_landing_and_counting() {
+        let shared = SharedPullState::new(COUNTING_RUNNING);
+        shared.update_download(|snap| {
+            snap.files_downloaded = 12;
+            snap.stage_key = Some("downloading_videos".to_string());
+            snap.stage = Some("Videos".to_string());
+        });
+        shared.update_counting(|snap| {
+            snap.page = Some(10);
+            snap.attempt = Some(2);
+            snap.attempt_total = Some(3);
+            snap.posts_counted = 127;
+            snap.files_found = 130;
+        });
+        let p = shared.progress("Downloading".to_string());
+        assert_eq!(p.files_downloaded, 12);
+        assert_eq!(p.counting_state, "running");
+        assert_eq!(p.page, Some(10));
+        assert_eq!(p.posts_counted, 127);
+        assert_eq!(p.posts_total, None, "partial counting has no total");
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["countingState"], "running");
+        assert_eq!(json["filesDownloaded"], 12);
+
+        // Once counting verifies, stage totals appear.
+        let e = enumeration_from_entries(
+            &[
+                ("7000000000000000001".to_string(), "mp4".to_string()),
+                ("7000000000000000002".to_string(), "jpg".to_string()),
+            ],
+            true,
+        );
+        shared.update_counting(|snap| snap.set_verified(&e));
+        let p = shared.progress("Downloading".to_string());
+        assert_eq!(p.counting_state, "verified");
+        assert_eq!(p.posts_total, Some(1), "videos stage view");
+        assert_eq!(p.files_total, Some(1));
+    }
+
+    #[test]
+    fn test_round11_profile_media_on_disk() {
+        let base = std::env::temp_dir().join(format!("libreget-round11-{}", std::process::id()));
+        let photos = nami_stage_dir(&base, "TikTok", "creator", "photos");
+        let videos = nami_stage_dir(&base, "TikTok", "creator", "videos");
+        fs::create_dir_all(&photos).unwrap();
+        fs::create_dir_all(&videos).unwrap();
+        fs::write(photos.join("111 a.jpg"), b"x").unwrap();
+        fs::write(videos.join("222 b.mp4"), b"x").unwrap();
+        fs::write(videos.join("333 c.mp4"), b"x").unwrap();
+        fs::write(videos.join("archive_gallery-dl.sqlite3"), b"x").unwrap();
+        fs::write(videos.join("444 d.mp4.part"), b"x").unwrap();
+        let (total, photo_files, video_files) = profile_media_on_disk(&base, "TikTok", "creator");
+        assert_eq!((total, photo_files, video_files), (3, 1, 2));
+        let _ = fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn test_controls_stop_real_workers() {
         use std::process::{Command, Stdio};
@@ -3914,5 +5325,73 @@ mod tests {
         let _ = c3.wait();
         drop(reg2);
         drop(reg3);
+    }
+    #[test]
+    fn test_round11_controls_reach_counting_and_download_workers() {
+        use std::process::{Command, Stdio};
+        fn spawn_worker() -> std::process::Child {
+            use std::os::unix::process::CommandExt;
+            Command::new("sleep")
+                .process_group(0)
+                .arg("60")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn sleep")
+        }
+        fn state(pid: u32) -> String {
+            let out = Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+        // One pull, two live workers: counting + download.
+        let id = format!("test-round11-two-workers-{}", std::process::id());
+        let reg = DownloadRegistration::new(&id).unwrap();
+        let handle = reg.worker_handle();
+        let mut counting = spawn_worker();
+        let mut download = spawn_worker();
+        handle.add_pid(counting.id());
+        reg.add_pid(download.id());
+
+        pause_running_download(&id).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            state(counting.id()).starts_with('T'),
+            "counting worker paused"
+        );
+        assert!(
+            state(download.id()).starts_with('T'),
+            "download worker paused"
+        );
+
+        // A worker spawned while paused starts suspended.
+        let mut late = spawn_worker();
+        handle.add_pid(late.id());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            state(late.id()).starts_with('T'),
+            "late worker starts paused"
+        );
+
+        resume_running_download(&id).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        for pid in [counting.id(), download.id(), late.id()] {
+            assert!(!state(pid).starts_with('T'), "worker {pid} resumed");
+        }
+
+        // Cancel while paused kills every worker.
+        pause_running_download(&id).unwrap();
+        cancel_running_download(&id).unwrap();
+        let _ = counting.wait();
+        let _ = download.wait();
+        let _ = late.wait();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        for pid in [counting.id(), download.id(), late.id()] {
+            assert_eq!(state(pid), "", "worker {pid} must stay dead");
+        }
+        drop(handle);
+        drop(reg);
     }
 }
