@@ -5,6 +5,7 @@ use super::args::{
     build_gallery_dl_args, build_yt_dlp_args, GalleryDlArgsOptions, YtDlpArgsOptions,
 };
 use super::cookies::{find_candidate_cookie, resolve_active_cookies, SafeCookieSandbox};
+use super::download_log::{self, DownloadLogEntry};
 use super::fetcher::{ensure_latest_gallery_dl, resolve_yt_dlp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -125,7 +126,7 @@ pub struct DownloadResult {
     /// Fast recheck stopped early on already-downloaded posts.
     #[serde(default, rename = "stoppedEarly")]
     pub stopped_early: bool,
-    /// Media files on disk for this profile after the pull.
+    /// Media files in the download log for this profile after the pull.
     #[serde(default, rename = "totalOnDisk")]
     pub total_on_disk: Option<u32>,
     #[serde(default, rename = "filesDownloaded")]
@@ -202,7 +203,7 @@ pub fn fast_recheck_summary(
 ) -> String {
     if files_downloaded > 0 {
         format!(
-            "Downloaded {} new file{}. Checked the newest {} posts; {} files on disk for this profile.",
+            "Downloaded {} new file{}. Checked the newest {} posts; {} files in the download log for this profile.",
             files_downloaded,
             if files_downloaded == 1 { "" } else { "s" },
             checked_newest,
@@ -210,12 +211,12 @@ pub fn fast_recheck_summary(
         )
     } else if stopped_early {
         format!(
-            "Already up to date. Checked the newest {} posts — all already downloaded, so the recheck stopped early. {} files on disk for this profile.",
+            "Already up to date. Checked the newest {} posts — all already downloaded, so the recheck stopped early. {} files in the download log for this profile.",
             checked_newest, total_on_disk
         )
     } else {
         format!(
-            "Already up to date. Checked {} posts — all already downloaded. {} files on disk for this profile.",
+            "Already up to date. Checked {} posts — all already downloaded. {} files in the download log for this profile.",
             checked_newest, total_on_disk
         )
     }
@@ -1266,6 +1267,7 @@ pub struct PullRetryParams {
     pub content_type: String,
     pub app_data_dir: PathBuf,
     pub skip_replies: Option<bool>,
+    pub full_check: bool,
 }
 
 static RETRYABLE_PULLS: LazyLock<Mutex<HashMap<String, PullRetryParams>>> =
@@ -1520,6 +1522,10 @@ pub fn resume_running_download(download_id: &str) -> Result<String, String> {
 /// Round 10: Cancel all must reach EVERY running Nami pull, not
 /// only ones the frontend happens to track. Returns the ids
 /// cancelled. A paused worker is resumed first so the kill lands.
+pub fn any_download_running() -> bool {
+    !get_running_downloads().is_empty()
+}
+
 pub fn cancel_all_running_downloads() -> Vec<String> {
     let ids: Vec<String> = get_running_downloads().keys().cloned().collect();
     let mut cancelled = Vec::new();
@@ -1979,6 +1985,7 @@ pub async fn check_profile(
         abort_after_duplicates: None,
         skip_ids: &[],
         enumerate_only: true,
+        archive_path: None,
     });
     // Round 10: the caller supplies the progress id and listens
     // on download_{id} BEFORE invoking, so counting detail is
@@ -2037,7 +2044,20 @@ pub async fn check_profile(
         let _ = app.emit(&format!("download_{}", check_id), p);
     }
     drop(reg);
-    let on_disk = on_disk_ids(Path::new(&output_dir), platform_name, &uname);
+    // Round 12: checker truth includes the download log — items
+    // already logged count as had even if files moved/deleted.
+    let _ = prepare_download_log(
+        &app_data_dir,
+        Path::new(&output_dir),
+        platform_name,
+        &uname,
+        &["photos", "videos"],
+    );
+    let mut on_disk = on_disk_ids(Path::new(&output_dir), platform_name, &uname);
+    on_disk.extend(download_log::logged_ids(
+        &platform_name.to_lowercase(),
+        &uname,
+    ));
     let mut check = match &enumeration {
         Some(e) => profile_check_from_enumeration(
             &platform,
@@ -2225,6 +2245,436 @@ pub fn profile_media_on_disk(
     (total, photos, videos)
 }
 
+/// Round 12 download log: prepare central archives + log before a
+/// pull. First run for a profile seeds from legacy stage archives,
+/// on-disk filenames and the History ledger (so profiles pulled
+/// before FIXED12 do not re-download); every run syncs central
+/// engine archives into the log (crash recovery: engines record
+/// landed items in the archive immediately) and purges
+/// below-best-quality entries so they re-download. Returns the
+/// logged total for the profile.
+pub fn prepare_download_log(
+    app_data_dir: &Path,
+    output_dir: &Path,
+    platform_name: &str,
+    username: &str,
+    stages: &[&str],
+) -> (u32, Vec<(String, String)>) {
+    let platform = platform_name.to_lowercase();
+    let now = chrono::Utc::now().timestamp();
+    // Existing quality per (id, kind): archive sync must never
+    // falsify a recorded lower quality up to "best" (that would
+    // silently kill the quality-upgrade re-download).
+    let existing = download_log::existing_quality_map(&platform, username);
+    // Pending quality upgrades that landed since the purge (incl.
+    // crash-after-landing): raise quality, clear pending. Only
+    // pending IDs may rise this way.
+    let pending = download_log::pending_upgrade_ids(&platform, username);
+    if !pending.is_empty() {
+        let mut landed_pending: HashSet<String> = HashSet::new();
+        for stage in stages {
+            let folder = stage_media_folder(stage);
+            // Both engines: a below-best item may land via the
+            // yt-dlp fallback, not only gallery-dl.
+            for raw in download_log::read_gdl_archive_entries(&download_log::central_gdl_archive(
+                app_data_dir,
+                &platform,
+                username,
+                folder,
+            ))
+            .into_iter()
+            .chain(download_log::read_ytdlp_archive_entries(
+                &download_log::central_ytdlp_archive(app_data_dir, &platform, username, folder),
+            )) {
+                if let Some(id) = extract_item_id(&raw) {
+                    if pending.contains(&id) {
+                        landed_pending.insert(id);
+                    }
+                }
+            }
+        }
+        if !landed_pending.is_empty() {
+            let raises: Vec<DownloadLogEntry> = existing
+                .keys()
+                .filter(|(id, _)| landed_pending.contains(id))
+                .map(|(id, kind)| DownloadLogEntry {
+                    media_id: id.clone(),
+                    platform: platform.clone(),
+                    profile: username.to_string(),
+                    media_kind: kind.clone(),
+                    format: String::new(),
+                    quality: "best".to_string(),
+                    downloaded_at: now,
+                    status: "landed".to_string(),
+                    source: "gallery-dl".to_string(),
+                })
+                .collect();
+            if download_log::try_record_entries(&raises).is_ok() {
+                download_log::clear_pending_upgrade(&platform, username, &landed_pending);
+            }
+        }
+    }
+    let mut entries: Vec<DownloadLogEntry> = Vec::new();
+    let mut seed_found_stages: Vec<&str> = Vec::new();
+    let mut any_unseeded = false;
+    for stage in stages {
+        let folder = stage_media_folder(stage);
+        let dest = nami_stage_dir(output_dir, platform_name, username, folder);
+        let central_gdl =
+            download_log::central_gdl_archive(app_data_dir, &platform, username, folder);
+        let central_yt =
+            download_log::central_ytdlp_archive(app_data_dir, &platform, username, folder);
+        // Seeding is PER STAGE: checking a profile (photos+videos)
+        // must not mark stories/highlights seeded before they were
+        // ever looked at.
+        let stage_seeded = download_log::is_stage_seeded(&platform, username, folder);
+        if !stage_seeded {
+            any_unseeded = true;
+            let legacy_gdl =
+                download_log::read_gdl_archive_entries(&dest.join(super::args::GDL_ARCHIVE));
+            let legacy_yt =
+                download_log::read_ytdlp_archive_entries(&dest.join(super::args::YTDLP_ARCHIVE));
+            let disk_names = stage_dir_snapshot(&dest);
+            if !legacy_gdl.is_empty()
+                || !legacy_yt.is_empty()
+                || disk_names.iter().any(|n| extract_item_id(n).is_some())
+            {
+                seed_found_stages.push(folder);
+            }
+            download_log::merge_gdl_archive_entries(&central_gdl, &legacy_gdl);
+            download_log::merge_ytdlp_archive_entries(&central_yt, &legacy_yt);
+            for name in disk_names {
+                if let Some(id) = extract_item_id(&name) {
+                    if existing.contains_key(&(id.clone(), folder.to_string())) {
+                        continue;
+                    }
+                    let format = Path::new(&name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    entries.push(DownloadLogEntry {
+                        media_id: id,
+                        platform: platform.clone(),
+                        profile: username.to_string(),
+                        media_kind: folder.to_string(),
+                        format,
+                        quality: "best".to_string(),
+                        downloaded_at: now,
+                        status: "seeded".to_string(),
+                        source: "disk".to_string(),
+                    });
+                }
+            }
+        }
+        // Central archive -> log (every run; only NEW keys are
+        // written, existing rows keep their recorded quality).
+        for (raw_entries, source) in [
+            (
+                download_log::read_gdl_archive_entries(&central_gdl),
+                "gallery-dl",
+            ),
+            (
+                download_log::read_ytdlp_archive_entries(&central_yt),
+                "yt-dlp",
+            ),
+        ] {
+            if !stage_seeded && !raw_entries.is_empty() && !seed_found_stages.contains(&folder) {
+                seed_found_stages.push(folder);
+            }
+            for raw in raw_entries {
+                if let Some(id) = extract_item_id(&raw) {
+                    if existing.contains_key(&(id.clone(), folder.to_string())) {
+                        continue;
+                    }
+                    entries.push(DownloadLogEntry {
+                        media_id: id,
+                        platform: platform.clone(),
+                        profile: username.to_string(),
+                        media_kind: folder.to_string(),
+                        format: String::new(),
+                        quality: "best".to_string(),
+                        downloaded_at: now,
+                        status: if stage_seeded { "landed" } else { "seeded" }.to_string(),
+                        source: source.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    if any_unseeded {
+        // History ledger records for this author (pre-FIXED12 pulls
+        // whose files/archives may already have moved).
+        let ledger_entries = crate::core::db::with_conn(|conn| {
+            super::ledger::init_schema_on(conn)?;
+            let mut stmt = conn.prepare(
+                "SELECT post_id, file_path, downloaded_at FROM nami_media
+                 WHERE platform = ?1 AND lower(author) = ?2",
+            )?;
+            let rows =
+                stmt.query_map(rusqlite::params![platform, username.to_lowercase()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })?;
+            rows.collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap_or_default();
+        for (post_id, file_path, at) in ledger_entries {
+            if post_id.trim().is_empty() {
+                continue;
+            }
+            let format = Path::new(&file_path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let kind = match format.as_str() {
+                "jpg" | "jpeg" | "png" | "webp" | "heic" | "gif" | "avif" => "photos",
+                _ => "videos",
+            };
+            if stages.iter().any(|st| stage_media_folder(st) == kind)
+                && !seed_found_stages.contains(&kind)
+            {
+                seed_found_stages.push(kind);
+            }
+            if existing.contains_key(&(post_id.clone(), kind.to_string())) {
+                continue;
+            }
+            entries.push(DownloadLogEntry {
+                media_id: post_id,
+                platform: platform.clone(),
+                profile: username.to_string(),
+                media_kind: kind.to_string(),
+                format,
+                quality: "best".to_string(),
+                downloaded_at: at,
+                status: "seeded".to_string(),
+                source: "ledger".to_string(),
+            });
+        }
+    }
+    // Record FIRST, mark seeded after success — and only stages
+    // where a seed source was actually found (a wrong/empty output
+    // folder must not burn the one-time seeding).
+    let recorded = if entries.is_empty() {
+        Ok(0)
+    } else {
+        download_log::try_record_entries(&entries)
+    };
+    if recorded.is_ok() {
+        for folder in &seed_found_stages {
+            download_log::mark_stage_seeded(&platform, username, folder, now);
+        }
+    }
+    // Quality upgrade: below-best entries purge from central
+    // archives AND are excluded from the filter, so this pull
+    // re-downloads them at best.
+    let below = download_log::below_quality_ids(&platform, username, "best");
+    if !below.is_empty() {
+        download_log::mark_pending_upgrade(&platform, username, &below);
+        for stage in stages {
+            let folder = stage_media_folder(stage);
+            download_log::purge_gdl_archive_ids(
+                &download_log::central_gdl_archive(app_data_dir, &platform, username, folder),
+                &below,
+                extract_item_id,
+            );
+            download_log::purge_ytdlp_archive_ids(
+                &download_log::central_ytdlp_archive(app_data_dir, &platform, username, folder),
+                &below,
+                extract_item_id,
+            );
+        }
+        crate::core::flight_recorder::record(&format!(
+            "[nami] download log: {} below-best entries will re-download for {} {}",
+            below.len(),
+            platform,
+            username
+        ));
+    }
+    let total = download_log::summary(&platform, username).total;
+    // Logged IDs with no central gallery-dl archive entry
+    // (imported without archives, single downloads, disk/ledger
+    // seeds whose archive was lost) still skip via a filter
+    // exclusion, newest first, capped for Windows command-line
+    // limits. Below-best IDs are excluded so they re-download.
+    let mut archive_ids: HashSet<String> = HashSet::new();
+    for stage in stages {
+        let folder = stage_media_folder(stage);
+        for raw in download_log::read_gdl_archive_entries(&download_log::central_gdl_archive(
+            app_data_dir,
+            &platform,
+            username,
+            folder,
+        )) {
+            if let Some(id) = extract_item_id(&raw) {
+                archive_ids.insert(id);
+            }
+        }
+    }
+    let mut filter_pairs: Vec<(String, String)> =
+        download_log::logged_ids_by_recency(&platform, username)
+            .into_iter()
+            .filter(|(id, _)| !archive_ids.contains(id) && !below.contains(id))
+            .collect();
+    filter_pairs.truncate(800);
+    let filter_ids: Vec<(String, String)> = filter_pairs.clone();
+    // yt-dlp fallback archive learns the same IDs (its archive
+    // format is the standard "<extractor> <id>"), so a fallback
+    // stage does not re-download filter-only items.
+    if !filter_ids.is_empty() {
+        let extractor = match platform.as_str() {
+            "x" => "twitter",
+            other => other,
+        };
+        for stage in stages {
+            let folder = stage_media_folder(stage);
+            // Only IDs of this stage's kind: merging into every
+            // stage created cross-kind duplicate log rows on sync.
+            let yt_entries: Vec<String> = filter_pairs
+                .iter()
+                .filter(|(_, kind)| kind == folder)
+                .map(|(id, _)| format!("{extractor} {id}"))
+                .collect();
+            if !yt_entries.is_empty() {
+                download_log::merge_ytdlp_archive_entries(
+                    &download_log::central_ytdlp_archive(app_data_dir, &platform, username, folder),
+                    &yt_entries,
+                );
+            }
+        }
+    }
+    crate::core::flight_recorder::record(&format!(
+        "[nami] download log ready for {} {}: {} logged, {} filter-only",
+        platform,
+        username,
+        total,
+        filter_ids.len()
+    ));
+    (total, filter_ids)
+}
+
+/// After a pull (success, partial or cancelled): sync central
+/// archives into the log so everything that landed is remembered,
+/// and stamp last-check/result for the log panel. Returns total.
+pub fn sync_download_log_after_pull(
+    app_data_dir: &Path,
+    platform_name: &str,
+    username: &str,
+    stages: &[&str],
+    result_text: &str,
+) -> u32 {
+    let platform = platform_name.to_lowercase();
+    let now = chrono::Utc::now().timestamp();
+    let existing = download_log::existing_quality_map(&platform, username);
+    let mut entries: Vec<DownloadLogEntry> = Vec::new();
+    for stage in stages {
+        let folder = stage_media_folder(stage);
+        for raw in download_log::read_gdl_archive_entries(&download_log::central_gdl_archive(
+            app_data_dir,
+            &platform,
+            username,
+            folder,
+        )) {
+            if let Some(id) = extract_item_id(&raw) {
+                if existing.contains_key(&(id.clone(), folder.to_string())) {
+                    continue;
+                }
+                entries.push(DownloadLogEntry {
+                    media_id: id,
+                    platform: platform.clone(),
+                    profile: username.to_string(),
+                    media_kind: folder.to_string(),
+                    format: String::new(),
+                    quality: "best".to_string(),
+                    downloaded_at: now,
+                    status: "landed".to_string(),
+                    source: "gallery-dl".to_string(),
+                });
+            }
+        }
+        for raw in download_log::read_ytdlp_archive_entries(&download_log::central_ytdlp_archive(
+            app_data_dir,
+            &platform,
+            username,
+            folder,
+        )) {
+            if let Some(id) = extract_item_id(&raw) {
+                if existing.contains_key(&(id.clone(), folder.to_string())) {
+                    continue;
+                }
+                entries.push(DownloadLogEntry {
+                    media_id: id,
+                    platform: platform.clone(),
+                    profile: username.to_string(),
+                    media_kind: folder.to_string(),
+                    format: String::new(),
+                    quality: "best".to_string(),
+                    downloaded_at: now,
+                    status: "landed".to_string(),
+                    source: "yt-dlp".to_string(),
+                });
+            }
+        }
+    }
+    if !entries.is_empty() {
+        download_log::record_entries(&entries);
+    }
+    // Quality upgrades that landed this pull: raise + clear
+    // pending, or the next pull would purge and re-download again.
+    let pending = download_log::pending_upgrade_ids(&platform, username);
+    if !pending.is_empty() {
+        let mut landed_pending: HashSet<String> = HashSet::new();
+        for stage in stages {
+            let folder = stage_media_folder(stage);
+            // Both engines: a below-best item may land via the
+            // yt-dlp fallback, not only gallery-dl.
+            for raw in download_log::read_gdl_archive_entries(&download_log::central_gdl_archive(
+                app_data_dir,
+                &platform,
+                username,
+                folder,
+            ))
+            .into_iter()
+            .chain(download_log::read_ytdlp_archive_entries(
+                &download_log::central_ytdlp_archive(app_data_dir, &platform, username, folder),
+            )) {
+                if let Some(id) = extract_item_id(&raw) {
+                    if pending.contains(&id) {
+                        landed_pending.insert(id);
+                    }
+                }
+            }
+        }
+        if !landed_pending.is_empty() {
+            let existing_now = download_log::existing_quality_map(&platform, username);
+            let raises: Vec<DownloadLogEntry> = existing_now
+                .keys()
+                .filter(|(id, _)| landed_pending.contains(id))
+                .map(|(id, kind)| DownloadLogEntry {
+                    media_id: id.clone(),
+                    platform: platform.clone(),
+                    profile: username.to_string(),
+                    media_kind: kind.clone(),
+                    format: String::new(),
+                    quality: "best".to_string(),
+                    downloaded_at: now,
+                    status: "landed".to_string(),
+                    source: "gallery-dl".to_string(),
+                })
+                .collect();
+            if download_log::try_record_entries(&raises).is_ok() {
+                download_log::clear_pending_upgrade(&platform, username, &landed_pending);
+            }
+        }
+    }
+    download_log::record_check(&platform, username, now, result_text);
+    download_log::summary(&platform, username).total
+}
+
 pub async fn execute_download_workflow(
     app: AppHandle,
     url: String,
@@ -2235,6 +2685,7 @@ pub async fn execute_download_workflow(
     app_data_dir: PathBuf,
     skip_replies: Option<bool>,
     early_exit_threshold: Option<u32>,
+    full_check: bool,
 ) -> Result<DownloadResult, String> {
     let platform_name = detect_platform_name(&url);
     let result = execute_download_workflow_inner(
@@ -2247,6 +2698,7 @@ pub async fn execute_download_workflow(
         app_data_dir,
         skip_replies,
         early_exit_threshold,
+        full_check,
     )
     .await;
     // Round 10 profile-row truth: stamp last-downloaded on
@@ -2287,6 +2739,7 @@ async fn execute_download_workflow_inner(
     app_data_dir: PathBuf,
     skip_replies: Option<bool>,
     early_exit_threshold: Option<u32>,
+    full_check: bool,
 ) -> Result<DownloadResult, String> {
     let reg = DownloadRegistration::new(&download_id)?;
     remember_pull_for_retry(
@@ -2298,6 +2751,7 @@ async fn execute_download_workflow_inner(
             content_type: content_type.clone(),
             app_data_dir: app_data_dir.clone(),
             skip_replies,
+            full_check,
         },
     );
 
@@ -2374,24 +2828,32 @@ async fn execute_download_workflow_inner(
         extract_username_generic(&url).unwrap_or_else(|| "unknown_user".to_string());
     let state_key = profile_state_key(platform_name, &username_for_state);
     let profile_state = load_profile_state(&app_data_dir, &state_key);
-    let photos_archive = nami_stage_dir(
+    // Round 12: download log first — seed/sync central archives
+    // so logged items skip even if files moved or were deleted.
+    let log_stages: Vec<&str> = sub_types.clone();
+    let (logged_total, log_filter_ids) = prepare_download_log(
+        &app_data_dir,
         Path::new(&output_dir),
         platform_name,
         &username_for_state,
-        "photos",
-    )
-    .join(super::args::GDL_ARCHIVE);
-    let videos_archive = nami_stage_dir(
-        Path::new(&output_dir),
-        platform_name,
-        &username_for_state,
-        "videos",
-    )
-    .join(super::args::GDL_ARCHIVE);
-    let fast_recheck = content_type == "all"
+        &log_stages,
+    );
+    let central_archive_exists = ["photos", "videos"].iter().any(|folder| {
+        download_log::central_gdl_archive(
+            &app_data_dir,
+            &platform_name.to_lowercase(),
+            &username_for_state,
+            folder,
+        )
+        .exists()
+    });
+    // Full check walks the whole profile (logged items still
+    // skip); normal recheck of a verified profile stops early.
+    let fast_recheck = !full_check
+        && content_type == "all"
         && fast_recheck_allowed(
             profile_state.as_ref(),
-            photos_archive.exists() || videos_archive.exists(),
+            logged_total > 0 || central_archive_exists,
         );
     if fast_recheck {
         crate::core::flight_recorder::record(&format!(
@@ -2429,6 +2891,7 @@ async fn execute_download_workflow_inner(
                 abort_after_duplicates: None,
                 skip_ids: &[],
                 enumerate_only: true,
+                archive_path: None,
             }),
             "Profile",
         ))
@@ -2456,6 +2919,7 @@ async fn execute_download_workflow_inner(
                 abort_after_duplicates: None,
                 skip_ids: &[],
                 enumerate_only: true,
+                archive_path: None,
             }),
             match only {
                 "photos" => "Photos",
@@ -2528,6 +2992,8 @@ async fn execute_download_workflow_inner(
     });
 
     let downloads_shared = shared.clone();
+    let app_data_dir_dl = app_data_dir.clone();
+    let log_filter_ids_dl = log_filter_ids.clone();
     let app_dl = app.clone();
     let download_id_dl = download_id.clone();
     let output_dir_dl = output_dir.clone();
@@ -2589,6 +3055,8 @@ async fn execute_download_workflow_inner(
                 early_exit_threshold,
                 Some(downloads_shared.clone()),
                 fast_recheck,
+                &app_data_dir_dl,
+                &log_filter_ids_dl,
             ) {
                 Ok(result) => {
                     out.total_files += result.files_count;
@@ -2704,8 +3172,26 @@ async fn execute_download_workflow_inner(
         derived_verified,
         dl.cancelled,
     );
-    let (total_on_disk, photo_files_on_disk, video_files_on_disk) =
+    let (disk_total, photo_files_on_disk, video_files_on_disk) =
         profile_media_on_disk(Path::new(&output_dir), platform_name, &username_for_state);
+    // Round 12: everything that landed enters the log, whatever
+    // the pull outcome; total shown is log truth (files may have
+    // been moved/deleted since).
+    let log_total_after = sync_download_log_after_pull(
+        &app_data_dir,
+        platform_name,
+        &username_for_state,
+        &log_stages,
+        if dl.cancelled {
+            "cancelled"
+        } else if dl.failures.is_empty() {
+            "complete"
+        } else {
+            "partial"
+        },
+    );
+    let _ = disk_total;
+    let total_on_disk = log_total_after;
     let (posts_total, files_total) = if enumeration_verified {
         let e = enumeration.as_ref().unwrap();
         (Some(e.posts_total), Some(e.files_total))
@@ -2991,6 +3477,8 @@ fn run_single_stage(
     early_exit_threshold: Option<u32>,
     shared: Option<Arc<SharedPullState>>,
     fast_recheck: bool,
+    app_data_dir: &Path,
+    log_filter_ids: &[(String, String)],
 ) -> Result<DownloadResult, String> {
     if reg.is_cancelled() {
         return Ok(DownloadResult::new(
@@ -3031,6 +3519,24 @@ fn run_single_stage(
         url.to_string(),
     ));
 
+    // Round 12: engines use central app-data archives (the
+    // download log), not stage-folder archives, so skipping
+    // survives file moves/deletes and output-folder changes.
+    let central_gdl = download_log::central_gdl_archive(
+        app_data_dir,
+        &platform_name.to_lowercase(),
+        &username,
+        media_folder,
+    );
+    let central_yt = download_log::central_ytdlp_archive(
+        app_data_dir,
+        &platform_name.to_lowercase(),
+        &username,
+        media_folder,
+    );
+    if let Some(parent) = central_gdl.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let make_gdl_args = |skip_ids: &[String], enumerate_only: bool| {
         build_gallery_dl_args(&GalleryDlArgsOptions {
             dest_dir: &final_dest,
@@ -3052,6 +3558,11 @@ fn run_single_stage(
             },
             skip_ids,
             enumerate_only,
+            archive_path: if enumerate_only {
+                None
+            } else {
+                Some(central_gdl.as_path())
+            },
         })
     };
 
@@ -3154,7 +3665,15 @@ fn run_single_stage(
                 p.finish_counts();
                 let _ = app.emit(&format!("download_{}", reg.id), p);
             }
-            let args = make_gdl_args(skip_ids, false);
+            let mut combined_skip: Vec<String> = skip_ids.to_vec();
+            // Kind-scoped: a logged photo must not filter-exclude
+            // the same post's video (mixed-media posts).
+            for (id, kind) in log_filter_ids {
+                if kind == media_folder && !combined_skip.contains(id) {
+                    combined_skip.push(id.clone());
+                }
+            }
+            let args = make_gdl_args(&combined_skip, false);
             let ctx = StageProgressCtx {
                 posts_total,
                 files_total,
@@ -3313,6 +3832,7 @@ fn run_single_stage(
                 proxy: None,
                 skip_replies,
                 break_on_existing: early_exit_threshold.map(|t| t > 0),
+                archive_path: Some(central_yt.as_path()),
             };
             let yt_args = build_yt_dlp_args(&yt_opts);
             let ctx = StageProgressCtx {
@@ -5183,7 +5703,10 @@ mod tests {
         let summary = fast_recheck_summary(31, 0, 56, true);
         assert!(summary.contains("newest 31 posts"), "{summary}");
         assert!(summary.contains("stopped early"), "{summary}");
-        assert!(summary.contains("56 files on disk"), "{summary}");
+        assert!(
+            summary.contains("56 files in the download log"),
+            "{summary}"
+        );
         assert!(!summary.contains("cut"), "{summary}");
         assert!(!summary.contains("31 already"), "{summary}");
 

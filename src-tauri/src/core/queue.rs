@@ -942,6 +942,54 @@ impl DownloadQueue {
                 };
                 crate::core::queue_history::record(entry);
             }
+            // Round 12: single downloads log under their creator
+            // when platform+profile+media ID are provable from the
+            // URL, so a later profile pull skips them. Failed
+            // downloads never log.
+            // Audio-mode singles never log as video: only the
+            // soundtrack was fetched.
+            let audio_single = item.download_mode.as_deref() == Some("audio")
+                || item.quality.as_deref() == Some("audio")
+                || matches!(
+                    item.file_path
+                        .as_deref()
+                        .and_then(|p| std::path::Path::new(p).extension())
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .as_str(),
+                    "mp3" | "m4a" | "flac" | "wav" | "opus" | "ogg" | "aac"
+                );
+            if success && !item.external && !audio_single {
+                if let Some((platform, profile, media_id)) =
+                    crate::commands::nami::download_log::parse_single_download_identity(&item.url)
+                {
+                    let format = item
+                        .file_path
+                        .as_deref()
+                        .and_then(|p| std::path::Path::new(p).extension())
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    let kind = match format.as_str() {
+                        "jpg" | "jpeg" | "png" | "webp" | "heic" | "gif" | "avif" => "photos",
+                        _ => "videos",
+                    };
+                    crate::commands::nami::download_log::record_entries(&[
+                        crate::commands::nami::download_log::DownloadLogEntry {
+                            media_id,
+                            platform,
+                            profile,
+                            media_kind: kind.to_string(),
+                            format,
+                            quality: item.quality.clone().unwrap_or_default(),
+                            downloaded_at: crate::core::queue_history::now_unix_seconds(),
+                            status: "landed".to_string(),
+                            source: "single".to_string(),
+                        },
+                    ]);
+                }
+            }
         }
     }
 

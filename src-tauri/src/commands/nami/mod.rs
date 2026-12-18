@@ -4,6 +4,7 @@
 pub mod args;
 pub mod cookies;
 pub mod dispatcher;
+pub mod download_log;
 pub mod fetcher;
 pub mod http;
 pub mod ledger;
@@ -199,8 +200,88 @@ pub async fn nami_run_gallery_dl_download(
         app_dir,
         skip_replies,
         None,
+        false,
     )
     .await
+}
+
+/// Round 12 download log commands. The log lives in the app
+/// database (app-data), separate from History: clearing History,
+/// trashing cards, or moving/deleting files never erases it.
+#[command]
+pub fn nami_download_log_summary(
+    platform: String,
+    username: String,
+) -> Result<download_log::DownloadLogSummary, String> {
+    download_log::try_summary(&platform, &username)
+}
+
+#[command]
+pub fn nami_download_log_entries(
+    platform: String,
+    username: String,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<Vec<download_log::DownloadLogEntry>, String> {
+    download_log::try_entries(
+        &platform,
+        &username,
+        limit.unwrap_or(100).min(500),
+        offset.unwrap_or(0),
+    )
+}
+
+#[command]
+pub fn nami_download_log_clear(platform: String, username: String) -> Result<u32, String> {
+    if dispatcher::any_download_running() {
+        return Err(
+            "A profile download is running — wait for it to finish before clearing the log"
+                .to_string(),
+        );
+    }
+    // Purge central archives FIRST and fail loudly: a leftover
+    // archive would re-sync into the log and resurrect the clear.
+    // Exact known stage filenames only — a prefix scan would
+    // delete hyphenated neighbours' archives (john vs john-doe).
+    // Files stay untouched.
+    let app_dir = libreget_nami_dir()?;
+    for stage in ["photos", "videos", "stories", "highlights"] {
+        for path in [
+            download_log::central_gdl_archive(&app_dir, &platform, &username, stage),
+            download_log::central_ytdlp_archive(&app_dir, &platform, &username, stage),
+        ] {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!(
+                        "Could not remove download archive {}: {e}",
+                        path.display()
+                    ))
+                }
+            }
+        }
+    }
+    let removed = download_log::try_clear(&platform, &username)?;
+    Ok(removed as u32)
+}
+
+#[command]
+pub fn nami_download_log_export() -> Result<String, String> {
+    let app_dir = libreget_nami_dir()?;
+    download_log::export_json_with_archives(&app_dir, Utc::now().timestamp())
+}
+
+#[command]
+pub fn nami_download_log_import(json: String) -> Result<u32, String> {
+    if dispatcher::any_download_running() {
+        return Err(
+            "A profile download is running — wait for it to finish before importing a log"
+                .to_string(),
+        );
+    }
+    let app_dir = libreget_nami_dir()?;
+    download_log::import_json_with_archives(&app_dir, &json).map(|n| n as u32)
 }
 
 #[command]
@@ -1011,6 +1092,7 @@ pub async fn nami_pull_creator(
     content_type: Option<String>,
     early_exit_threshold: Option<u32>,
     download_id: Option<String>,
+    full_check: Option<bool>,
 ) -> Result<pull::PullResult, String> {
     pull::pull_single_creator(
         app,
@@ -1019,6 +1101,7 @@ pub async fn nami_pull_creator(
         content_type,
         early_exit_threshold,
         download_id,
+        full_check.unwrap_or(false),
     )
     .await
 }

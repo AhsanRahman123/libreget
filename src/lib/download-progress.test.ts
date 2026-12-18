@@ -388,7 +388,7 @@ describe("FIXED11 counting wording table", () => {
     expect(namiFinalSummary(info)?.showCountingCutNote).toBe(false);
   });
 
-  it("fast recheck: newest checked, stopped early, total on disk, 0 new", () => {
+  it("fast recheck: newest checked, stopped early, in download log, 0 new", () => {
     const w = wording({
       countingState: "skipped_fast_recheck",
       checkedNewest: 31,
@@ -398,7 +398,7 @@ describe("FIXED11 counting wording table", () => {
       total_unverified: true,
     });
     expect(w?.text).toBe(
-      "Checked newest 31 posts — all already downloaded, stopped early. Total on disk: 198. 0 new.",
+      "Checked newest 31 posts — all already downloaded, stopped early. In download log: 198. 0 new.",
     );
   });
 

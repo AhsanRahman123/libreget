@@ -48,6 +48,7 @@
     profileCheckSourceKey,
   } from '$lib/nami/profile-check';
   import { parseProfileUrl } from '$lib/utils/nami_parser';
+  import DownloadLogPanel from './DownloadLogPanel.svelte';
 
   interface Props {
     onSelectProfileForDownload?: (url: string) => void;
@@ -74,6 +75,8 @@
    *  guided second-run panel (per-stage outcomes + resume). */
   let lastPullResults = $state<Record<string, PullResult>>({});
   let batchSummary = $state<PullBatchSummary | null>(null);
+  /** FIXED12: profile URL whose download-log panel is open (one at a time). */
+  let openLogUrl = $state<string | null>(null);
   let batchProgress = $state<PullBatchProgress | null>(null);
 
   /** Round 9 profile checker: count posts without downloading. */
@@ -239,6 +242,7 @@
   }
 
   async function removeProfile(url: string) {
+    if (openLogUrl === url) openLogUrl = null;
     try {
       await deleteProfile(activePlatform, url);
       showToast('info', 'Profile deleted');
@@ -289,7 +293,7 @@
    * counts, landing in Completed/Failed when it ends. Previously
    * pulls existed only as a blank status line on this page.
    */
-  function startPullCitizen(profile: Profile, downloadId: string) {
+  function startPullCitizen(profile: Profile, downloadId: string, fullCheck = false) {
     const qId = Date.now() + Math.floor(Math.random() * 100000);
     const title = `${profile.username || profile.url} — ${activePlatform} profile`;
     registerGenericDownload(qId, title, activePlatform, null, profile.username ?? null, 'image', false, {
@@ -303,6 +307,7 @@
       url: profile.url,
       platform: activePlatform,
       username: profile.username ?? null,
+      fullCheck,
     });
     let info: NamiPullInfo | null = null;
     return {
@@ -363,12 +368,12 @@
     };
   }
 
-  async function handlePull(profile: Profile) {
+  async function handlePull(profile: Profile, fullCheck = false) {
     syncingProfileUrl = profile.url;
     syncFeedback = null;
     error = '';
     const downloadId = generateDownloadId();
-    const citizen = startPullCitizen(profile, downloadId);
+    const citizen = startPullCitizen(profile, downloadId, fullCheck);
     livePulls[profile.url] = {
       stage: null,
       stageIndex: null,
@@ -421,7 +426,7 @@
       // Live progress is best-effort; the pull itself still runs.
     }
     try {
-      const res = await pullCreator(profile.url, activePlatform, 'all', undefined, downloadId);
+      const res = await pullCreator(profile.url, activePlatform, 'all', undefined, downloadId, fullCheck);
       citizen.finish(res.success, res.message || '', res.files_downloaded, finishOpts(res));
       if (countingFailed(res) && !isPartialResult(res)) {
         delete lastPullResults[profile.url];
@@ -561,6 +566,7 @@
 
   function switchPlatform(p: string) {
     activePlatform = p;
+    openLogUrl = null;
     checkResult = null;
     checkError = '';
     checkInputUsed = '';
@@ -864,6 +870,19 @@
 
             <button
               type="button"
+              class="btn btn-sm btn-secondary"
+              aria-expanded={openLogUrl === profile.url}
+              onclick={(e) => {
+                e.stopPropagation();
+                openLogUrl = openLogUrl === profile.url ? null : profile.url;
+              }}
+              title={$t('nami.log_hint') as string}
+            >
+              <span>{$t('nami.log_button')}</span>
+            </button>
+
+            <button
+              type="button"
               class="btn btn-sm btn-primary"
               onclick={(e) => {
                 e.stopPropagation();
@@ -989,6 +1008,16 @@
             </div>
           </div>
         {/if}
+
+        {#if openLogUrl === profile.url}
+          <DownloadLogPanel
+            {profile}
+            platform={activePlatform}
+            busy={syncingProfileUrl === profile.url || syncingAll}
+            onFullCheck={() => handlePull(profile, true)}
+            onClose={() => (openLogUrl = null)}
+          />
+        {/if}
       {/each}
     </div>
   {/if}
@@ -1096,7 +1125,16 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: var(--space-2);
+    flex-wrap: wrap;
     padding: 0 var(--space-1);
+  }
+
+  /* Four row actions must wrap under each other at narrow width,
+     never overlap the profile name or run off the row. */
+  .pm-page .list-row-trailing {
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   .pm-count-badge {

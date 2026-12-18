@@ -78,6 +78,7 @@ export interface ProfilePullRetryParams {
   url: string;
   platform: string;
   username?: string | null;
+  fullCheck?: boolean;
 }
 
 type NamiRetryParams = NamiDownloadRetryParams | ProfilePullRetryParams;
@@ -94,7 +95,7 @@ export function hasNamiRetryParams(queueId: number): boolean {
  */
 export function rememberProfilePullRetry(
   queueId: number,
-  params: { url: string; platform: string; username?: string | null },
+  params: { url: string; platform: string; username?: string | null; fullCheck?: boolean },
 ): void {
   if (!params.url || !params.platform) return;
   retryParamsByQueueId.set(queueId, {
@@ -102,6 +103,7 @@ export function rememberProfilePullRetry(
     url: params.url,
     platform: params.platform,
     username: params.username ?? null,
+    fullCheck: params.fullCheck ?? false,
   });
 }
 
@@ -485,7 +487,7 @@ async function restartProfilePull(params: ProfilePullRetryParams): Promise<void>
     // Live progress is best-effort; the pull itself still runs.
   }
   try {
-    const res = await pullCreator(params.url, params.platform, "all", undefined, downloadId);
+    const res = await pullCreator(params.url, params.platform, "all", undefined, downloadId, params.fullCheck ?? false);
     const finalInfo = deriveNamiProgress(info, {
       files_landed: res.files_downloaded,
       files_skipped: res.files_skipped,

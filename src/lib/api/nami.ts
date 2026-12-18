@@ -413,7 +413,14 @@ export async function pullCreator(
   platform: string,
   contentType = 'all',
   earlyExitThreshold?: number | null,
-  downloadId?: string
+  downloadId?: string,
+  /**
+   * FIXED12 full check: ignore the early-stop and walk the whole
+   * profile. Items already in the download log still skip — this
+   * only finds items the log has never seen (e.g. older posts the
+   * early-stop never reached).
+   */
+  fullCheck?: boolean
 ): Promise<PullResult> {
   return await invoke<PullResult>('nami_pull_creator', {
     profileUrl,
@@ -421,6 +428,7 @@ export async function pullCreator(
     contentType,
     earlyExitThreshold: earlyExitThreshold ?? null,
     downloadId: downloadId ?? null,
+    fullCheck: fullCheck ?? false,
   });
 }
 
@@ -519,4 +527,76 @@ export async function checkProfile(
 /** Forget a stored check result (the Clear door of check/clear). */
 export async function clearProfileCheck(input: string, platform: string): Promise<boolean> {
   return await invoke<boolean>('nami_clear_profile_check', { input, platform });
+}
+
+/**
+ * FIXED12 per-profile download log: the record of what was already
+ * downloaded for a profile, kept apart from the files themselves.
+ * Re-running a profile downloads only items missing from this log,
+ * even if the downloaded files were moved or deleted. Clearing the
+ * log never touches files; it only makes the next run treat those
+ * items as new again.
+ */
+export interface DownloadLogSummary {
+  platform: string;
+  username: string;
+  /** Total logged items for this profile. */
+  total: number;
+  /** Unix seconds of the last check/pull, or null if never checked. */
+  lastCheckedAt: number | null;
+  /** Plain-words result of the last check, or null if never checked. */
+  lastResult: string | null;
+}
+
+export interface DownloadLogEntry {
+  mediaId: string;
+  platform: string;
+  profile: string;
+  mediaKind: string;
+  format: string | null;
+  quality: string | null;
+  /** Unix seconds when the item was downloaded/logged. */
+  downloadedAt: number;
+  status: string;
+  source: string;
+}
+
+export async function downloadLogSummary(
+  platform: string,
+  username: string
+): Promise<DownloadLogSummary> {
+  return await invoke<DownloadLogSummary>('nami_download_log_summary', { platform, username });
+}
+
+/** Newest first; page with limit/offset. */
+export async function downloadLogEntries(
+  platform: string,
+  username: string,
+  limit = 50,
+  offset = 0
+): Promise<DownloadLogEntry[]> {
+  return await invoke<DownloadLogEntry[]>('nami_download_log_entries', {
+    platform,
+    username,
+    limit,
+    offset,
+  });
+}
+
+/**
+ * Forget this profile's log entries only — files on disk and every
+ * other profile's log stay untouched. Returns how many were removed.
+ */
+export async function downloadLogClear(platform: string, username: string): Promise<number> {
+  return await invoke<number>('nami_download_log_clear', { platform, username });
+}
+
+/** Whole download log (all profiles) as a JSON string, for backup/move. */
+export async function downloadLogExport(): Promise<string> {
+  return await invoke<string>('nami_download_log_export', {});
+}
+
+/** Merge an exported log JSON back in. Returns how many entries were imported. */
+export async function downloadLogImport(json: string): Promise<number> {
+  return await invoke<number>('nami_download_log_import', { json });
 }

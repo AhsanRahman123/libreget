@@ -107,6 +107,7 @@ pub async fn pull_single_creator(
     content_type: Option<String>,
     early_exit_threshold: Option<u32>,
     download_id: Option<String>,
+    full_check: bool,
 ) -> Result<PullResult, String> {
     let settings = nami_load_app_settings()?;
     let output_dir = settings.output_directory.ok_or_else(|| {
@@ -146,6 +147,7 @@ pub async fn pull_single_creator(
         app_dir,
         Some(true), // skip replies
         None,       // never abort profile pulls early (see above)
+        full_check,
     )
     .await?;
 
@@ -253,6 +255,7 @@ pub async fn pull_all_creators(
             content_type.clone(),
             early_exit_threshold,
             Some(download_id.clone()),
+            false,
         )
         .await;
 

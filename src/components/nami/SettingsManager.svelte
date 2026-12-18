@@ -9,12 +9,15 @@
   } from '$lib/stores/nami_settings_store.svelte';
   import {
     detectBrowsers,
+    downloadLogExport,
+    downloadLogImport,
     extractBrowserCookies,
     migrateOutputDirectory,
     type DetectedBrowser,
     type NamiMigrationReport,
   } from '$lib/api/nami';
   import { showToast } from '$lib/stores/toast-store.svelte';
+  import { downloadLogExportFilename } from '$lib/nami/download-log';
   import { onMount } from 'svelte';
   import { t } from '$lib/i18n';
 
@@ -31,6 +34,100 @@
   let cleanupOffer = $state<NamiMigrationReport | null>(null);
   let migrationOutcome = $state<NamiMigrationReport | null>(null);
   let migrating = $state(false);
+
+  /** FIXED12 download-log export/import (whole log, all profiles). */
+  let logBusy = $state(false);
+  let logNotice = $state('');
+  let logError = $state('');
+  let logPasteOpen = $state(false);
+  let logPasteText = $state('');
+  let logFileInput = $state<HTMLInputElement | null>(null);
+
+  function logErrorMessage(err: unknown, fallback: string): string {
+    if (typeof err === 'string' && err.trim()) return err;
+    if (err instanceof Error && err.message.trim()) return err.message;
+    return fallback;
+  }
+
+  async function exportLogToFile() {
+    logBusy = true;
+    logNotice = '';
+    logError = '';
+    try {
+      const json = await downloadLogExport();
+      const file = downloadLogExportFilename();
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file;
+      link.click();
+      URL.revokeObjectURL(url);
+      logNotice = $t('nami.log_exported', { file }) as string;
+      showToast('success', logNotice);
+    } catch (err) {
+      logError = `${$t('nami.log_export_failed')} ${logErrorMessage(err, '')}`.trim();
+      showToast('error', logError);
+      console.error(err);
+    } finally {
+      logBusy = false;
+    }
+  }
+
+  async function copyLog() {
+    logBusy = true;
+    logNotice = '';
+    logError = '';
+    try {
+      const json = await downloadLogExport();
+      await navigator.clipboard.writeText(json);
+      logNotice = $t('nami.log_copied') as string;
+      showToast('success', logNotice);
+    } catch (err) {
+      logError = `${$t('nami.log_export_failed')} ${logErrorMessage(err, '')}`.trim();
+      showToast('error', logError);
+      console.error(err);
+    } finally {
+      logBusy = false;
+    }
+  }
+
+  async function importLogJson(json: string) {
+    if (!json.trim()) {
+      logError = $t('nami.log_import_empty') as string;
+      return;
+    }
+    logBusy = true;
+    logNotice = '';
+    logError = '';
+    try {
+      const imported = await downloadLogImport(json);
+      logNotice = $t('nami.log_imported', { count: imported }) as string;
+      showToast('success', logNotice);
+      logPasteText = '';
+      logPasteOpen = false;
+    } catch (err) {
+      logError = `${$t('nami.log_import_failed')} ${logErrorMessage(err, '')}`.trim();
+      showToast('error', logError);
+      console.error(err);
+    } finally {
+      logBusy = false;
+    }
+  }
+
+  async function importLogFile(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    // Reset so picking the same file again still fires a change.
+    input.value = '';
+    if (!file) return;
+    try {
+      await importLogJson(await file.text());
+    } catch (err) {
+      logError = `${$t('nami.log_import_failed')} ${logErrorMessage(err, '')}`.trim();
+      showToast('error', logError);
+      console.error(err);
+    }
+  }
 
   function migrationHasContent(report: NamiMigrationReport): boolean {
     return report.profiles_found > 0 || report.archives_found > 0 || report.files_moved > 0;
@@ -333,6 +430,93 @@
     </div>
   </div>
 
+  <div class="section-header" style="margin-top: var(--space-4);">
+    <span class="section-header-title">{$t('nami.log_settings_title')}</span>
+  </div>
+
+  <div class="surface-card sm-group">
+    <div class="sm-row">
+      <div class="sm-label-col">
+        <span class="sm-title">{$t('nami.log_title')}</span>
+        <span class="sm-desc">{$t('nami.log_settings_desc')}</span>
+      </div>
+      <div class="sm-action-col">
+        <button type="button" class="btn btn-secondary" onclick={exportLogToFile} disabled={logBusy}>
+          {$t('nami.log_export_file')}
+        </button>
+        <button type="button" class="btn btn-secondary" onclick={copyLog} disabled={logBusy}>
+          {$t('nami.log_export_copy')}
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary"
+          onclick={() => logFileInput?.click()}
+          disabled={logBusy}
+        >
+          {$t('nami.log_import_file')}
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost"
+          aria-expanded={logPasteOpen}
+          onclick={() => (logPasteOpen = !logPasteOpen)}
+          disabled={logBusy}
+        >
+          {$t('nami.log_import_paste')}
+        </button>
+        <input
+          bind:this={logFileInput}
+          type="file"
+          accept=".json,application/json"
+          class="sm-hidden-file"
+          onchange={importLogFile}
+        />
+      </div>
+    </div>
+
+    {#if logPasteOpen}
+      <div class="sm-row sm-log-paste-row">
+        <textarea
+          class="input sm-log-paste"
+          bind:value={logPasteText}
+          placeholder={$t('nami.log_import_paste_placeholder') as string}
+          rows="5"
+          spellcheck="false"
+        ></textarea>
+        <div class="sm-action-col">
+          <button
+            type="button"
+            class="btn btn-primary"
+            onclick={() => importLogJson(logPasteText)}
+            disabled={logBusy || !logPasteText.trim()}
+          >
+            {$t('nami.log_import_button')}
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            onclick={() => {
+              logPasteOpen = false;
+              logPasteText = '';
+            }}
+            disabled={logBusy}
+          >
+            {$t('common.cancel')}
+          </button>
+        </div>
+      </div>
+    {/if}
+  </div>
+
+  {#if logError}
+    <div class="notice notice-danger" role="alert"><span>{logError}</span></div>
+  {:else if logNotice}
+    <div class="notice notice-success" role="status">
+      <span>{logNotice}</span>
+      <button type="button" class="btn btn-sm btn-ghost" onclick={() => (logNotice = '')}>×</button>
+    </div>
+  {/if}
+
   <!-- Save Button -->
   <div class="sm-save-row">
     <button
@@ -363,6 +547,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: var(--space-4);
     padding: var(--space-4);
     border-bottom: var(--hairline) solid var(--separator);
@@ -397,6 +582,25 @@
     align-items: center;
     gap: var(--space-2);
     flex-shrink: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .sm-hidden-file {
+    display: none;
+  }
+
+  .sm-log-paste-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .sm-log-paste {
+    width: 100%;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    resize: vertical;
   }
 
   .sm-path-text {

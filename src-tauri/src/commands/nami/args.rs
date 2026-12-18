@@ -53,6 +53,9 @@ pub struct GalleryDlArgsOptions<'a> {
     /// Enumerate-first pass: --print id lines (NO --simulate), no
     /// downloads, to learn the true posts/files total.
     pub enumerate_only: bool,
+    /// Round 12: central app-data archive (download log). When set,
+    /// gallery-dl skips logged items even if files moved/deleted.
+    pub archive_path: Option<&'a Path>,
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +68,8 @@ pub struct YtDlpArgsOptions<'a> {
     pub proxy: Option<&'a str>,
     pub skip_replies: Option<bool>,
     pub break_on_existing: Option<bool>,
+    /// Round 12: central app-data archive (download log).
+    pub archive_path: Option<&'a Path>,
 }
 
 pub fn get_platform_sleep(platform: &str) -> &'static str {
@@ -122,8 +127,9 @@ pub fn build_gallery_dl_args(options: &GalleryDlArgsOptions) -> Vec<String> {
         args.push("--download-archive".to_string());
         args.push(
             options
-                .dest_dir
-                .join(GDL_ARCHIVE)
+                .archive_path
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| options.dest_dir.join(GDL_ARCHIVE))
                 .to_string_lossy()
                 .to_string(),
         );
@@ -143,14 +149,24 @@ pub fn build_gallery_dl_args(options: &GalleryDlArgsOptions) -> Vec<String> {
         args.push("--no-skip".to_string());
     }
     if !options.skip_ids.is_empty() {
+        // IDs are interpolated into a Python filter expression:
+        // only plain ID characters may pass, ever.
         let ids = options
             .skip_ids
             .iter()
+            .filter(|id| {
+                !id.is_empty()
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
             .map(|id| format!("'{id}'"))
             .collect::<Vec<_>>()
             .join(",");
-        args.push("--filter".to_string());
-        args.push(format!("str(id) not in ({ids})"));
+        if !ids.is_empty() {
+            args.push("--filter".to_string());
+            args.push(format!("str(id) not in ({ids})"));
+        }
     }
 
     // --abort N makes gallery-dl stop after N consecutive already-archived
@@ -317,8 +333,9 @@ pub fn build_yt_dlp_args(options: &YtDlpArgsOptions) -> Vec<String> {
         UA.to_string(),
         "--download-archive".to_string(),
         options
-            .dest_dir
-            .join(YTDLP_ARCHIVE)
+            .archive_path
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| options.dest_dir.join(YTDLP_ARCHIVE))
             .to_string_lossy()
             .to_string(),
         "--concurrent-fragments".to_string(),
@@ -445,6 +462,7 @@ mod tests {
         let dest = PathBuf::from("C:/downloads/Nami/instagram/test/photos");
         let opts = GalleryDlArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             content_type: "photos",
             platform: "instagram",
             clean_url: "https://www.instagram.com/test/",
@@ -476,6 +494,7 @@ mod tests {
         let dest = PathBuf::from("C:/downloads/Nami/x/test/photos");
         let opts = GalleryDlArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             content_type: "photos",
             platform: "x",
             clean_url: "https://x.com/test",
@@ -500,6 +519,7 @@ mod tests {
         let dest = PathBuf::from("C:/downloads/Nami/tiktok/creator/videos");
         let opts = YtDlpArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             platform: "tiktok",
             clean_url: "https://www.tiktok.com/@creator",
             cookie_path: None,
@@ -530,6 +550,7 @@ mod tests {
         let dest = PathBuf::from("C:/downloads/Nami/tiktok/creator/videos");
         let opts = GalleryDlArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             content_type: "videos",
             platform: "tiktok",
             clean_url: "https://www.tiktok.com/@creator",
@@ -568,6 +589,7 @@ mod tests {
         let dest = PathBuf::from("C:/downloads/Nami/tiktok/creator/videos");
         let opts = GalleryDlArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             content_type: "videos",
             platform: "tiktok",
             clean_url: "https://www.tiktok.com/@creator",
@@ -593,6 +615,7 @@ mod tests {
         let dest = PathBuf::from("C:/downloads/Nami/instagram/creator/all");
         let opts = GalleryDlArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             content_type: "all",
             platform: "instagram",
             clean_url: "https://www.instagram.com/creator/",
@@ -628,6 +651,7 @@ mod tests {
                 proxy: None,
                 skip_replies: None,
                 break_on_existing: None,
+                archive_path: None,
             };
             let args = build_yt_dlp_args(&opts);
             let pos = args
@@ -648,6 +672,7 @@ mod tests {
         let dest = PathBuf::from("C:/downloads/Nami/tiktok/creator/videos");
         let opts = YtDlpArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             platform: "tiktok",
             clean_url: "https://www.tiktok.com/@creator",
             cookie_path: None,
@@ -666,6 +691,7 @@ mod tests {
         let dest = PathBuf::from("C:/downloads/Nami/instagram/creator/all");
         let opts = GalleryDlArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             content_type: "all",
             platform: "instagram",
             clean_url: "https://www.instagram.com/creator/",
@@ -715,6 +741,7 @@ mod tests {
         let dest = PathBuf::from("C:/downloads/Nami/tiktok/creator/videos");
         let opts = YtDlpArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             platform: "tiktok",
             clean_url: "https://www.tiktok.com/@creator",
             cookie_path: None,
@@ -739,6 +766,7 @@ mod tests {
         let skip = vec!["111".to_string(), "222".to_string()];
         let opts = GalleryDlArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             content_type: "videos",
             platform: "tiktok",
             clean_url: "https://www.tiktok.com/@creator",
@@ -768,6 +796,7 @@ mod tests {
         let dest = PathBuf::from("C:/dl/videos");
         let opts = GalleryDlArgsOptions {
             dest_dir: &dest,
+            archive_path: None,
             content_type: "videos",
             platform: "tiktok",
             clean_url: "https://www.tiktok.com/@creator",

@@ -103,6 +103,7 @@ describe("profile-pull retry (round 9: no 'cannot be retried' dead end)", () => 
       "all",
       undefined,
       "dl_retry_test",
+      false,
     );
     // Fresh citizen card registered, finished complete (not Error)
     // even though the total is unverified, carrying the flag.

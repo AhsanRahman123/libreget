@@ -105,6 +105,39 @@ vi.mock('@tauri-apps/api/core', () => ({
     if (cmd === 'nami_clear_profile_check') {
       return true;
     }
+    if (cmd === 'nami_download_log_summary') {
+      return {
+        platform: args?.platform,
+        username: args?.username,
+        total: 198,
+        lastCheckedAt: 1765500000,
+        lastResult: '0 new',
+      };
+    }
+    if (cmd === 'nami_download_log_entries') {
+      return [
+        {
+          mediaId: '7293847561029384756',
+          platform: args?.platform,
+          profile: args?.username,
+          mediaKind: 'video',
+          format: 'mp4',
+          quality: '1080p',
+          downloadedAt: 1765500000,
+          status: 'downloaded',
+          source: 'pull',
+        },
+      ];
+    }
+    if (cmd === 'nami_download_log_clear') {
+      return 198;
+    }
+    if (cmd === 'nami_download_log_export') {
+      return '{"version":1,"entries":[]}';
+    }
+    if (cmd === 'nami_download_log_import') {
+      return 42;
+    }
     if (cmd === 'nami_detect_browsers') {
       return [
         {
@@ -148,6 +181,11 @@ import {
   saveAppSettings,
   checkProfile,
   clearProfileCheck,
+  downloadLogSummary,
+  downloadLogEntries,
+  downloadLogClear,
+  downloadLogExport,
+  downloadLogImport,
 } from './nami';
 
 describe('nami api history and ledger', () => {
@@ -185,6 +223,21 @@ describe('nami api history and ledger', () => {
     await pullCreator('https://instagram.com/creator', 'instagram');
     const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_pull_creator');
     expect((call?.[1] as Record<string, unknown>)?.earlyExitThreshold).toBeNull();
+    expect((call?.[1] as Record<string, unknown>)?.fullCheck).toBe(false);
+  });
+
+  it('passes fullCheck=true through for a full check pull', async () => {
+    await pullCreator('https://instagram.com/creator', 'instagram', 'all', undefined, 'dl_1', true);
+    const calls = vi.mocked(invoke).mock.calls.filter((c) => c[0] === 'nami_pull_creator');
+    const call = calls[calls.length - 1];
+    expect(call?.[1]).toEqual({
+      profileUrl: 'https://instagram.com/creator',
+      platform: 'instagram',
+      contentType: 'all',
+      earlyExitThreshold: null,
+      downloadId: 'dl_1',
+      fullCheck: true,
+    });
   });
 
   it('calls nami_pull_all_creators and returns batch summary', async () => {
@@ -231,6 +284,56 @@ describe('nami api history and ledger', () => {
     expect(ok).toBe(true);
     const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_clear_profile_check');
     expect(call?.[1]).toEqual({ input: '@t1sfye', platform: 'tiktok' });
+  });
+
+  it('calls nami_download_log_summary with platform + username', async () => {
+    const res = await downloadLogSummary('tiktok', 't1sfye');
+    expect(res.total).toBe(198);
+    expect(res.lastCheckedAt).toBe(1765500000);
+    expect(res.lastResult).toBe('0 new');
+    const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_download_log_summary');
+    expect(call?.[1]).toEqual({ platform: 'tiktok', username: 't1sfye' });
+  });
+
+  it('calls nami_download_log_entries with paging, newest first', async () => {
+    const entries = await downloadLogEntries('tiktok', 't1sfye', 50, 100);
+    expect(entries.length).toBe(1);
+    expect(entries[0].mediaId).toBe('7293847561029384756');
+    expect(entries[0].mediaKind).toBe('video');
+    const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_download_log_entries');
+    expect(call?.[1]).toEqual({ platform: 'tiktok', username: 't1sfye', limit: 50, offset: 100 });
+  });
+
+  it('defaults download log entries to the first page of 50', async () => {
+    await downloadLogEntries('instagram', 'creator');
+    const calls = vi.mocked(invoke).mock.calls.filter((c) => c[0] === 'nami_download_log_entries');
+    expect(calls[calls.length - 1]?.[1]).toEqual({
+      platform: 'instagram',
+      username: 'creator',
+      limit: 50,
+      offset: 0,
+    });
+  });
+
+  it('calls nami_download_log_clear and returns the removed count', async () => {
+    const removed = await downloadLogClear('tiktok', 't1sfye');
+    expect(removed).toBe(198);
+    const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_download_log_clear');
+    expect(call?.[1]).toEqual({ platform: 'tiktok', username: 't1sfye' });
+  });
+
+  it('calls nami_download_log_export with no args and returns JSON', async () => {
+    const json = await downloadLogExport();
+    expect(JSON.parse(json).version).toBe(1);
+    const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_download_log_export');
+    expect(call?.[1]).toEqual({});
+  });
+
+  it('calls nami_download_log_import with the JSON and returns the count', async () => {
+    const imported = await downloadLogImport('{"version":1,"entries":[]}');
+    expect(imported).toBe(42);
+    const call = vi.mocked(invoke).mock.calls.find((c) => c[0] === 'nami_download_log_import');
+    expect(call?.[1]).toEqual({ json: '{"version":1,"entries":[]}' });
   });
 
   it('calls nami_save_app_settings with browserCookies', async () => {

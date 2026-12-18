@@ -508,8 +508,11 @@ export type NamiWording = {
  * Plain-words counting line for a pull card (FIXED11 wording table).
  * The counting-cut note exists ONLY for failed counting; a fast
  * recheck says what it actually did (newest checked, stopped early,
- * total on disk, new files) instead of dressing the early-stop
- * count up as the already-downloaded total.
+ * download-log total, new files) instead of dressing the early-stop
+ * count up as the already-downloaded total. FIXED12: totalOnDisk is
+ * the download-log total — logged files may have
+ * been moved or deleted, so the wording says "In download log",
+ * never "on disk".
  */
 export function namiCountingWording(
   info: NamiPullInfo | null | undefined,
@@ -530,7 +533,7 @@ export function namiCountingWording(
       const parts = [
         `${checked} — all already downloaded${info.stoppedEarly ? ", stopped early" : ""}.`,
       ];
-      if (info.totalOnDisk !== null) parts.push(`Total on disk: ${info.totalOnDisk}.`);
+      if (info.totalOnDisk !== null) parts.push(`In download log: ${info.totalOnDisk}.`);
       parts.push(info.filesLanded > 0 ? `${info.filesLanded} new.` : "0 new.");
       return { kind: "fast_recheck", text: parts.join(" ") };
     }

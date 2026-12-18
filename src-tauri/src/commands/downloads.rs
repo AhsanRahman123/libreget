@@ -1783,6 +1783,7 @@ pub async fn retry_download(
                 params.app_data_dir,
                 params.skip_replies,
                 None,
+                params.full_check,
             )
             .await;
             if let Ok(result) = result {
